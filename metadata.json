@@ -1,0 +1,6 @@
+{
+  "name": "Forma3D Studio",
+  "description": "Android-friendly touch 3D mesh editor with mirror modifier, reference image import, extrude, and bridge edge loop tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

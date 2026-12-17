@@ -1,0 +1,862 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  ArrowUpFromLine,
+  Box,
+  Brush,
+  ChevronDown,
+  ChevronUp,
+  GitCompareArrows,
+  Image,
+  Layers,
+  Maximize2,
+  MousePointer,
+  Move,
+  Plus,
+  RotateCw,
+  Scissors,
+  SlidersHorizontal,
+  Spline,
+  SplitSquareVertical,
+  Trash2,
+  Waves,
+  X,
+} from 'lucide-react';
+import {
+  ActiveBridgeSession,
+  ActiveLoopCutSession,
+  BridgeSettings,
+  LoopCutSettings,
+  SelectionMode,
+  SmearSettings,
+  SubdivideToolSettings,
+  TransformMode,
+  VertexDisplaySettings,
+} from '../engine/types';
+import { DrawerTab } from './DrawerPanels';
+
+export type ToolSettingsTab = 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex';
+
+const LONG_PRESS_MS = 420;
+const MOVE_CANCEL_PX = 8;
+
+interface BottomDockProps {
+  selectionMode: SelectionMode;
+  transformMode: TransformMode;
+  multiSelect: boolean;
+  loopSelect: boolean;
+  activeDrawer: DrawerTab | null;
+  activeModifierCount: number;
+  paintEnabled: boolean;
+  refCount: number;
+  hasSelection: boolean;
+  openToolSettings: ToolSettingsTab | null;
+  bridgeSession: ActiveBridgeSession | null;
+  bridgeSettings: BridgeSettings;
+  loopCutPickMode: boolean;
+  loopCutSession: ActiveLoopCutSession | null;
+  loopCutSettings: LoopCutSettings;
+  subdivSettings: SubdivideToolSettings;
+  smearSettings: SmearSettings;
+  vertexDisplay: VertexDisplaySettings;
+  onChangeTransformMode: (m: TransformMode) => void;
+  onOpenToolSettings: (tab: ToolSettingsTab | null) => void;
+  onUpdateSmearSettings: (patch: Partial<SmearSettings>) => void;
+  onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
+  onUpdateBridgeSettings: (patch: Partial<BridgeSettings>) => void;
+  onUpdateLoopCutSettings: (patch: Partial<LoopCutSettings>) => void;
+  onUpdateSubdivSettings: (patch: Partial<SubdivideToolSettings>) => void;
+  onToggleMultiSelect: () => void;
+  onToggleLoopSelect: () => void;
+  onStartBridge: () => void;
+  onStartLoopCut: () => void;
+  onSubdivide: () => void;
+  onDeleteSelected: () => void;
+  onToggleDrawer: (tab: DrawerTab) => void;
+  onCloseDrawer: () => void;
+  onUpdateBridge: (segments: number, twist: number, bulge: number) => void;
+  onCommitBridge: () => void;
+  onCancelBridge: () => void;
+  onUpdateLoopCut: (slide: number, cuts: number) => void;
+  onCommitLoopCut: () => void;
+  onCancelLoopCut: () => void;
+  children?: React.ReactNode;
+}
+
+export const BottomDock: React.FC<BottomDockProps> = ({
+  selectionMode,
+  transformMode,
+  multiSelect,
+  loopSelect,
+  activeDrawer,
+  activeModifierCount,
+  paintEnabled,
+  refCount,
+  hasSelection,
+  openToolSettings,
+  bridgeSession,
+  bridgeSettings,
+  loopCutPickMode,
+  loopCutSession,
+  loopCutSettings,
+  subdivSettings,
+  smearSettings,
+  vertexDisplay,
+  onChangeTransformMode,
+  onOpenToolSettings,
+  onUpdateSmearSettings,
+  onUpdateVertexDisplay,
+  onUpdateBridgeSettings,
+  onUpdateLoopCutSettings,
+  onUpdateSubdivSettings,
+  onToggleMultiSelect,
+  onToggleLoopSelect,
+  onStartBridge,
+  onStartLoopCut,
+  onSubdivide,
+  onDeleteSelected,
+  onToggleDrawer,
+  onCloseDrawer,
+  onUpdateBridge,
+  onCommitBridge,
+  onCancelBridge,
+  onUpdateLoopCut,
+  onCommitLoopCut,
+  onCancelLoopCut,
+  children,
+}) => {
+  const holdTimerRef = useRef<number | null>(null);
+  const holdFiredRef = useRef<boolean>(false);
+  const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartRef.current = null;
+  };
+
+  useEffect(() => clearHoldTimer, []);
+
+  const makeHoldHandlers = (onTap: () => void, onHold?: () => void) => {
+    if (!onHold) {
+      return {
+        onClick: () => {
+          onOpenToolSettings(null);
+          onTap();
+        },
+      };
+    }
+
+    return {
+      onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+        clearHoldTimer();
+        holdFiredRef.current = false;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        holdStartRef.current = { x: e.clientX, y: e.clientY };
+        holdTimerRef.current = window.setTimeout(() => {
+          holdTimerRef.current = null;
+          holdStartRef.current = null;
+          holdFiredRef.current = true;
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            navigator.vibrate(15);
+          }
+          onHold();
+        }, LONG_PRESS_MS);
+      },
+      onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+        if (!holdStartRef.current || holdTimerRef.current === null) return;
+        const dist = Math.hypot(
+          e.clientX - holdStartRef.current.x,
+          e.clientY - holdStartRef.current.y
+        );
+        if (dist > MOVE_CANCEL_PX) {
+          clearHoldTimer();
+        }
+      },
+      onPointerUp: () => {
+        clearHoldTimer();
+      },
+      onPointerCancel: () => {
+        clearHoldTimer();
+      },
+      onPointerLeave: () => {
+        clearHoldTimer();
+      },
+      onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+      },
+      onClick: () => {
+        if (holdFiredRef.current) {
+          holdFiredRef.current = false;
+          return;
+        }
+        onOpenToolSettings(null);
+        onTap();
+      },
+    };
+  };
+
+  const bridgeReady =
+    (selectionMode === 'edge' || selectionMode === 'face') && hasSelection;
+
+  const activeBridgeValues = bridgeSession
+    ? {
+        segments: bridgeSession.segments,
+        twist: bridgeSession.twist,
+        bulge: bridgeSession.bulge,
+      }
+    : bridgeSettings;
+
+  const activeLoopCutValues = loopCutSession
+    ? {
+        cuts: loopCutSession.cuts,
+        slide: loopCutSession.slide,
+      }
+    : loopCutSettings;
+
+  return (
+    <div className="w-full z-30 shrink-0 flex flex-col">
+      {/* Bridge Tool Settings Panel (shown ONLY on long-press hold) */}
+      {openToolSettings === 'bridge' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-sky-300">
+                Pengaturan Bridge Edge Loop
+              </span>
+              <div className="flex items-center gap-2">
+                {bridgeSession ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCancelBridge();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#262b38] text-xs font-medium text-slate-300"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCommitBridge();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[36px] px-4 rounded-lg bg-sky-500 text-slate-950 text-xs font-bold"
+                    >
+                      Selesai
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {bridgeReady && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenToolSettings(null);
+                          onStartBridge();
+                        }}
+                        className="min-h-[36px] px-3.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-bold"
+                      >
+                        Terapkan
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenToolSettings(null)}
+                      aria-label="Tutup pengaturan Bridge"
+                      className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-1">
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-16 shrink-0">Segmen</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={10}
+                  step={1}
+                  value={activeBridgeValues.segments}
+                  onChange={(e) => {
+                    const seg = parseInt(e.target.value, 10);
+                    onUpdateBridgeSettings({ segments: seg });
+                    if (bridgeSession) {
+                      onUpdateBridge(seg, bridgeSession.twist, bridgeSession.bulge);
+                    }
+                  }}
+                  className="touch-slider flex-1"
+                />
+                <span className="w-6 text-right font-mono-num">
+                  {activeBridgeValues.segments}
+                </span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-16 shrink-0">Bulge</span>
+                <input
+                  type="range"
+                  min={-1.5}
+                  max={1.5}
+                  step={0.05}
+                  value={activeBridgeValues.bulge}
+                  onChange={(e) => {
+                    const bulge = parseFloat(e.target.value);
+                    onUpdateBridgeSettings({ bulge });
+                    if (bridgeSession) {
+                      onUpdateBridge(bridgeSession.segments, bridgeSession.twist, bulge);
+                    }
+                  }}
+                  className="touch-slider flex-1"
+                />
+                <span className="w-10 text-right font-mono-num">
+                  {activeBridgeValues.bulge.toFixed(2)}
+                </span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-16 shrink-0">Twist</span>
+                <input
+                  type="range"
+                  min={-4}
+                  max={4}
+                  step={1}
+                  value={activeBridgeValues.twist}
+                  onChange={(e) => {
+                    const twist = parseInt(e.target.value, 10);
+                    onUpdateBridgeSettings({ twist });
+                    if (bridgeSession) {
+                      onUpdateBridge(bridgeSession.segments, twist, bridgeSession.bulge);
+                    }
+                  }}
+                  className="touch-slider flex-1"
+                />
+                <span className="w-6 text-right font-mono-num">
+                  {activeBridgeValues.twist}
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Loop Cut Tool Settings Panel (shown ONLY on long-press hold) */}
+      {openToolSettings === 'loopCut' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-emerald-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-emerald-300">
+                Pengaturan Loop Cut
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateLoopCutSettings({ slide: 0.5 });
+                    if (loopCutSession) {
+                      onUpdateLoopCut(0.5, loopCutSession.cuts);
+                    }
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-[#262b38] text-xs font-medium text-slate-300"
+                >
+                  Tengah
+                </button>
+                {loopCutSession ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCancelLoopCut();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#262b38] text-xs font-medium text-slate-300"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCommitLoopCut();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[36px] px-4 rounded-lg bg-emerald-500 text-slate-950 text-xs font-bold"
+                    >
+                      Selesai
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenToolSettings(null)}
+                    aria-label="Tutup pengaturan Loop Cut"
+                    className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-20 shrink-0">Jumlah Cut</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={activeLoopCutValues.cuts}
+                  onChange={(e) => {
+                    const cuts = parseInt(e.target.value, 10);
+                    onUpdateLoopCutSettings({ cuts });
+                    if (loopCutSession) {
+                      onUpdateLoopCut(loopCutSession.slide, cuts);
+                    }
+                  }}
+                  className="touch-slider flex-1"
+                />
+                <span className="w-6 text-right font-mono-num">
+                  {activeLoopCutValues.cuts}
+                </span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-20 shrink-0">Geser</span>
+                <input
+                  type="range"
+                  min={0.08}
+                  max={0.92}
+                  step={0.02}
+                  value={activeLoopCutValues.slide}
+                  onChange={(e) => {
+                    const slide = parseFloat(e.target.value);
+                    onUpdateLoopCutSettings({ slide });
+                    if (loopCutSession) {
+                      onUpdateLoopCut(slide, loopCutSession.cuts);
+                    }
+                  }}
+                  className="touch-slider flex-1"
+                />
+                <span className="w-10 text-right font-mono-num">
+                  {Math.round(activeLoopCutValues.slide * 100)}%
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Smear Tool Settings Panel (shown ONLY on long-press hold) */}
+      {openToolSettings === 'smear' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-cyan-500/40">
+          <div className="max-w-3xl mx-auto space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-cyan-300">
+                Pengaturan Smear Vertex
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSmearSettings({
+                      affectBackfaces: !smearSettings.affectBackfaces,
+                    })
+                  }
+                  className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                    smearSettings.affectBackfaces
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                      : 'bg-[#262b38] border-white/10 text-slate-300'
+                  }`}
+                >
+                  Tembus: {smearSettings.affectBackfaces ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenToolSettings(null)}
+                  aria-label="Tutup pengaturan Smear"
+                  className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-20 shrink-0">Radius</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={220}
+                  step={5}
+                  value={smearSettings.radius}
+                  onChange={(e) =>
+                    onUpdateSmearSettings({
+                      radius: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="touch-slider flex-1"
+                />
+                <span className="w-12 text-right font-mono-num">
+                  {smearSettings.radius}px
+                </span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-20 shrink-0">Kekuatan</span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={smearSettings.strength}
+                  onChange={(e) =>
+                    onUpdateSmearSettings({
+                      strength: parseFloat(e.target.value),
+                    })
+                  }
+                  className="touch-slider flex-1"
+                />
+                <span className="w-12 text-right font-mono-num">
+                  {Math.round(smearSettings.strength * 100)}%
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subdivide Tool Settings Panel (shown ONLY on long-press hold) */}
+      {openToolSettings === 'subdivide' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-amber-300">
+                Pengaturan Subdivide
+              </span>
+              <div className="flex items-center gap-1">
+                {([1, 2] as const).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => onUpdateSubdivSettings({ levels: lvl })}
+                    className={`min-w-[44px] min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      subdivSettings.levels === lvl
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-[#262b38] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {lvl}x
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenToolSettings(null);
+                  onSubdivide();
+                }}
+                className="min-h-[34px] px-3.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold"
+              >
+                Terapkan
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenToolSettings(null)}
+                aria-label="Tutup pengaturan Subdivide"
+                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Vertex Display Settings Panel (shown on long-press hold on Vert tab) */}
+      {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-amber-300">
+                Pengaturan Tampilan Vertex
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({
+                      constantScreenSize: !vertexDisplay.constantScreenSize,
+                    })
+                  }
+                  className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                    vertexDisplay.constantScreenSize
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-[#262b38] border-white/10 text-slate-300'
+                  }`}
+                >
+                  Ukuran Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                  }
+                  className="min-h-[34px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenToolSettings(null)}
+                  aria-label="Tutup pengaturan Vertex"
+                  className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-200">
+              <span className="w-24 shrink-0">Ukuran Vertex</span>
+              <input
+                type="range"
+                min={0.2}
+                max={1.8}
+                step={0.05}
+                value={vertexDisplay.size}
+                onChange={(e) =>
+                  onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
+                }
+                className="touch-slider flex-1"
+              />
+              <span className="w-12 text-right font-mono-num">
+                {Math.round(vertexDisplay.size * 100)}%
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Expandable Drawer Content */}
+      {activeDrawer && children}
+
+      {/* Primary Thumb-Friendly Tool Bar */}
+      <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-1.5 pb-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-5xl mx-auto">
+          {/* Transform Tools (including direct Extrude gizmo & Smear brush) */}
+          {(
+            [
+              { id: 'select', label: 'Pilih', icon: <MousePointer className="w-4 h-4" /> },
+              { id: 'translate', label: 'Geser', icon: <Move className="w-4 h-4" /> },
+              { id: 'rotate', label: 'Putar', icon: <RotateCw className="w-4 h-4" /> },
+              { id: 'scale', label: 'Skala', icon: <Maximize2 className="w-4 h-4" /> },
+              { id: 'extrude', label: 'Extrude', icon: <ArrowUpFromLine className="w-4 h-4" /> },
+              { id: 'smear', label: 'Smear', icon: <Waves className="w-4 h-4" /> },
+            ] as const
+          ).map((tool) => {
+            const active = transformMode === tool.id;
+            const activeStyle =
+              tool.id === 'extrude'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : tool.id === 'smear'
+                ? 'bg-cyan-400 text-slate-950 font-semibold'
+                : 'bg-sky-500 text-slate-950 font-semibold';
+            const holdHandlers = makeHoldHandlers(
+              () => onChangeTransformMode(tool.id),
+              tool.id === 'smear' ? () => onOpenToolSettings('smear') : undefined
+            );
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                title={
+                  tool.id === 'smear'
+                    ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
+                    : undefined
+                }
+                {...holdHandlers}
+                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  active
+                    ? activeStyle
+                    : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
+                }`}
+              >
+                {tool.icon}
+                <span className="text-[10px] leading-tight whitespace-nowrap">
+                  {tool.label}
+                </span>
+              </button>
+            );
+          })}
+
+          <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+
+          {/* Touch Multi-Select Toggle */}
+          {selectionMode !== 'object' && (
+            <button
+              type="button"
+              onClick={onToggleMultiSelect}
+              className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                multiSelect
+                  ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
+                  : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
+            </button>
+          )}
+
+          {/* Edge Loop Select Toggle */}
+          {selectionMode === 'edge' && (
+            <button
+              type="button"
+              onClick={onToggleLoopSelect}
+              className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                loopSelect
+                  ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
+                  : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
+              }`}
+            >
+              <Spline className="w-4 h-4" />
+              <span className="text-[10px] leading-tight whitespace-nowrap">Loop</span>
+            </button>
+          )}
+
+          {/* Bridge Edge Loop Tool (Tap to run · Long-press for settings) */}
+          <button
+            type="button"
+            title="Ketuk untuk Bridge · Tahan lama untuk pengaturan"
+            {...makeHoldHandlers(onStartBridge, () => onOpenToolSettings('bridge'))}
+            className={`select-none min-w-[58px] min-h-[48px] px-3 rounded-xl font-semibold flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              openToolSettings === 'bridge' || bridgeSession
+                ? 'bg-sky-500 text-slate-950'
+                : bridgeReady
+                ? 'bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200'
+                : 'bg-[#222630] text-slate-400 hover:bg-[#2a2f3b]'
+            }`}
+          >
+            <GitCompareArrows className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Bridge</span>
+          </button>
+
+          {/* Loop Cut Tool (Tap to run/pick · Long-press for settings) */}
+          <button
+            type="button"
+            title="Ketuk untuk Loop Cut · Tahan lama untuk pengaturan"
+            {...makeHoldHandlers(onStartLoopCut, () => onOpenToolSettings('loopCut'))}
+            className={`select-none min-w-[60px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              loopCutPickMode || loopCutSession || openToolSettings === 'loopCut'
+                ? 'bg-emerald-500 text-slate-950 font-semibold'
+                : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold'
+            }`}
+          >
+            <Scissors className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Loop Cut</span>
+          </button>
+
+          {/* Subdivide (Tap to run · Long-press for settings) */}
+          <button
+            type="button"
+            title="Ketuk untuk Subdivide · Tahan lama untuk pengaturan"
+            {...makeHoldHandlers(onSubdivide, () => onOpenToolSettings('subdivide'))}
+            className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              openToolSettings === 'subdivide'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'bg-[#222630] hover:bg-[#2a2f3b] text-slate-200'
+            }`}
+          >
+            <SplitSquareVertical className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
+          </button>
+
+          {/* Delete Selection */}
+          {selectionMode !== 'object' && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenToolSettings(null);
+                onDeleteSelected();
+              }}
+              disabled={!hasSelection}
+              className="select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
+            </button>
+          )}
+        </div>
+
+        {/* Drawer Tab Row */}
+        <div className="mt-1.5 pt-1.5 border-t border-white/5 flex items-center justify-between gap-1 max-w-5xl mx-auto">
+          <div className="flex items-center gap-1 flex-1">
+            {(
+              [
+                { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5" /> },
+                {
+                  id: 'modifiers',
+                  label:
+                    activeModifierCount > 0
+                      ? `Mod · ${activeModifierCount}`
+                      : 'Modifier',
+                  icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'reference',
+                  label: refCount > 0 ? `Ref · ${refCount}` : 'Ref',
+                  icon: <Image className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'paint',
+                  label: paintEnabled ? 'Paint · ON' : 'Paint',
+                  icon: <Brush className="w-3.5 h-3.5" />,
+                },
+                { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5" /> },
+              ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
+            ).map((tab) => {
+              const isOpen = activeDrawer === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onToggleDrawer(tab.id)}
+                  className={`flex-1 min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                    isOpen
+                      ? 'bg-[#2a303d] text-amber-300'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeDrawer && (
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              aria-label="Tutup panel"
+              className="min-w-[40px] min-h-[40px] rounded-lg bg-[#222630] text-slate-300 flex items-center justify-center shrink-0"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+          )}
+          {!activeDrawer && (
+            <button
+              type="button"
+              onClick={() => onToggleDrawer('modifiers')}
+              aria-label="Buka panel"
+              className="min-w-[40px] min-h-[40px] rounded-lg text-slate-400 flex items-center justify-center shrink-0"
+            >
+              <ChevronUp className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

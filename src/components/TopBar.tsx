@@ -1,0 +1,197 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Box,
+  Download,
+  Eye,
+  Grid,
+  Layers,
+  Redo2,
+  Square,
+  Undo2,
+  CircleDot,
+  Slash,
+} from 'lucide-react';
+import { SelectionMode, ShadingMode } from '../engine/types';
+
+interface TopBarProps {
+  selectionMode: SelectionMode;
+  shadingMode: ShadingMode;
+  canUndo: boolean;
+  canRedo: boolean;
+  onChangeSelectionMode: (mode: SelectionMode) => void;
+  onOpenVertexSettings: () => void;
+  onCycleShading: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onExportObj: () => void;
+}
+
+const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
+  { id: 'object', label: 'Obj', icon: <Box className="w-4 h-4" /> },
+  { id: 'vertex', label: 'Vert', icon: <CircleDot className="w-4 h-4" /> },
+  { id: 'edge', label: 'Edge', icon: <Slash className="w-4 h-4" /> },
+  { id: 'face', label: 'Face', icon: <Square className="w-4 h-4" /> },
+];
+
+export const TopBar: React.FC<TopBarProps> = ({
+  selectionMode,
+  shadingMode,
+  canUndo,
+  canRedo,
+  onChangeSelectionMode,
+  onOpenVertexSettings,
+  onCycleShading,
+  onUndo,
+  onRedo,
+  onExportObj,
+}) => {
+  const holdTimerRef = useRef<number | null>(null);
+  const holdFiredRef = useRef<boolean>(false);
+  const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const clearHold = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartRef.current = null;
+  };
+
+  useEffect(() => clearHold, []);
+
+  return (
+    <header className="w-full h-13 px-2 sm:px-4 bg-[#161920] border-b border-white/10 flex items-center justify-between gap-2 z-30 shrink-0">
+      {/* Zone 1: Brand + Undo/Redo */}
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        <span className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap pr-1">
+          Forma3D
+        </span>
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          aria-label="Undo"
+          title="Undo"
+          className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 active:bg-white/15 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+        >
+          <Undo2 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          aria-label="Redo"
+          title="Redo"
+          className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] flex items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 active:bg-white/15 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+        >
+          <Redo2 className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Zone 2: Selection Mode Switcher */}
+      <div
+        role="tablist"
+        aria-label="Selection Mode"
+        className="flex items-center bg-[#111318] p-1 rounded-xl border border-white/10 gap-0.5 shrink-0"
+      >
+        {MODES.map((m) => {
+          const active = selectionMode === m.id;
+          const isVertex = m.id === 'vertex';
+          return (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              title={
+                isVertex
+                  ? 'Ketuk untuk mode Vertex · Tahan lama untuk pengaturan ukuran vertex'
+                  : undefined
+              }
+              onPointerDown={
+                isVertex
+                  ? (e) => {
+                      clearHold();
+                      holdFiredRef.current = false;
+                      if (e.pointerType === 'mouse' && e.button !== 0) return;
+                      holdStartRef.current = { x: e.clientX, y: e.clientY };
+                      holdTimerRef.current = window.setTimeout(() => {
+                        holdTimerRef.current = null;
+                        holdStartRef.current = null;
+                        holdFiredRef.current = true;
+                        if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                          navigator.vibrate(15);
+                        }
+                        onOpenVertexSettings();
+                      }, 420);
+                    }
+                  : undefined
+              }
+              onPointerMove={
+                isVertex
+                  ? (e) => {
+                      if (!holdStartRef.current || holdTimerRef.current === null) return;
+                      if (
+                        Math.hypot(
+                          e.clientX - holdStartRef.current.x,
+                          e.clientY - holdStartRef.current.y
+                        ) > 8
+                      ) {
+                        clearHold();
+                      }
+                    }
+                  : undefined
+              }
+              onPointerUp={isVertex ? clearHold : undefined}
+              onPointerCancel={isVertex ? clearHold : undefined}
+              onPointerLeave={isVertex ? clearHold : undefined}
+              onContextMenu={
+                isVertex ? (e) => e.preventDefault() : undefined
+              }
+              onClick={() => {
+                if (isVertex && holdFiredRef.current) {
+                  holdFiredRef.current = false;
+                  return;
+                }
+                onChangeSelectionMode(m.id);
+              }}
+              className={`select-none min-h-[36px] px-2.5 sm:px-3.5 rounded-lg flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                active
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              {m.icon}
+              <span className="hidden xs:inline sm:inline">{m.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Zone 3: Shading & Export */}
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={onCycleShading}
+          title={`Shading: ${shadingMode}`}
+          className="min-h-[40px] px-2.5 sm:px-3 rounded-lg bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+        >
+          {shadingMode === 'solid' && <Layers className="w-4 h-4 text-amber-400" />}
+          {shadingMode === 'wireframe' && <Grid className="w-4 h-4 text-sky-400" />}
+          {shadingMode === 'xray' && <Eye className="w-4 h-4 text-emerald-400" />}
+          <span className="hidden md:inline capitalize">{shadingMode}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onExportObj}
+          title="Export OBJ"
+          className="min-w-[40px] min-h-[40px] sm:px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Download className="w-4 h-4" />
+          <span className="hidden sm:inline">OBJ</span>
+        </button>
+      </div>
+    </header>
+  );
+};

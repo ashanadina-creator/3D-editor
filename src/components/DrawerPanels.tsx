@@ -1,0 +1,1206 @@
+import React, { useRef } from 'react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  FlipHorizontal2,
+  ImagePlus,
+  Move,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  getShrinkwrapConfig,
+  getSmoothModifierConfig,
+  getSubdivideConfig,
+} from '../engine/meshModifiers';
+import {
+  MirrorConfig,
+  PaintSettings,
+  PrimitiveType,
+  ReferenceImage,
+  ReferencePlaneType,
+  SceneObject,
+  ShrinkwrapModifierConfig,
+  SmoothModifierConfig,
+  SubdivideModifierConfig,
+  VertexDisplaySettings,
+} from '../engine/types';
+import { PaintPanel } from './PaintPanel';
+
+export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'scene';
+
+interface DrawerPanelsProps {
+  activeTab: DrawerTab;
+  activeObject: SceneObject | undefined;
+  objects: SceneObject[];
+  referenceImages: ReferenceImage[];
+  paintSettings: PaintSettings;
+  addIntoActiveMesh: boolean;
+  editMirrorPlane: boolean;
+  onToggleAddIntoActiveMesh: () => void;
+  onAddPrimitive: (type: PrimitiveType) => void;
+  onUpdateMirror: (patch: Partial<MirrorConfig>) => void;
+  onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
+  onToggleEditMirrorPlane: () => void;
+  onApplyMirror: () => void;
+  onUpdateSubdivide: (patch: Partial<SubdivideModifierConfig>) => void;
+  onUpdateSubdivideLive: (patch: Partial<SubdivideModifierConfig>) => void;
+  onApplySubdivide: () => void;
+  onUpdateSmoothMod: (patch: Partial<SmoothModifierConfig>) => void;
+  onUpdateSmoothModLive: (patch: Partial<SmoothModifierConfig>) => void;
+  onApplySmoothMod: () => void;
+  onUpdateShrinkwrap: (patch: Partial<ShrinkwrapModifierConfig>) => void;
+  onUpdateShrinkwrapLive: (patch: Partial<ShrinkwrapModifierConfig>) => void;
+  onApplyShrinkwrap: () => void;
+  onApplyAllModifiers: () => void;
+  onImportReferenceFile: (file: File, plane: ReferencePlaneType) => void;
+  onAddSampleBlueprint: () => void;
+  onUpdateReference: (id: string, patch: Partial<ReferenceImage>) => void;
+  onRemoveReference: (id: string) => void;
+  onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
+  onAutoUnwrap: () => void;
+  onCommitTexture: (objectId: string, dataUrl: string) => void;
+  onResetTexture: (objectId: string) => void;
+  onDownloadTexture: () => void;
+  onSelectObject: (id: string) => void;
+  onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
+  onDeleteObject: (id: string) => void;
+  onResetScene: () => void;
+  vertexDisplay: VertexDisplaySettings;
+  onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
+}
+
+const COLOR_SWATCHES = [
+  '#cbd5e1',
+  '#94a3b8',
+  '#f59e0b',
+  '#38bdf8',
+  '#34d399',
+  '#f87171',
+  '#a78bfa',
+];
+
+const PRIMITIVES: { id: PrimitiveType; label: string; desc: string }[] = [
+  { id: 'cube', label: 'Cube', desc: '6 quad faces' },
+  { id: 'cylinder', label: 'Cylinder', desc: '12 radial segs' },
+  { id: 'sphere', label: 'Sphere', desc: 'Quad UV sphere' },
+  { id: 'torus', label: 'Torus', desc: 'Ring mesh' },
+  { id: 'plane', label: 'Plane', desc: 'Single quad' },
+  { id: 'archDemo', label: 'Twin Tubes', desc: 'Siap di-Bridge' },
+];
+
+export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
+  activeTab,
+  activeObject,
+  objects,
+  referenceImages,
+  paintSettings,
+  addIntoActiveMesh,
+  editMirrorPlane,
+  onToggleAddIntoActiveMesh,
+  onAddPrimitive,
+  onUpdateMirror,
+  onUpdateMirrorLive,
+  onToggleEditMirrorPlane,
+  onApplyMirror,
+  onUpdateSubdivide,
+  onUpdateSubdivideLive,
+  onApplySubdivide,
+  onUpdateSmoothMod,
+  onUpdateSmoothModLive,
+  onApplySmoothMod,
+  onUpdateShrinkwrap,
+  onUpdateShrinkwrapLive,
+  onApplyShrinkwrap,
+  onApplyAllModifiers,
+  onImportReferenceFile,
+  onAddSampleBlueprint,
+  onUpdateReference,
+  onRemoveReference,
+  onUpdatePaintSettings,
+  onAutoUnwrap,
+  onCommitTexture,
+  onResetTexture,
+  onDownloadTexture,
+  onSelectObject,
+  onUpdateObject,
+  onDeleteObject,
+  onResetScene,
+  vertexDisplay,
+  onUpdateVertexDisplay,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
+  const subCfg = getSubdivideConfig(activeObject);
+  const smoothCfg = getSmoothModifierConfig(activeObject);
+  const shrinkCfg = getShrinkwrapConfig(activeObject);
+  const otherObjects = activeObject
+    ? objects.filter((o) => o.id !== activeObject.id)
+    : [];
+  const activeModCount =
+    (activeObject?.mirror.enabled ? 1 : 0) +
+    (subCfg.enabled ? 1 : 0) +
+    (smoothCfg.enabled ? 1 : 0) +
+    (shrinkCfg.enabled ? 1 : 0);
+
+  return (
+    <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
+      {activeTab === 'create' && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-300">
+              Tambah Primitif 3D
+            </span>
+            <button
+              type="button"
+              onClick={onToggleAddIntoActiveMesh}
+              className={`min-h-[36px] px-3 rounded-lg text-xs font-medium border transition-colors ${
+                addIntoActiveMesh
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                  : 'bg-[#222630] border-white/10 text-slate-300'
+              }`}
+            >
+              {addIntoActiveMesh ? 'Gabung ke Objek Aktif' : 'Sebagai Objek Baru'}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {PRIMITIVES.map((prim) => (
+              <button
+                key={prim.id}
+                type="button"
+                onClick={() => onAddPrimitive(prim.id)}
+                className="min-h-[52px] px-3 py-2 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] active:scale-[0.98] border border-white/10 flex items-center justify-between text-left transition-all"
+              >
+                <div>
+                  <div className="text-sm font-semibold text-slate-100">{prim.label}</div>
+                  <div className="text-[11px] text-slate-400">{prim.desc}</div>
+                </div>
+                <Plus className="w-4 h-4 text-amber-400 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'modifiers' && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          {!activeObject ? (
+            <p className="text-xs text-slate-400">Pilih objek terlebih dahulu.</p>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+                <div>
+                  <div className="text-sm font-semibold text-slate-100">
+                    Modifier Stack · {activeObject.name}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Urutan evaluasi: Mirror → Subdivide → Smooth → Shrinkwrap
+                  </div>
+                </div>
+                {activeModCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={onApplyAllModifiers}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Apply Semua ({activeModCount})</span>
+                  </button>
+                )}
+              </div>
+
+              {/* 1. Mirror Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      1. Mirror Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Simetri editable (sisi asli & cermin bisa langsung diedit)
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMirror({ enabled: !activeObject.mirror.enabled })
+                      }
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        activeObject.mirror.enabled
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {activeObject.mirror.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {activeObject.mirror.enabled && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onToggleEditMirrorPlane}
+                          className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                            editMirrorPlane
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                              : 'bg-[#181c24] border-white/10 text-slate-200 hover:bg-[#2a2f3b]'
+                          }`}
+                        >
+                          <Move className="w-3.5 h-3.5" />
+                          <span>Geser Bidang</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onApplyMirror}
+                          className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <Check className="w-4 h-4" />
+                          <span>Apply</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {activeObject.mirror.enabled && (
+                  <>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { key: 'axisX', label: 'Axis X', activeClass: 'bg-red-500/25 border-red-400 text-red-200' },
+                          { key: 'axisY', label: 'Axis Y', activeClass: 'bg-emerald-500/25 border-emerald-400 text-emerald-200' },
+                          { key: 'axisZ', label: 'Axis Z', activeClass: 'bg-sky-500/25 border-sky-400 text-sky-200' },
+                        ] as const
+                      ).map((ax) => {
+                        const isOn = activeObject.mirror[ax.key];
+                        return (
+                          <button
+                            key={ax.key}
+                            type="button"
+                            onClick={() => onUpdateMirror({ [ax.key]: !isOn, enabled: true })}
+                            className={`min-h-[44px] rounded-xl text-xs font-semibold border transition-colors ${
+                              isOn
+                                ? ax.activeClass
+                                : 'bg-[#181c24] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            {ax.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateMirror({ mergeCenter: !activeObject.mirror.mergeCenter })
+                        }
+                        className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                          activeObject.mirror.mergeCenter
+                            ? 'bg-[#252b38] border-amber-500/50 text-slate-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span className="text-left">Merge Center</span>
+                        <span className="font-semibold shrink-0">
+                          {activeObject.mirror.mergeCenter ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateMirror({
+                            preventCrossing: !(activeObject.mirror.preventCrossing ?? true),
+                          })
+                        }
+                        className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                          (activeObject.mirror.preventCrossing ?? true)
+                            ? 'bg-[#252b38] border-amber-500/50 text-slate-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span className="text-left">Cegah Lewati Sisi</span>
+                        <span className="font-semibold shrink-0">
+                          {(activeObject.mirror.preventCrossing ?? true) ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onUpdateMirror({ bisect: !activeObject.mirror.bisect })}
+                        className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                          activeObject.mirror.bisect
+                            ? 'bg-[#252b38] border-amber-500/50 text-slate-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span className="text-left">Bisect (Potong)</span>
+                        <span className="font-semibold shrink-0">
+                          {activeObject.mirror.bisect ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {activeObject.mirror.mergeCenter && (
+                      <div className="flex items-center gap-3 px-1">
+                        <span className="text-xs text-slate-400 whitespace-nowrap">
+                          Merge Threshold
+                        </span>
+                        <input
+                          type="range"
+                          min={0.01}
+                          max={0.25}
+                          step={0.01}
+                          value={activeObject.mirror.mergeThreshold}
+                          onChange={(e) =>
+                            onUpdateMirrorLive({ mergeThreshold: parseFloat(e.target.value) })
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateMirror({
+                              mergeThreshold: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="text-xs font-mono-num text-slate-200 w-10 text-right">
+                          {activeObject.mirror.mergeThreshold.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-white/10 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-200">
+                          Posisi Bidang Mirror (Offset)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateMirror({ offsetX: 0, offsetY: 0, offsetZ: 0 })
+                          }
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#181c24] text-[11px] font-medium text-slate-300 hover:text-white flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Reset (0)</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1">
+                        {(
+                          [
+                            { key: 'offsetX', label: 'Offset X' },
+                            { key: 'offsetY', label: 'Offset Y' },
+                            { key: 'offsetZ', label: 'Offset Z' },
+                          ] as const
+                        ).map((item) => {
+                          const val = activeObject.mirror[item.key] ?? 0;
+                          return (
+                            <label
+                              key={item.key}
+                              className="flex items-center gap-2 text-xs text-slate-300"
+                            >
+                              <span className="w-14 shrink-0">{item.label}</span>
+                              <input
+                                type="range"
+                                min={-4}
+                                max={4}
+                                step={0.05}
+                                value={val}
+                                onChange={(e) =>
+                                  onUpdateMirrorLive({
+                                    [item.key]: parseFloat(e.target.value),
+                                  })
+                                }
+                                onPointerUp={(e) =>
+                                  onUpdateMirror({
+                                    [item.key]: parseFloat(
+                                      (e.target as HTMLInputElement).value
+                                    ),
+                                  })
+                                }
+                                className="touch-slider flex-1"
+                              />
+                              <span className="w-10 text-right font-mono-num">
+                                {val.toFixed(2)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* 2. Subdivide Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      2. Subdivide Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Membagi & menghaluskan poligon secara non-destruktif
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSubdivide({ enabled: !subCfg.enabled })}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        subCfg.enabled
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {subCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {subCfg.enabled && (
+                      <button
+                        type="button"
+                        onClick={onApplySubdivide}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {subCfg.enabled && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { id: 'catmull', label: 'Catmull-Clark (Lengkung)' },
+                          { id: 'simple', label: 'Simple (Datar)' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSubdivide({ mode: opt.id })}
+                          className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                            subCfg.mode === opt.id
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                              : 'bg-[#181c24] border-white/10 text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="flex items-center gap-3 text-xs text-slate-200 px-1">
+                      <span className="w-20 shrink-0 text-slate-300">Level</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={3}
+                        step={1}
+                        value={subCfg.levels}
+                        onChange={(e) =>
+                          onUpdateSubdivideLive({
+                            levels: parseInt(e.target.value, 10),
+                          })
+                        }
+                        onPointerUp={(e) =>
+                          onUpdateSubdivide({
+                            levels: parseInt((e.target as HTMLInputElement).value, 10),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-10 text-right font-mono-num font-semibold">
+                        Lv {subCfg.levels}
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Smooth Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      3. Smooth Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Meratakan sudut tajam & merelaksasi posisi vertex
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSmoothMod({ enabled: !smoothCfg.enabled })}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        smoothCfg.enabled
+                          ? 'bg-cyan-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {smoothCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {smoothCfg.enabled && (
+                      <button
+                        type="button"
+                        onClick={onApplySmoothMod}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {smoothCfg.enabled && (
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+                      <label className="flex items-center gap-2 text-xs text-slate-200">
+                        <span className="w-16 shrink-0 text-slate-300">Faktor</span>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={1}
+                          step={0.05}
+                          value={smoothCfg.factor}
+                          onChange={(e) =>
+                            onUpdateSmoothModLive({
+                              factor: parseFloat(e.target.value),
+                            })
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateSmoothMod({
+                              factor: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-10 text-right font-mono-num">
+                          {smoothCfg.factor.toFixed(2)}
+                        </span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-200">
+                        <span className="w-16 shrink-0 text-slate-300">Iterasi</span>
+                        <input
+                          type="range"
+                          min={1}
+                          max={12}
+                          step={1}
+                          value={smoothCfg.iterations}
+                          onChange={(e) =>
+                            onUpdateSmoothModLive({
+                              iterations: parseInt(e.target.value, 10),
+                            })
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateSmoothMod({
+                              iterations: parseInt((e.target as HTMLInputElement).value, 10),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-10 text-right font-mono-num">
+                          {smoothCfg.iterations}x
+                        </span>
+                      </label>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSmoothMod({
+                          preserveVolume: !smoothCfg.preserveVolume,
+                        })
+                      }
+                      className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+                        smoothCfg.preserveVolume
+                          ? 'bg-[#252b38] border-cyan-400/50 text-slate-100'
+                          : 'bg-[#181c24] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      <span>Jaga Volume (Taubin Fairing)</span>
+                      <span className="font-semibold">
+                        {smoothCfg.preserveVolume ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Shrinkwrap Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      4. Shrinkwrap Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Menempelkan atau menahan permukaan di luar objek target
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextEnabled = !shrinkCfg.enabled;
+                        const autoTarget =
+                          shrinkCfg.targetObjectId &&
+                          otherObjects.some((o) => o.id === shrinkCfg.targetObjectId)
+                            ? shrinkCfg.targetObjectId
+                            : otherObjects[0]?.id ?? null;
+                        onUpdateShrinkwrap({
+                          enabled: nextEnabled,
+                          targetObjectId: autoTarget,
+                        });
+                      }}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        shrinkCfg.enabled
+                          ? 'bg-violet-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {shrinkCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {shrinkCfg.enabled && shrinkCfg.targetObjectId && (
+                      <button
+                        type="button"
+                        onClick={onApplyShrinkwrap}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {shrinkCfg.enabled && (
+                  <div className="space-y-2.5 pt-1">
+                    {/* Target Object Picker */}
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-medium text-slate-300 block">
+                        Objek Target
+                      </span>
+                      {otherObjects.length === 0 ? (
+                        <div className="px-3 py-2 rounded-xl bg-[#181c24] border border-white/10 text-xs text-slate-400">
+                          Tambah objek lain terlebih dahulu sebagai target Shrinkwrap.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {otherObjects.map((target) => {
+                            const selected = shrinkCfg.targetObjectId === target.id;
+                            return (
+                              <button
+                                key={target.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateShrinkwrap({ targetObjectId: target.id })
+                                }
+                                className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                                  selected
+                                    ? 'bg-violet-400/20 border-violet-400 text-violet-200'
+                                    : 'bg-[#181c24] border-white/10 text-slate-300 hover:bg-[#2a2f3b]'
+                                }`}
+                              >
+                                {target.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Wrap Mode Picker */}
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-medium text-slate-300 block">
+                        Mode
+                      </span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'outside', label: 'Outside' },
+                            { id: 'outsideSurface', label: 'Outside Surface' },
+                            { id: 'onSurface', label: 'On Surface' },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateShrinkwrap({
+                                mode: m.id,
+                                offset:
+                                  m.id !== 'onSurface' && shrinkCfg.offset < 0
+                                    ? Math.abs(shrinkCfg.offset)
+                                    : shrinkCfg.offset,
+                              })
+                            }
+                            className={`min-h-[42px] px-2 rounded-xl text-[11px] font-semibold border transition-colors ${
+                              shrinkCfg.mode === m.id
+                                ? 'bg-violet-400/20 border-violet-400 text-violet-200'
+                                : 'bg-[#181c24] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Offset Slider */}
+                    <label className="flex items-center gap-3 text-xs text-slate-200 px-1">
+                      <span className="w-16 shrink-0 text-slate-300">Offset</span>
+                      <input
+                        type="range"
+                        min={shrinkCfg.mode === 'onSurface' ? -0.5 : 0}
+                        max={1}
+                        step={0.01}
+                        value={shrinkCfg.offset}
+                        onChange={(e) =>
+                          onUpdateShrinkwrapLive({
+                            offset: parseFloat(e.target.value),
+                          })
+                        }
+                        onPointerUp={(e) =>
+                          onUpdateShrinkwrap({
+                            offset: parseFloat((e.target as HTMLInputElement).value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-12 text-right font-mono-num">
+                        {shrinkCfg.offset.toFixed(2)}
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'reference' && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 bg-[#111318] p-1 rounded-xl border border-white/10">
+              {(['front', 'side', 'top'] as ReferencePlaneType[]).map((pl) => (
+                <button
+                  key={pl}
+                  type="button"
+                  onClick={() => setImportPlane(pl)}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize ${
+                    importPlane === pl
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-white/5'
+                  }`}
+                >
+                  {pl}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    onImportReferenceFile(file, importPlane);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={onAddSampleBlueprint}
+                className="min-h-[42px] px-3 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5"
+              >
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <span>Contoh Blueprint</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[42px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+              >
+                <ImagePlus className="w-4 h-4" />
+                <span>Import Gambar</span>
+              </button>
+            </div>
+          </div>
+
+          {referenceImages.length === 0 ? (
+            <div className="py-4 px-3 rounded-xl bg-[#111318] border border-white/10 text-center text-xs text-slate-400">
+              Belum ada gambar referensi. Ketuk <strong className="text-slate-200">Import Gambar</strong> untuk memuat foto/sketsa dari galeri Android Anda.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {referenceImages.map((refImg) => (
+                <div
+                  key={refImg.id}
+                  className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={refImg.dataUrl}
+                        alt={refImg.name}
+                        className="w-9 h-9 rounded-lg object-cover bg-black/40 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 truncate">
+                          {refImg.name}
+                        </div>
+                        <div className="text-[11px] text-slate-400 capitalize">
+                          Plane: {refImg.plane}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(['front', 'side', 'top'] as ReferencePlaneType[]).map((pl) => (
+                        <button
+                          key={pl}
+                          type="button"
+                          onClick={() => onUpdateReference(refImg.id, { plane: pl })}
+                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold capitalize ${
+                            refImg.plane === pl
+                              ? 'bg-sky-500 text-slate-950'
+                              : 'bg-[#181c24] text-slate-300'
+                          }`}
+                        >
+                          {pl[0].toUpperCase()}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateReference(refImg.id, { flipX: !refImg.flipX })
+                        }
+                        title="Flip Horizontal"
+                        className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center ${
+                          refImg.flipX
+                            ? 'bg-amber-500/25 text-amber-300'
+                            : 'bg-[#181c24] text-slate-300'
+                        }`}
+                      >
+                        <FlipHorizontal2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateReference(refImg.id, { visible: !refImg.visible })
+                        }
+                        title="Show/Hide"
+                        className="min-w-[36px] min-h-[36px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center"
+                      >
+                        {refImg.visible ? (
+                          <Eye className="w-4 h-4" />
+                        ) : (
+                          <EyeOff className="w-4 h-4 text-slate-500" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveReference(refImg.id)}
+                        title="Hapus Referensi"
+                        className="min-w-[36px] min-h-[36px] rounded-lg bg-red-500/15 text-red-300 flex items-center justify-center"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Opacity</span>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={refImg.opacity}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            opacity: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {Math.round(refImg.opacity * 100)}%
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Scale</span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={8}
+                        step={0.1}
+                        value={refImg.scale}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            scale: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.scale.toFixed(1)}
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Offset X</span>
+                      <input
+                        type="range"
+                        min={-5}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetX}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetX: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetX.toFixed(1)}
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Offset Y</span>
+                      <input
+                        type="range"
+                        min={-3}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetY}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetY: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetY.toFixed(1)}
+                      </span>
+                    </label>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                      <span className="w-14 shrink-0">Offset Z</span>
+                      <input
+                        type="range"
+                        min={-5}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetZ}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetZ: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetZ.toFixed(1)}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'scene' && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-300">
+              Objek Scene ({objects.length})
+            </span>
+            <button
+              type="button"
+              onClick={onResetScene}
+              className="min-h-[36px] px-3 rounded-lg bg-[#222630] hover:bg-red-500/20 text-xs text-slate-300 hover:text-red-200 border border-white/10"
+            >
+              Reset Scene
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {objects.map((obj) => {
+              const isSel = activeObject?.id === obj.id;
+              return (
+                <div
+                  key={obj.id}
+                  className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                    isSel
+                      ? 'bg-amber-500/15 border-amber-500/40'
+                      : 'bg-[#222630] border-white/10'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectObject(obj.id)}
+                    className="flex-1 text-left min-h-[36px] flex items-center gap-2"
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-sm shrink-0 border border-white/20"
+                      style={{ backgroundColor: obj.color }}
+                    />
+                    <span className="text-xs font-semibold text-slate-100 truncate">
+                      {obj.name}
+                    </span>
+                    <span className="text-[11px] text-slate-400 font-mono-num">
+                      {obj.mesh.vertices.length}v · {obj.mesh.faces.length}f
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateObject(obj.id, { visible: !obj.visible })
+                      }
+                      className="min-w-[36px] min-h-[36px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center"
+                    >
+                      {obj.visible ? (
+                        <Eye className="w-4 h-4" />
+                      ) : (
+                        <EyeOff className="w-4 h-4 text-slate-500" />
+                      )}
+                    </button>
+                    {objects.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteObject(obj.id)}
+                        className="min-w-[36px] min-h-[36px] rounded-lg bg-red-500/15 text-red-300 flex items-center justify-center"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {activeObject && (
+            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                {COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => onUpdateObject(activeObject.id, { color: hex })}
+                    aria-label={`Color ${hex}`}
+                    className={`w-7 h-7 rounded-lg border ${
+                      activeObject.color === hex
+                        ? 'border-white scale-110'
+                        : 'border-white/20'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateObject(activeObject.id, {
+                    smoothShading: !activeObject.smoothShading,
+                  })
+                }
+                className="min-h-[38px] px-3 rounded-lg bg-[#222630] border border-white/10 text-xs font-medium text-slate-200"
+              >
+                Shading: {activeObject.smoothShading ? 'Smooth' : 'Flat'}
+              </button>
+            </div>
+          )}
+
+          {/* Vertex Display Settings */}
+          <div className="pt-2.5 border-t border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-slate-200">
+                Tampilan Vertex
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({
+                      constantScreenSize: !vertexDisplay.constantScreenSize,
+                    })
+                  }
+                  className={`min-h-[38px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    vertexDisplay.constantScreenSize
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-[#222630] border-white/10 text-slate-300'
+                  }`}
+                >
+                  Ukuran Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                  }
+                  className="min-h-[38px] px-2.5 rounded-lg bg-[#222630] border border-white/10 text-xs text-slate-300"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+            <label className="flex items-center gap-2.5 text-xs text-slate-300">
+              <span className="w-24 shrink-0">Ukuran Vertex</span>
+              <input
+                type="range"
+                min={0.2}
+                max={1.8}
+                step={0.05}
+                value={vertexDisplay.size}
+                onChange={(e) =>
+                  onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
+                }
+                className="touch-slider flex-1"
+              />
+              <span className="w-11 text-right font-mono-num">
+                {Math.round(vertexDisplay.size * 100)}%
+              </span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'paint' && (
+        <PaintPanel
+          activeObject={activeObject}
+          paintSettings={paintSettings}
+          onUpdatePaintSettings={onUpdatePaintSettings}
+          onAutoUnwrap={onAutoUnwrap}
+          onCommitTexture={onCommitTexture}
+          onResetTexture={onResetTexture}
+          onDownloadTexture={onDownloadTexture}
+        />
+      )}
+    </div>
+  );
+};

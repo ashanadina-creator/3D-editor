@@ -1,0 +1,2431 @@
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildThreeGeometries } from '../engine/geometryBuilder';
+import {
+  addVec,
+  computeFaceNormal,
+  computeVerticesCentroid,
+  findEdgeLoop,
+  getEdgeMap,
+  getSelectedVertexIds,
+  getVertMap,
+  normalizeVec,
+  startExtrudeSession,
+} from '../engine/meshOps';
+import { evaluateObjectModifiers, getObjectOrigin } from '../engine/meshModifiers';
+import {
+  applyMirrorModifierWithOrigins,
+  clampVertexMirrorCrossing,
+  getMirrorOffsets,
+  getMirrorWorldOffsets,
+  MirrorEvalResult,
+  MirrorSign,
+} from '../engine/mirrorModifier';
+import { cloneMeshData, makeEdgeKey } from '../engine/primitives';
+import {
+  CameraProjection,
+  EdgeKey,
+  MeshData,
+  MirrorConfig,
+  PaintSettings,
+  ReferenceImage,
+  SceneObject,
+  SelectionMode,
+  ShadingMode,
+  SmearSettings,
+  TransformMode,
+  Vec3,
+  VertexDisplaySettings,
+} from '../engine/types';
+
+export type CameraPreset = 'persp' | 'front' | 'right' | 'top';
+
+export interface Viewport3DHandle {
+  setCameraPreset: (preset: CameraPreset) => void;
+  focusActiveObject: () => void;
+  captureScreenshot: () => string | null;
+}
+
+interface Viewport3DProps {
+  objects: SceneObject[];
+  activeObjectId: string;
+  selectionMode: SelectionMode;
+  transformMode: TransformMode;
+  shadingMode: ShadingMode;
+  cameraProjection: CameraProjection;
+  loopCutPickMode: boolean;
+  editMirrorPlane: boolean;
+  smearSettings: SmearSettings;
+  vertexDisplay: VertexDisplaySettings;
+  selectedVerts: number[];
+  selectedEdges: EdgeKey[];
+  selectedFaces: number[];
+  multiSelect: boolean;
+  loopSelect: boolean;
+  paintSettings: PaintSettings;
+  referenceImages: ReferenceImage[];
+  onSelectObject: (id: string) => void;
+  onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
+  onPickLoopCutEdge: (edgeKey: EdgeKey) => void;
+  onLiveMeshChange: (objectId: string, newMesh: MeshData, newOrigin?: Vec3) => void;
+  onCommitMeshTransform: (
+    objectId: string,
+    beforeMesh: MeshData,
+    afterMesh: MeshData,
+    beforeOrigin?: Vec3,
+    afterOrigin?: Vec3
+  ) => void;
+  onLiveMirrorOffset: (objectId: string, offset: [number, number, number]) => void;
+  onCommitMirrorOffset: (
+    objectId: string,
+    beforeMirror: MirrorConfig,
+    afterOffset: [number, number, number]
+  ) => void;
+  onCommitTexture: (objectId: string, dataUrl: string) => void;
+}
+
+const _vec3A = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _vec3C = new THREE.Vector3();
+const _vec3D = new THREE.Vector3();
+const _mat4A = new THREE.Matrix4();
+const _mat4B = new THREE.Matrix4();
+const _mat4C = new THREE.Matrix4();
+const _planeA = new THREE.Plane();
+const _upVec = new THREE.Vector3(0, 1, 0);
+const _targetPos = new THREE.Vector3();
+const _targetLook = new THREE.Vector3();
+
+function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign {
+  if (!mirror.enabled) return [1, 1, 1];
+  return [
+    mirror.axisX ? sign[0] : 1,
+    mirror.axisY ? sign[1] : 1,
+    mirror.axisZ ? sign[2] : 1,
+  ];
+}
+
+function buildReflectionMatrix(
+  sign: MirrorSign,
+  offsets: [number, number, number],
+  out: THREE.Matrix4
+): THREE.Matrix4 {
+  out.makeScale(sign[0], sign[1], sign[2]);
+  const te = out.elements;
+  te[12] = sign[0] === -1 ? 2 * offsets[0] : 0;
+  te[13] = sign[1] === -1 ? 2 * offsets[1] : 0;
+  te[14] = sign[2] === -1 ? 2 * offsets[2] : 0;
+  return out;
+}
+
+function computeSelectionNormal(
+  mesh: MeshData,
+  mode: SelectionMode,
+  selectedEdges: EdgeKey[],
+  selectedFaces: number[]
+): THREE.Vector3 {
+  const vertMap = getVertMap(mesh);
+  let sum: [number, number, number] = [0, 0, 0];
+
+  if (mode === 'face' && selectedFaces.length > 0) {
+    const faceSet = new Set(selectedFaces);
+    for (const f of mesh.faces) {
+      if (faceSet.has(f.id)) {
+        sum = addVec(sum, computeFaceNormal(f, vertMap));
+      }
+    }
+  } else if (mode === 'edge' && selectedEdges.length > 0) {
+    const edgeMap = getEdgeMap(mesh);
+    const adjFaceIds = new Set<number>();
+    for (const ek of selectedEdges) {
+      const info = edgeMap.get(ek);
+      if (info) info.faceIds.forEach((fid) => adjFaceIds.add(fid));
+    }
+    for (const f of mesh.faces) {
+      if (adjFaceIds.has(f.id)) {
+        sum = addVec(sum, computeFaceNormal(f, vertMap));
+      }
+    }
+  }
+
+  const len = Math.hypot(sum[0], sum[1], sum[2]);
+  if (len < 1e-6) return new THREE.Vector3(0, 1, 0);
+  const n = normalizeVec(sum);
+  return new THREE.Vector3(n[0], n[1], n[2]);
+}
+
+function distPointToSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
+  function Viewport3D(props, ref) {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const smearRingRef = useRef<HTMLDivElement | null>(null);
+    const [contextLost, setContextLost] = useState(false);
+
+    // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
+    const propsRef = useRef(props);
+    propsRef.current = props;
+
+    // Scene runtime refs
+    const runtimeRef = useRef<{
+      renderer: THREE.WebGLRenderer;
+      scene: THREE.Scene;
+      perspCamera: THREE.PerspectiveCamera;
+      orthoCamera: THREE.OrthographicCamera;
+      activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+      orbit: OrbitControls;
+      transform: TransformControls;
+      anchor: THREE.Object3D;
+      objectsGroup: THREE.Group;
+      overlayGroup: THREE.Group;
+      refGroup: THREE.Group;
+      mirrorGuideGroup: THREE.Group;
+      requestRender: () => void;
+      updateVertexInstances: (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => void;
+      isSoftwareGl: boolean;
+      cameraAnim: { active: boolean; pos: THREE.Vector3; target: THREE.Vector3 };
+      activeHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
+      baseHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
+      cageHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
+      mirrorEvalByObj: Map<string, MirrorEvalResult>;
+      mirrorPickSign: MirrorSign;
+      vertInstanced: THREE.InstancedMesh | null;
+      vertIdByInstance: number[];
+      vertRenderMeta: { x: number; y: number; z: number; baseMul: number }[];
+      lastVertDisplayKey: string;
+      texCache: Map<string, { url: string; tex: THREE.Texture }>;
+      paintCanvases: Map<
+        string,
+        {
+          canvas: HTMLCanvasElement;
+          ctx: CanvasRenderingContext2D;
+          tex: THREE.CanvasTexture;
+          syncedUrl: string | undefined;
+          baseColor: string;
+        }
+      >;
+      paintState: {
+        painting: boolean;
+        objectId: string | null;
+        lastUv: [number, number] | null;
+        pointerId: number | null;
+      };
+      smearState: {
+        active: boolean;
+        moved: boolean;
+        objectId: string | null;
+        pointerId: number | null;
+        beforeMesh: MeshData | null;
+        workingMesh: MeshData | null;
+        lastPx: number;
+        lastPy: number;
+        dragPlane: THREE.Plane;
+      };
+      dragState: {
+        dragging: boolean;
+        kind: 'mesh' | 'mirrorPlane';
+        isExtrude: boolean;
+        isObjectTransform: boolean;
+        moved: boolean;
+        objectId: string | null;
+        beforeDragMesh: MeshData | null;
+        startMesh: MeshData | null;
+        beforeOrigin: Vec3 | null;
+        latestOrigin: Vec3 | null;
+        affectedVerts: number[];
+        startAnchorMatInv: THREE.Matrix4;
+        startAnchorPos: THREE.Vector3;
+        latestMesh: MeshData | null;
+        reflectSign: MirrorSign;
+        mirrorOffsets: [number, number, number];
+        beforeMirror: MirrorConfig | null;
+        startMirrorOffset: [number, number, number];
+        latestMirrorOffset: [number, number, number] | null;
+        pendingSelection: {
+          verts: number[];
+          edges: EdgeKey[];
+          faces: number[];
+        } | null;
+      };
+    } | null>(null);
+
+    useImperativeHandle(ref, () => ({
+      setCameraPreset(preset: CameraPreset) {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        const target = rt.orbit.target.clone();
+        const dist = Math.max(3.5, rt.activeCamera.position.distanceTo(target));
+        const nextPos = new THREE.Vector3();
+        if (preset === 'front') nextPos.set(target.x, target.y, target.z + dist);
+        else if (preset === 'right') nextPos.set(target.x + dist, target.y, target.z);
+        else if (preset === 'top') nextPos.set(target.x, target.y + dist, target.z + 0.001);
+        else nextPos.set(target.x + dist * 0.62, target.y + dist * 0.45, target.z + dist * 0.68);
+
+        if (rt.isSoftwareGl) {
+          rt.activeCamera.position.copy(nextPos);
+          rt.orbit.update();
+          rt.requestRender();
+        } else {
+          rt.cameraAnim.pos.copy(nextPos);
+          rt.cameraAnim.target.copy(target);
+          rt.cameraAnim.active = true;
+          rt.requestRender();
+        }
+      },
+      focusActiveObject() {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        const p = propsRef.current;
+        const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
+        if (!activeObj || activeObj.mesh.vertices.length === 0) return;
+
+        let minX = Infinity,
+          minY = Infinity,
+          minZ = Infinity;
+        let maxX = -Infinity,
+          maxY = -Infinity,
+          maxZ = -Infinity;
+        for (const v of activeObj.mesh.vertices) {
+          minX = Math.min(minX, v.pos[0]);
+          minY = Math.min(minY, v.pos[1]);
+          minZ = Math.min(minZ, v.pos[2]);
+          maxX = Math.max(maxX, v.pos[0]);
+          maxY = Math.max(maxY, v.pos[1]);
+          maxZ = Math.max(maxZ, v.pos[2]);
+        }
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const cz = (minZ + maxZ) / 2;
+        const radius = Math.max(1.2, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 1.4);
+
+        const dir = rt.activeCamera.position.clone().sub(rt.orbit.target).normalize();
+        if (dir.lengthSq() < 0.001) dir.set(0.6, 0.45, 0.65).normalize();
+
+        _targetLook.set(cx, cy, cz);
+        _targetPos.copy(_targetLook).addScaledVector(dir, radius * 1.6);
+
+        if (rt.activeCamera === rt.orthoCamera) {
+          const baseFrustumH = Math.max(0.1, rt.orthoCamera.top - rt.orthoCamera.bottom);
+          rt.orthoCamera.zoom = THREE.MathUtils.clamp(baseFrustumH / (radius * 1.85), 0.25, 12);
+          rt.orthoCamera.updateProjectionMatrix();
+        }
+
+        if (rt.isSoftwareGl) {
+          rt.orbit.target.copy(_targetLook);
+          rt.activeCamera.position.copy(_targetPos);
+          rt.orbit.update();
+          rt.requestRender();
+        } else {
+          rt.cameraAnim.target.copy(_targetLook);
+          rt.cameraAnim.pos.copy(_targetPos);
+          rt.cameraAnim.active = true;
+          rt.requestRender();
+        }
+      },
+      captureScreenshot() {
+        const rt = runtimeRef.current;
+        if (!rt) return null;
+        rt.updateVertexInstances(rt.activeCamera);
+        rt.renderer.render(rt.scene, rt.activeCamera);
+        return rt.renderer.domElement.toDataURL('image/png');
+      },
+    }));
+
+    // 1. Initialize WebGL Scene once
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      const isSoftwareGl = (() => {
+        try {
+          const gl = document.createElement('canvas').getContext('webgl2');
+          if (!gl) return true;
+          const ext = gl.getExtension('WEBGL_debug_renderer_info');
+          const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+          const gpu = String(gl.getParameter(param));
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+          return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+        } catch {
+          return true;
+        }
+      })();
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.touchAction = 'none';
+      container.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#111318');
+      scene.fog = new THREE.Fog('#111318', 18, 46);
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+
+      const width = container.clientWidth || window.innerWidth;
+      const height = container.clientHeight || window.innerHeight;
+      const aspect = width / Math.max(1, height);
+      const perspCamera = new THREE.PerspectiveCamera(45, aspect, 0.05, 120);
+      perspCamera.position.set(3.6, 2.7, 4.1);
+
+      const initialTarget = new THREE.Vector3(0, 0.7, 0);
+      const initialDist = perspCamera.position.distanceTo(initialTarget);
+      const initialFrustumH =
+        2 * initialDist * Math.tan(THREE.MathUtils.degToRad(perspCamera.fov / 2));
+      const orthoCamera = new THREE.OrthographicCamera(
+        (-initialFrustumH * aspect) / 2,
+        (initialFrustumH * aspect) / 2,
+        initialFrustumH / 2,
+        -initialFrustumH / 2,
+        -80,
+        150
+      );
+      orthoCamera.position.copy(perspCamera.position);
+
+      let activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera =
+        propsRef.current.cameraProjection === 'orthographic' ? orthoCamera : perspCamera;
+      renderer.setSize(width, height, false);
+
+      // Studio 3-point lighting
+      const hemi = new THREE.HemisphereLight(0xcbd5e1, 0x1e293b, 0.75);
+      scene.add(hemi);
+
+      const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.55);
+      keyLight.position.set(6, 9, 5);
+      if (!isSoftwareGl) {
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(1024, 1024);
+        keyLight.shadow.camera.left = -6;
+        keyLight.shadow.camera.right = 6;
+        keyLight.shadow.camera.top = 6;
+        keyLight.shadow.camera.bottom = -6;
+        keyLight.shadow.bias = -0.0005;
+        keyLight.shadow.normalBias = 0.02;
+      }
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
+      rimLight.position.set(-5, 4, -6);
+      scene.add(rimLight);
+
+      // Studio Grid & Axis Guide Lines
+      const grid = new THREE.GridHelper(16, 16, 0x3b4252, 0x222630);
+      const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+      gridMats.forEach((m) => {
+        m.transparent = true;
+        m.opacity = 0.85;
+      });
+      scene.add(grid);
+
+      // X and Z center axis lines slightly raised to avoid z-fighting
+      const axisGeoX = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-8, 0.002, 0),
+        new THREE.Vector3(8, 0.002, 0),
+      ]);
+      const axisLineX = new THREE.Line(
+        axisGeoX,
+        new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.55 })
+      );
+      scene.add(axisLineX);
+
+      const axisGeoZ = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.002, -8),
+        new THREE.Vector3(0, 0.002, 8),
+      ]);
+      const axisLineZ = new THREE.Line(
+        axisGeoZ,
+        new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.55 })
+      );
+      scene.add(axisLineZ);
+
+      // Contact shadow catcher ground
+      const groundGeo = new THREE.PlaneGeometry(24, 24);
+      groundGeo.rotateX(-Math.PI / 2);
+      const groundMat = new THREE.ShadowMaterial({ opacity: 0.28 });
+      const ground = new THREE.Mesh(groundGeo, groundMat);
+      ground.position.y = -0.001;
+      ground.receiveShadow = !isSoftwareGl;
+      scene.add(ground);
+
+      const objectsGroup = new THREE.Group();
+      const overlayGroup = new THREE.Group();
+      const refGroup = new THREE.Group();
+      const mirrorGuideGroup = new THREE.Group();
+      scene.add(refGroup, objectsGroup, overlayGroup, mirrorGuideGroup);
+
+      // OrbitControls configured for Android touch (1 finger orbit, 2 fingers pinch/pan)
+      const orbit = new OrbitControls(activeCamera, renderer.domElement);
+      orbit.enableDamping = !isSoftwareGl;
+      orbit.dampingFactor = 0.08;
+      orbit.target.copy(initialTarget);
+      orbit.minDistance = 0.6;
+      orbit.maxDistance = 35;
+      orbit.minZoom = 0.2;
+      orbit.maxZoom = 14;
+      orbit.touches = {
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN,
+      };
+      orbit.update();
+
+      // TransformControls for touch-friendly Move / Rotate / Scale
+      const anchor = new THREE.Object3D();
+      scene.add(anchor);
+      const transform = new TransformControls(activeCamera, renderer.domElement);
+      transform.setSize(window.innerWidth < 768 ? 1.3 : 1.05);
+      const helper = transform.getHelper();
+      scene.add(helper);
+
+      let frameId = 0;
+      let renderBusy = false;
+      let renderDirty = false;
+      let lastTime = performance.now();
+
+      const cameraAnim = {
+        active: false,
+        pos: new THREE.Vector3(),
+        target: new THREE.Vector3(),
+      };
+
+      const afterDraw = (cb: () => void) => {
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        if (!gl || typeof gl.fenceSync !== 'function') {
+          frameId = window.setTimeout(cb, 80);
+          return;
+        }
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            frameId = window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            frameId = window.setTimeout(cb, 80);
+          }
+        };
+        frameId = window.setTimeout(poll, 5);
+      };
+
+      const requestRender = () => {
+        if (renderBusy) {
+          renderDirty = true;
+          return;
+        }
+        renderBusy = true;
+        frameId = requestAnimationFrame((now) => {
+          renderDirty = false;
+          const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+          lastTime = now;
+
+          const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+          let needsMoreFrames = false;
+          if (cameraAnim.active) {
+            const lambda = 11;
+            cam.position.x = THREE.MathUtils.damp(
+              cam.position.x,
+              cameraAnim.pos.x,
+              lambda,
+              dt
+            );
+            cam.position.y = THREE.MathUtils.damp(
+              cam.position.y,
+              cameraAnim.pos.y,
+              lambda,
+              dt
+            );
+            cam.position.z = THREE.MathUtils.damp(
+              cam.position.z,
+              cameraAnim.pos.z,
+              lambda,
+              dt
+            );
+            orbit.target.x = THREE.MathUtils.damp(
+              orbit.target.x,
+              cameraAnim.target.x,
+              lambda,
+              dt
+            );
+            orbit.target.y = THREE.MathUtils.damp(
+              orbit.target.y,
+              cameraAnim.target.y,
+              lambda,
+              dt
+            );
+            orbit.target.z = THREE.MathUtils.damp(
+              orbit.target.z,
+              cameraAnim.target.z,
+              lambda,
+              dt
+            );
+
+            if (
+              cam.position.distanceTo(cameraAnim.pos) < 0.015 &&
+              orbit.target.distanceTo(cameraAnim.target) < 0.015
+            ) {
+              cam.position.copy(cameraAnim.pos);
+              orbit.target.copy(cameraAnim.target);
+              cameraAnim.active = false;
+            } else {
+              needsMoreFrames = true;
+            }
+          }
+
+          if (orbit.enableDamping) {
+            orbit.update();
+          }
+          runtime.updateVertexInstances(cam);
+          renderer.render(scene, cam);
+
+          const done = () => {
+            renderBusy = false;
+            if (renderDirty || needsMoreFrames) requestRender();
+          };
+          if (isSoftwareGl) afterDraw(done);
+          else done();
+        });
+      };
+
+      const updateVertexInstances = (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => {
+        const rt = runtimeRef.current;
+        if (!rt || !rt.vertInstanced || rt.vertRenderMeta.length === 0) return;
+
+        const vd = propsRef.current.vertexDisplay;
+        const sizeMul = THREE.MathUtils.clamp(vd.size, 0.15, 2.5);
+        const key = `${sizeMul}:${vd.constantScreenSize ? 1 : 0}`;
+        if (!vd.constantScreenSize && rt.lastVertDisplayKey === key) {
+          return;
+        }
+        rt.lastVertDisplayKey = key;
+
+        const isOrtho = (cam as THREE.OrthographicCamera).isOrthographicCamera;
+        let orthoWorldH = 3.65;
+        let tanHalf = 0;
+        let perspZoom = 1;
+        if (isOrtho) {
+          const ortho = cam as THREE.OrthographicCamera;
+          orthoWorldH =
+            (ortho.top - ortho.bottom) / Math.max(0.05, ortho.zoom);
+        } else {
+          const persp = cam as THREE.PerspectiveCamera;
+          tanHalf = Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+          perspZoom = Math.max(0.05, persp.zoom);
+          cam.getWorldDirection(_vec3B);
+        }
+
+        const metaList = rt.vertRenderMeta;
+        const inst = rt.vertInstanced;
+        for (let i = 0; i < metaList.length; i++) {
+          const m = metaList[i];
+          let s = m.baseMul * sizeMul;
+          if (vd.constantScreenSize) {
+            if (isOrtho) {
+              s *= orthoWorldH / 3.65;
+            } else {
+              const depth = Math.max(
+                0.15,
+                _vec3A.set(m.x, m.y, m.z).sub(cam.position).dot(_vec3B)
+              );
+              const worldH = (2 * depth * tanHalf) / perspZoom;
+              s *= worldH / 3.65;
+            }
+          }
+          _mat4C.makeScale(s, s, s);
+          _mat4C.setPosition(m.x, m.y, m.z);
+          inst.setMatrixAt(i, _mat4C);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+      };
+
+      const runtime = {
+        renderer,
+        scene,
+        perspCamera,
+        orthoCamera,
+        activeCamera,
+        orbit,
+        transform,
+        anchor,
+        objectsGroup,
+        overlayGroup,
+        refGroup,
+        mirrorGuideGroup,
+        requestRender,
+        updateVertexInstances,
+        isSoftwareGl,
+        cameraAnim,
+        activeHitMeshes: new Map(),
+        baseHitMeshes: new Map(),
+        cageHitMeshes: new Map(),
+        mirrorEvalByObj: new Map(),
+        mirrorPickSign: [1, 1, 1] as MirrorSign,
+        vertInstanced: null as THREE.InstancedMesh | null,
+        vertIdByInstance: [] as number[],
+        vertRenderMeta: [] as { x: number; y: number; z: number; baseMul: number }[],
+        lastVertDisplayKey: '',
+        texCache: new Map(),
+        paintCanvases: new Map(),
+        paintState: {
+          painting: false,
+          objectId: null as string | null,
+          lastUv: null as [number, number] | null,
+          pointerId: null as number | null,
+        },
+        smearState: {
+          active: false,
+          moved: false,
+          objectId: null as string | null,
+          pointerId: null as number | null,
+          beforeMesh: null as MeshData | null,
+          workingMesh: null as MeshData | null,
+          lastPx: 0,
+          lastPy: 0,
+          dragPlane: new THREE.Plane(),
+        },
+        dragState: {
+          dragging: false,
+          kind: 'mesh' as 'mesh' | 'mirrorPlane',
+          isExtrude: false,
+          isObjectTransform: false,
+          moved: false,
+          objectId: null as string | null,
+          beforeDragMesh: null as MeshData | null,
+          startMesh: null as MeshData | null,
+          beforeOrigin: null as Vec3 | null,
+          latestOrigin: null as Vec3 | null,
+          affectedVerts: [] as number[],
+          startAnchorMatInv: new THREE.Matrix4(),
+          startAnchorPos: new THREE.Vector3(),
+          latestMesh: null as MeshData | null,
+          reflectSign: [1, 1, 1] as MirrorSign,
+          mirrorOffsets: [0, 0, 0] as [number, number, number],
+          beforeMirror: null as MirrorConfig | null,
+          startMirrorOffset: [0, 0, 0] as [number, number, number],
+          latestMirrorOffset: null as [number, number, number] | null,
+          pendingSelection: null as {
+            verts: number[];
+            edges: EdgeKey[];
+            faces: number[];
+          } | null,
+        },
+      };
+      runtimeRef.current = runtime;
+
+      orbit.addEventListener('change', () => {
+        requestRender();
+      });
+      orbit.addEventListener('start', () => {
+        cameraAnim.active = false;
+      });
+
+      transform.addEventListener('dragging-changed', (event) => {
+        const isDragging = Boolean(event.value);
+        orbit.enabled = !isDragging;
+        const p = propsRef.current;
+
+        if (isDragging) {
+          const obj = p.objects.find((o) => o.id === p.activeObjectId);
+          if (!obj) return;
+
+          const objOrigin = getObjectOrigin(obj);
+
+          if (p.editMirrorPlane && obj.mirror.enabled) {
+            const startOff = getMirrorOffsets(obj.mirror);
+            anchor.updateMatrixWorld();
+            runtime.dragState = {
+              dragging: true,
+              kind: 'mirrorPlane',
+              isExtrude: false,
+              isObjectTransform: false,
+              moved: false,
+              objectId: obj.id,
+              beforeDragMesh: null,
+              startMesh: null,
+              beforeOrigin: null,
+              latestOrigin: null,
+              affectedVerts: [],
+              startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+              startAnchorPos: anchor.position.clone(),
+              latestMesh: null,
+              reflectSign: [1, 1, 1],
+              mirrorOffsets: startOff,
+              beforeMirror: { ...obj.mirror },
+              startMirrorOffset: startOff,
+              latestMirrorOffset: null,
+              pendingSelection: null,
+            };
+            return;
+          }
+
+          const isObjectTransform = p.selectionMode === 'object';
+          const reflectSign: MirrorSign = isObjectTransform
+            ? [1, 1, 1]
+            : getActiveMirrorSign(runtime.mirrorPickSign, obj.mirror);
+          const mirrorOffsets = getMirrorWorldOffsets(obj.mirror, objOrigin);
+
+          if (
+            p.transformMode === 'extrude' &&
+            (p.selectionMode === 'face' || p.selectionMode === 'edge')
+          ) {
+            const beforeDragMesh = cloneMeshData(obj.mesh);
+            const res = startExtrudeSession(
+              obj.id,
+              obj.mesh,
+              p.selectionMode,
+              p.selectedVerts,
+              p.selectedEdges,
+              p.selectedFaces,
+              0
+            );
+            if (!res) return;
+
+            anchor.updateMatrixWorld();
+            runtime.dragState = {
+              dragging: true,
+              kind: 'mesh',
+              isExtrude: true,
+              isObjectTransform: false,
+              moved: false,
+              objectId: obj.id,
+              beforeDragMesh,
+              startMesh: res.mesh,
+              beforeOrigin: objOrigin,
+              latestOrigin: null,
+              affectedVerts: res.session.extrudedVertIds,
+              startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+              startAnchorPos: anchor.position.clone(),
+              latestMesh: null,
+              reflectSign,
+              mirrorOffsets,
+              beforeMirror: null,
+              startMirrorOffset: [0, 0, 0],
+              latestMirrorOffset: null,
+              pendingSelection: {
+                verts: res.nextSelectedVerts,
+                edges: res.nextSelectedEdges,
+                faces: res.nextSelectedFaces,
+              },
+            };
+          } else {
+            const affected = getSelectedVertexIds(
+              obj.mesh,
+              p.selectionMode,
+              p.selectedVerts,
+              p.selectedEdges,
+              p.selectedFaces
+            );
+            if (affected.length === 0) return;
+
+            anchor.updateMatrixWorld();
+            const snap = cloneMeshData(obj.mesh);
+            runtime.dragState = {
+              dragging: true,
+              kind: 'mesh',
+              isExtrude: false,
+              isObjectTransform,
+              moved: false,
+              objectId: obj.id,
+              beforeDragMesh: snap,
+              startMesh: cloneMeshData(snap),
+              beforeOrigin: [...objOrigin] as Vec3,
+              latestOrigin: null,
+              affectedVerts: affected,
+              startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+              startAnchorPos: anchor.position.clone(),
+              latestMesh: null,
+              reflectSign,
+              mirrorOffsets,
+              beforeMirror: null,
+              startMirrorOffset: [0, 0, 0],
+              latestMirrorOffset: null,
+              pendingSelection: null,
+            };
+          }
+        } else {
+          const ds = runtime.dragState;
+          if (ds.dragging && ds.objectId) {
+            if (ds.kind === 'mirrorPlane') {
+              if (ds.moved && ds.beforeMirror && ds.latestMirrorOffset) {
+                p.onCommitMirrorOffset(
+                  ds.objectId,
+                  ds.beforeMirror,
+                  ds.latestMirrorOffset
+                );
+              }
+            } else if (ds.isExtrude) {
+              if (ds.moved && ds.beforeDragMesh && ds.latestMesh) {
+                if (ds.pendingSelection) {
+                  p.onUpdateSelection(
+                    ds.pendingSelection.verts,
+                    ds.pendingSelection.edges,
+                    ds.pendingSelection.faces
+                  );
+                }
+                p.onCommitMeshTransform(
+                  ds.objectId,
+                  ds.beforeDragMesh,
+                  ds.latestMesh,
+                  ds.beforeOrigin ?? undefined,
+                  ds.latestOrigin ?? undefined
+                );
+              } else if (ds.beforeDragMesh) {
+                p.onLiveMeshChange(
+                  ds.objectId,
+                  ds.beforeDragMesh,
+                  ds.beforeOrigin ?? undefined
+                );
+              }
+            } else if (ds.beforeDragMesh && ds.latestMesh && ds.moved) {
+              p.onCommitMeshTransform(
+                ds.objectId,
+                ds.beforeDragMesh,
+                ds.latestMesh,
+                ds.beforeOrigin ?? undefined,
+                ds.latestOrigin ?? undefined
+              );
+            }
+          }
+          runtime.dragState.dragging = false;
+          runtime.dragState.kind = 'mesh';
+          runtime.dragState.isExtrude = false;
+          runtime.dragState.isObjectTransform = false;
+          runtime.dragState.moved = false;
+          runtime.dragState.beforeDragMesh = null;
+          runtime.dragState.startMesh = null;
+          runtime.dragState.beforeOrigin = null;
+          runtime.dragState.latestOrigin = null;
+          runtime.dragState.latestMesh = null;
+          runtime.dragState.beforeMirror = null;
+          runtime.dragState.latestMirrorOffset = null;
+          runtime.dragState.pendingSelection = null;
+        }
+        requestRender();
+      });
+
+      transform.addEventListener('objectChange', () => {
+        const ds = runtime.dragState;
+        if (!ds.dragging || !ds.objectId) return;
+
+        if (ds.kind === 'mirrorPlane') {
+          const dx = anchor.position.x - ds.startAnchorPos.x;
+          const dy = anchor.position.y - ds.startAnchorPos.y;
+          const dz = anchor.position.z - ds.startAnchorPos.z;
+          if (!ds.moved && Math.hypot(dx, dy, dz) > 0.001) {
+            ds.moved = true;
+          }
+          const nextOff: [number, number, number] = [
+            Number((ds.startMirrorOffset[0] + dx).toFixed(3)),
+            Number((ds.startMirrorOffset[1] + dy).toFixed(3)),
+            Number((ds.startMirrorOffset[2] + dz).toFixed(3)),
+          ];
+          ds.latestMirrorOffset = nextOff;
+          propsRef.current.onLiveMirrorOffset(ds.objectId, nextOff);
+          requestRender();
+          return;
+        }
+
+        if (!ds.startMesh) return;
+        anchor.updateMatrixWorld();
+        _mat4A.copy(anchor.matrixWorld).multiply(ds.startAnchorMatInv);
+
+        if (
+          ds.reflectSign[0] === -1 ||
+          ds.reflectSign[1] === -1 ||
+          ds.reflectSign[2] === -1
+        ) {
+          buildReflectionMatrix(ds.reflectSign, ds.mirrorOffsets, _mat4B);
+          _mat4A.premultiply(_mat4B).multiply(_mat4B);
+        }
+
+        if (
+          !ds.moved &&
+          (anchor.position.distanceTo(ds.startAnchorPos) > 0.002 || !ds.isExtrude)
+        ) {
+          ds.moved = true;
+        }
+
+        const curObj = propsRef.current.objects.find((o) => o.id === ds.objectId);
+        const curOrigin = curObj ? getObjectOrigin(curObj) : ([0, 0, 0] as Vec3);
+        const nextMesh = cloneMeshData(ds.startMesh);
+        const vMap = getVertMap(nextMesh);
+        for (const vid of ds.affectedVerts) {
+          const v = vMap.get(vid);
+          if (!v) continue;
+          _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(_mat4A);
+          const candidate: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+          v.pos =
+            curObj && !ds.isObjectTransform
+              ? clampVertexMirrorCrossing(v.pos, candidate, curObj.mirror, curOrigin)
+              : candidate;
+        }
+
+        if (ds.isObjectTransform && ds.beforeOrigin) {
+          _vec3A
+            .set(ds.beforeOrigin[0], ds.beforeOrigin[1], ds.beforeOrigin[2])
+            .applyMatrix4(_mat4A);
+          ds.latestOrigin = [_vec3A.x, _vec3A.y, _vec3A.z];
+        }
+
+        ds.latestMesh = nextMesh;
+        propsRef.current.onLiveMeshChange(
+          ds.objectId,
+          nextMesh,
+          ds.latestOrigin ?? undefined
+        );
+        requestRender();
+      });
+
+      // Touch & Pointer Tap Selection (rejects drag/orbit movements)
+      let downX = 0;
+      let downY = 0;
+      let downTime = 0;
+      let activePointers = 0;
+      let multiTouchOccurred = false;
+      const raycaster = new THREE.Raycaster();
+      const pointerNdc = new THREE.Vector2();
+
+      const drawBrushSegment = (
+        objId: string,
+        uvFrom: [number, number],
+        uvTo: [number, number]
+      ) => {
+        const entry = runtime.paintCanvases.get(objId);
+        if (!entry) return;
+        const p = propsRef.current;
+        const { canvas, ctx, tex, baseColor } = entry;
+        const w = canvas.width;
+        const h = canvas.height;
+        const x0 = uvFrom[0] * w;
+        const y0 = (1 - uvFrom[1]) * h;
+        const x1 = uvTo[0] * w;
+        const y1 = (1 - uvTo[1]) * h;
+
+        const distPx = Math.hypot(x1 - x0, y1 - y0);
+        // Prevent drawing lines across UV island seams
+        if (distPx > w * 0.25) {
+          ctx.save();
+          ctx.globalAlpha = p.paintSettings.opacity;
+          ctx.fillStyle =
+            p.paintSettings.tool === 'eraser' ? baseColor : p.paintSettings.color;
+          ctx.beginPath();
+          ctx.arc(x1, y1, p.paintSettings.size * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          tex.needsUpdate = true;
+          return;
+        }
+
+        const stepPx = Math.max(1, p.paintSettings.size * 0.22);
+        const steps = Math.max(1, Math.ceil(distPx / stepPx));
+        ctx.save();
+        ctx.globalAlpha = p.paintSettings.opacity;
+        ctx.fillStyle =
+          p.paintSettings.tool === 'eraser' ? baseColor : p.paintSettings.color;
+        const r = p.paintSettings.size * 0.5;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const cx = x0 + (x1 - x0) * t;
+          const cy = y0 + (y1 - y0) * t;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        tex.needsUpdate = true;
+      };
+
+      const updateSmearRing = (visible: boolean, px = 0, py = 0) => {
+        const ring = smearRingRef.current;
+        if (!ring) return;
+        const r = propsRef.current.smearSettings.radius;
+        if (!visible) {
+          ring.style.opacity = '0';
+          return;
+        }
+        ring.style.opacity = '1';
+        ring.style.width = `${r * 2}px`;
+        ring.style.height = `${r * 2}px`;
+        ring.style.transform = `translate3d(${px - r}px, ${py - r}px, 0)`;
+      };
+
+      const finishSmearStroke = () => {
+        updateSmearRing(false);
+        const st = runtime.smearState;
+        if (!st.active) return;
+        const objId = st.objectId;
+        const beforeMesh = st.beforeMesh;
+        const workingMesh = st.workingMesh;
+        const moved = st.moved;
+
+        st.active = false;
+        st.moved = false;
+        st.objectId = null;
+        st.pointerId = null;
+        st.beforeMesh = null;
+        st.workingMesh = null;
+
+        if (moved && objId && beforeMesh && workingMesh) {
+          propsRef.current.onCommitMeshTransform(
+            objId,
+            beforeMesh,
+            cloneMeshData(workingMesh)
+          );
+        }
+      };
+
+      const onPointerDown = (e: PointerEvent) => {
+        activePointers++;
+        if (activePointers > 1) {
+          multiTouchOccurred = true;
+          if (runtime.paintState.painting) {
+            runtime.paintState.painting = false;
+            runtime.paintState.lastUv = null;
+            orbit.enabled = true;
+          }
+          if (runtime.smearState.active) {
+            finishSmearStroke();
+          }
+        }
+        if (e.isPrimary) {
+          downX = e.clientX;
+          downY = e.clientY;
+          downTime = performance.now();
+          multiTouchOccurred = activePointers > 1;
+
+          const p = propsRef.current;
+          if (p.paintSettings.enabled && activePointers === 1) {
+            const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
+            const hitEntry = activeObj ? runtime.activeHitMeshes.get(activeObj.id) : null;
+            if (activeObj && hitEntry) {
+              const rect = renderer.domElement.getBoundingClientRect();
+              pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+              pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+              raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+              const hits = raycaster.intersectObject(hitEntry.mesh, false);
+              if (hits.length > 0 && hits[0].uv) {
+                orbit.enabled = false;
+                const uv: [number, number] = [hits[0].uv.x, hits[0].uv.y];
+                const canvasEntry = runtime.paintCanvases.get(activeObj.id);
+
+                if (p.paintSettings.tool === 'fill' && canvasEntry) {
+                  canvasEntry.ctx.save();
+                  canvasEntry.ctx.globalAlpha = p.paintSettings.opacity;
+                  canvasEntry.ctx.fillStyle = p.paintSettings.color;
+                  canvasEntry.ctx.fillRect(
+                    0,
+                    0,
+                    canvasEntry.canvas.width,
+                    canvasEntry.canvas.height
+                  );
+                  canvasEntry.ctx.restore();
+                  canvasEntry.tex.needsUpdate = true;
+                  requestRender();
+                  p.onCommitTexture(
+                    activeObj.id,
+                    canvasEntry.canvas.toDataURL('image/png')
+                  );
+                  orbit.enabled = true;
+                  return;
+                }
+
+                runtime.paintState = {
+                  painting: true,
+                  objectId: activeObj.id,
+                  lastUv: uv,
+                  pointerId: e.pointerId,
+                };
+                drawBrushSegment(activeObj.id, uv, uv);
+                requestRender();
+              }
+            }
+            return;
+          }
+
+          // Smear Tool: works anywhere on the viewport even without hitting the object directly
+          if (
+            p.transformMode === 'smear' &&
+            !p.editMirrorPlane &&
+            !p.loopCutPickMode &&
+            activePointers === 1 &&
+            (e.pointerType !== 'mouse' || e.button === 0)
+          ) {
+            const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
+            if (!activeObj || !activeObj.visible) return;
+
+            const rect = renderer.domElement.getBoundingClientRect();
+            const px = e.clientX - rect.left;
+            const py = e.clientY - rect.top;
+
+            // Choose drag plane perpendicular to camera passing through nearest vertex
+            const curCam = runtime.activeCamera;
+            curCam.getWorldDirection(_vec3C);
+
+            const mirrorEval = runtime.mirrorEvalByObj.get(activeObj.id);
+            const hasMirror = Boolean(
+              mirrorEval &&
+                activeObj.mirror.enabled &&
+                (activeObj.mirror.axisX ||
+                  activeObj.mirror.axisY ||
+                  activeObj.mirror.axisZ)
+            );
+            const refVerts =
+              hasMirror && mirrorEval ? mirrorEval.mesh.vertices : activeObj.mesh.vertices;
+
+            let bestVertDist = Infinity;
+            _vec3D.copy(orbit.target);
+            for (const v of refVerts) {
+              _vec3A.set(v.pos[0], v.pos[1], v.pos[2]);
+              _vec3B.copy(_vec3A).project(curCam);
+              if (_vec3B.z < -1 || _vec3B.z > 1) continue;
+              const sx = ((_vec3B.x + 1) / 2) * rect.width;
+              const sy = ((-_vec3B.y + 1) / 2) * rect.height;
+              const d = Math.hypot(sx - px, sy - py);
+              if (d < bestVertDist) {
+                bestVertDist = d;
+                _vec3D.copy(_vec3A);
+              }
+            }
+
+            _planeA.setFromNormalAndCoplanarPoint(_vec3C, _vec3D);
+            runtime.smearState = {
+              active: true,
+              moved: false,
+              objectId: activeObj.id,
+              pointerId: e.pointerId,
+              beforeMesh: cloneMeshData(activeObj.mesh),
+              workingMesh: cloneMeshData(activeObj.mesh),
+              lastPx: px,
+              lastPy: py,
+              dragPlane: _planeA.clone(),
+            };
+            updateSmearRing(true, px, py);
+          }
+        }
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        const p = propsRef.current;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+
+        if (
+          p.transformMode === 'smear' &&
+          !p.paintSettings.enabled &&
+          !p.editMirrorPlane &&
+          e.pointerType === 'mouse'
+        ) {
+          updateSmearRing(true, px, py);
+        }
+
+        if (
+          runtime.smearState.active &&
+          runtime.smearState.pointerId === e.pointerId &&
+          runtime.smearState.workingMesh &&
+          runtime.smearState.objectId
+        ) {
+          updateSmearRing(true, px, py);
+          const st = runtime.smearState;
+          const workingMesh = st.workingMesh;
+          const objectId = st.objectId;
+          if (!workingMesh || !objectId) return;
+          const activeObj = p.objects.find((o) => o.id === objectId);
+          if (!activeObj) return;
+
+          const curCam = runtime.activeCamera;
+          pointerNdc.x = (st.lastPx / rect.width) * 2 - 1;
+          pointerNdc.y = -(st.lastPy / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const hitPrev = raycaster.ray.intersectPlane(st.dragPlane, _vec3C);
+
+          pointerNdc.x = (px / rect.width) * 2 - 1;
+          pointerNdc.y = -(py / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const hitCurr = raycaster.ray.intersectPlane(st.dragPlane, _vec3D);
+
+          st.lastPx = px;
+          st.lastPy = py;
+
+          if (!hitPrev || !hitCurr) return;
+          _vec3D.sub(_vec3C); // worldDelta
+          if (_vec3D.lengthSq() < 1e-10) return;
+
+          const activeObjOrigin = getObjectOrigin(activeObj);
+          const hasMirror =
+            activeObj.mirror.enabled &&
+            (activeObj.mirror.axisX ||
+              activeObj.mirror.axisY ||
+              activeObj.mirror.axisZ);
+          const mirrorEval = hasMirror
+            ? applyMirrorModifierWithOrigins(
+                workingMesh,
+                activeObj.mirror,
+                activeObjOrigin
+              )
+            : null;
+          const candidateVerts = mirrorEval
+            ? mirrorEval.mesh.vertices
+            : workingMesh.vertices;
+
+          const cageHit = runtime.cageHitMeshes.get(activeObj.id);
+          const activeHit = runtime.activeHitMeshes.get(activeObj.id);
+          const baseHit = runtime.baseHitMeshes.get(activeObj.id);
+          const pickMesh =
+            cageHit?.mesh ?? (hasMirror && activeHit ? activeHit.mesh : baseHit?.mesh ?? activeHit?.mesh);
+          const checkOcclusion =
+            !p.smearSettings.affectBackfaces &&
+            p.shadingMode !== 'xray' &&
+            Boolean(pickMesh) &&
+            candidateVerts.length <= 1200;
+
+          const radius = Math.max(12, p.smearSettings.radius);
+          const strength = p.smearSettings.strength;
+          const bestByOrig = new Map<
+            number,
+            { dPx: number; weight: number; sign: MirrorSign }
+          >();
+
+          for (const v of candidateVerts) {
+            let origVertId: number | null = v.id;
+            let sign: MirrorSign = [1, 1, 1];
+            if (mirrorEval) {
+              const org = mirrorEval.vertOrigins.get(v.id);
+              if (!org || org.origVertId === null) continue;
+              origVertId = org.origVertId;
+              sign = org.sign;
+            }
+
+            _vec3A.set(v.pos[0], v.pos[1], v.pos[2]);
+            _vec3B.copy(_vec3A).project(curCam);
+            if (_vec3B.z < -1 || _vec3B.z > 1) continue;
+
+            const sx = ((_vec3B.x + 1) / 2) * rect.width;
+            const sy = ((-_vec3B.y + 1) / 2) * rect.height;
+            const dPx = Math.hypot(sx - px, sy - py);
+            if (dPx > radius) continue;
+
+            if (checkOcclusion && pickMesh) {
+              const vNdc = new THREE.Vector2(_vec3B.x, _vec3B.y);
+              raycaster.setFromCamera(vNdc, curCam);
+              const depthDist = raycaster.ray.origin.distanceTo(_vec3A);
+              const occHits = raycaster.intersectObject(pickMesh, false);
+              if (occHits.length > 0 && occHits[0].distance < depthDist - 0.08) {
+                continue;
+              }
+            }
+
+            const t = 1 - dPx / radius;
+            const weight = t * t * (3 - 2 * t) * strength;
+            const prevBest = bestByOrig.get(origVertId);
+            if (!prevBest || dPx < prevBest.dPx) {
+              bestByOrig.set(origVertId, { dPx, weight, sign });
+            }
+          }
+
+          if (bestByOrig.size > 0) {
+            const vMap = getVertMap(workingMesh);
+            const beforeMap = st.beforeMesh ? getVertMap(st.beforeMesh) : vMap;
+            let changed = false;
+            for (const [origId, info] of bestByOrig.entries()) {
+              const v = vMap.get(origId);
+              if (!v) continue;
+              const beforePos = beforeMap.get(origId)?.pos ?? v.pos;
+              const candidatePos: Vec3 = [
+                v.pos[0] + _vec3D.x * info.weight * info.sign[0],
+                v.pos[1] + _vec3D.y * info.weight * info.sign[1],
+                v.pos[2] + _vec3D.z * info.weight * info.sign[2],
+              ];
+              const clampedPos = clampVertexMirrorCrossing(
+                beforePos,
+                candidatePos,
+                activeObj.mirror,
+                activeObjOrigin
+              );
+              if (
+                clampedPos[0] !== v.pos[0] ||
+                clampedPos[1] !== v.pos[1] ||
+                clampedPos[2] !== v.pos[2]
+              ) {
+                v.pos = clampedPos;
+                changed = true;
+              }
+            }
+            if (changed) {
+              st.moved = true;
+              p.onLiveMeshChange(objectId, cloneMeshData(workingMesh));
+              requestRender();
+            }
+          }
+          return;
+        }
+
+        if (
+          !runtime.paintState.painting ||
+          runtime.paintState.pointerId !== e.pointerId ||
+          !runtime.paintState.objectId
+        ) {
+          return;
+        }
+        const hitEntry = runtime.activeHitMeshes.get(runtime.paintState.objectId);
+        if (!hitEntry) return;
+        pointerNdc.x = (px / rect.width) * 2 - 1;
+        pointerNdc.y = -(py / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+        const hits = raycaster.intersectObject(hitEntry.mesh, false);
+        if (hits.length > 0 && hits[0].uv) {
+          const uv: [number, number] = [hits[0].uv.x, hits[0].uv.y];
+          const prev = runtime.paintState.lastUv ?? uv;
+          drawBrushSegment(runtime.paintState.objectId, prev, uv);
+          runtime.paintState.lastUv = uv;
+          requestRender();
+        } else {
+          runtime.paintState.lastUv = null;
+        }
+      };
+
+      const finishPaintStroke = () => {
+        if (!runtime.paintState.painting) return;
+        const objId = runtime.paintState.objectId;
+        runtime.paintState.painting = false;
+        runtime.paintState.lastUv = null;
+        runtime.paintState.pointerId = null;
+        orbit.enabled = true;
+        if (objId) {
+          const entry = runtime.paintCanvases.get(objId);
+          if (entry) {
+            const url = entry.canvas.toDataURL('image/png');
+            entry.syncedUrl = url;
+            propsRef.current.onCommitTexture(objId, url);
+          }
+        }
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        activePointers = Math.max(0, activePointers - 1);
+        if (runtime.smearState.active) {
+          finishSmearStroke();
+          return;
+        }
+        if (runtime.paintState.painting) {
+          finishPaintStroke();
+          return;
+        }
+        if (propsRef.current.paintSettings.enabled) return;
+        if (propsRef.current.transformMode === 'smear' && !propsRef.current.editMirrorPlane && !propsRef.current.loopCutPickMode) {
+          return;
+        }
+        if (!e.isPrimary || multiTouchOccurred || runtime.dragState.dragging || transform.dragging) {
+          return;
+        }
+        const moveDist = Math.hypot(e.clientX - downX, e.clientY - downY);
+        const elapsed = performance.now() - downTime;
+        if (moveDist > 10 || elapsed > 450) return;
+
+        const rect = renderer.domElement.getBoundingClientRect();
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        pointerNdc.x = (px / rect.width) * 2 - 1;
+        pointerNdc.y = -(py / rect.height) * 2 + 1;
+
+        const p = propsRef.current;
+        const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
+
+        const curCam = runtime.activeCamera;
+
+        if (p.selectionMode === 'object') {
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const targets: THREE.Object3D[] = [];
+          const meshToId = new Map<THREE.Object3D, string>();
+          for (const [id, entry] of runtime.activeHitMeshes.entries()) {
+            targets.push(entry.mesh);
+            meshToId.set(entry.mesh, id);
+          }
+          const hits = raycaster.intersectObjects(targets, false);
+          if (hits.length > 0) {
+            const hitId = meshToId.get(hits[0].object);
+            if (hitId) p.onSelectObject(hitId);
+          }
+          return;
+        }
+
+        if (!activeObj || !activeObj.visible) return;
+        const baseHit = runtime.baseHitMeshes.get(activeObj.id);
+        const cageHit = runtime.cageHitMeshes.get(activeObj.id);
+        const activeHit = runtime.activeHitMeshes.get(activeObj.id);
+        const mirrorEval = runtime.mirrorEvalByObj.get(activeObj.id);
+        const hasMirrorEval = Boolean(
+          mirrorEval &&
+            activeObj.mirror.enabled &&
+            (activeObj.mirror.axisX || activeObj.mirror.axisY || activeObj.mirror.axisZ)
+        );
+        const pickMesh = cageHit?.mesh ?? (hasMirrorEval && activeHit ? activeHit.mesh : baseHit?.mesh);
+
+        if (p.selectionMode === 'face') {
+          const hitEntry = cageHit ?? (hasMirrorEval ? activeHit : baseHit);
+          if (!hitEntry) return;
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const hits = raycaster.intersectObject(hitEntry.mesh, false);
+          if (hits.length > 0 && hits[0].faceIndex != null) {
+            const rawFaceId = hitEntry.triToFaceId[hits[0].faceIndex];
+            if (rawFaceId !== undefined) {
+              let fId = rawFaceId;
+              let pickedSign: MirrorSign = [1, 1, 1];
+              if (hasMirrorEval && mirrorEval) {
+                const org = mirrorEval.faceOrigins.get(rawFaceId);
+                if (org) {
+                  fId = org.origFaceId;
+                  pickedSign = [org.sign[0], org.sign[1], org.sign[2]];
+                }
+              }
+              runtime.mirrorPickSign = pickedSign;
+
+              if (p.multiSelect || e.shiftKey) {
+                const exists = p.selectedFaces.includes(fId);
+                const next = exists
+                  ? p.selectedFaces.filter((id) => id !== fId)
+                  : [...p.selectedFaces, fId];
+                p.onUpdateSelection([], [], next);
+              } else {
+                p.onUpdateSelection([], [], [fId]);
+              }
+            }
+          } else if (!p.multiSelect && !e.shiftKey) {
+            runtime.mirrorPickSign = [1, 1, 1];
+            p.onUpdateSelection([], [], []);
+          }
+          return;
+        }
+
+        if (p.selectionMode === 'vertex') {
+          // Screen-space touch-friendly picking within 30px radius (supports mirrored halves)
+          const thresholdPx = 30;
+          let bestVertId: number | null = null;
+          let bestSign: MirrorSign = [1, 1, 1];
+          let bestScore = Infinity;
+
+          const candidateVerts =
+            hasMirrorEval && mirrorEval
+              ? mirrorEval.mesh.vertices
+              : activeObj.mesh.vertices;
+
+          for (const v of candidateVerts) {
+            let origVertId: number | null = v.id;
+            let vSign: MirrorSign = [1, 1, 1];
+            if (hasMirrorEval && mirrorEval) {
+              const org = mirrorEval.vertOrigins.get(v.id);
+              if (!org || org.origVertId === null) continue;
+              origVertId = org.origVertId;
+              vSign = org.sign;
+            }
+
+            _vec3A.set(v.pos[0], v.pos[1], v.pos[2]);
+            _vec3B.copy(_vec3A).project(curCam);
+            if (_vec3B.z < -1 || _vec3B.z > 1) continue;
+            const sx = ((_vec3B.x + 1) / 2) * rect.width;
+            const sy = ((-_vec3B.y + 1) / 2) * rect.height;
+            const dPx = Math.hypot(sx - px, sy - py);
+            if (dPx <= thresholdPx) {
+              if (pickMesh) {
+                const vNdc = new THREE.Vector2(_vec3B.x, _vec3B.y);
+                raycaster.setFromCamera(vNdc, curCam);
+                const depthDist = raycaster.ray.origin.distanceTo(_vec3A);
+                if (p.shadingMode !== 'xray') {
+                  const occHits = raycaster.intersectObject(pickMesh, false);
+                  if (occHits.length > 0 && occHits[0].distance < depthDist - 0.08) {
+                    continue;
+                  }
+                }
+              }
+              const score = dPx + (_vec3B.z + 1) * 2.5;
+              if (score < bestScore) {
+                bestScore = score;
+                bestVertId = origVertId;
+                bestSign = [vSign[0], vSign[1], vSign[2]];
+              }
+            }
+          }
+
+          if (bestVertId !== null) {
+            runtime.mirrorPickSign = bestSign;
+            if (p.multiSelect || e.shiftKey) {
+              const exists = p.selectedVerts.includes(bestVertId);
+              const next = exists
+                ? p.selectedVerts.filter((id) => id !== bestVertId)
+                : [...p.selectedVerts, bestVertId];
+              p.onUpdateSelection(next, [], []);
+            } else {
+              p.onUpdateSelection([bestVertId], [], []);
+            }
+          } else if (!p.multiSelect && !e.shiftKey) {
+            runtime.mirrorPickSign = [1, 1, 1];
+            p.onUpdateSelection([], [], []);
+          }
+          return;
+        }
+
+        if (p.selectionMode === 'edge') {
+          const baseEdgeMap = getEdgeMap(activeObj.mesh);
+          const candidateMesh =
+            hasMirrorEval && mirrorEval ? mirrorEval.mesh : activeObj.mesh;
+          const edgeMap = getEdgeMap(candidateMesh);
+          const vertMap = getVertMap(candidateMesh);
+          const thresholdPx = 26;
+          let bestEdgeKey: EdgeKey | null = null;
+          let bestSign: MirrorSign = [1, 1, 1];
+          let bestScore = Infinity;
+
+          for (const edge of edgeMap.values()) {
+            const vA = vertMap.get(edge.a);
+            const vB = vertMap.get(edge.b);
+            if (!vA || !vB) continue;
+
+            let origKey = edge.key;
+            let eSign: MirrorSign = [1, 1, 1];
+            if (hasMirrorEval && mirrorEval) {
+              const orgA = mirrorEval.vertOrigins.get(edge.a);
+              const orgB = mirrorEval.vertOrigins.get(edge.b);
+              if (!orgA || !orgB || orgA.origVertId === null || orgB.origVertId === null) {
+                continue;
+              }
+              origKey = makeEdgeKey(orgA.origVertId, orgB.origVertId);
+              if (!baseEdgeMap.has(origKey)) continue;
+              eSign = [
+                orgA.sign[0] !== 1 ? orgA.sign[0] : orgB.sign[0],
+                orgA.sign[1] !== 1 ? orgA.sign[1] : orgB.sign[1],
+                orgA.sign[2] !== 1 ? orgA.sign[2] : orgB.sign[2],
+              ];
+            }
+
+            _vec3A.set(vA.pos[0], vA.pos[1], vA.pos[2]).project(curCam);
+            _vec3B.set(vB.pos[0], vB.pos[1], vB.pos[2]).project(curCam);
+            if (_vec3A.z > 1 && _vec3B.z > 1) continue;
+
+            const ax = ((_vec3A.x + 1) / 2) * rect.width;
+            const ay = ((-_vec3A.y + 1) / 2) * rect.height;
+            const bx = ((_vec3B.x + 1) / 2) * rect.width;
+            const by = ((-_vec3B.y + 1) / 2) * rect.height;
+
+            const dPx = distPointToSegment2D(px, py, ax, ay, bx, by);
+            if (dPx <= thresholdPx) {
+              const mx = (vA.pos[0] + vB.pos[0]) / 2;
+              const my = (vA.pos[1] + vB.pos[1]) / 2;
+              const mz = (vA.pos[2] + vB.pos[2]) / 2;
+              const midWorld = new THREE.Vector3(mx, my, mz);
+              const midProj = midWorld.clone().project(curCam);
+
+              if (p.shadingMode !== 'xray' && pickMesh) {
+                raycaster.setFromCamera(new THREE.Vector2(midProj.x, midProj.y), curCam);
+                const rayDist = raycaster.ray.origin.distanceTo(midWorld);
+                const occHits = raycaster.intersectObject(pickMesh, false);
+                if (occHits.length > 0 && occHits[0].distance < rayDist - 0.12) {
+                  continue;
+                }
+              }
+
+              const score = dPx + (midProj.z + 1) * 2.0;
+              if (score < bestScore) {
+                bestScore = score;
+                bestEdgeKey = origKey;
+                bestSign = [eSign[0], eSign[1], eSign[2]];
+              }
+            }
+          }
+
+          if (bestEdgeKey !== null) {
+            runtime.mirrorPickSign = bestSign;
+            if (p.loopCutPickMode) {
+              p.onPickLoopCutEdge(bestEdgeKey);
+              return;
+            }
+            const pickedEdges = p.loopSelect
+              ? findEdgeLoop(activeObj.mesh, bestEdgeKey)
+              : [bestEdgeKey];
+
+            if (p.multiSelect || e.shiftKey) {
+              const set = new Set(p.selectedEdges);
+              const allPresent = pickedEdges.every((ek) => set.has(ek));
+              if (allPresent) {
+                pickedEdges.forEach((ek) => set.delete(ek));
+              } else {
+                pickedEdges.forEach((ek) => set.add(ek));
+              }
+              p.onUpdateSelection([], Array.from(set), []);
+            } else {
+              p.onUpdateSelection([], pickedEdges, []);
+            }
+          } else if (!p.loopCutPickMode && !p.multiSelect && !e.shiftKey) {
+            runtime.mirrorPickSign = [1, 1, 1];
+            p.onUpdateSelection([], [], []);
+          }
+        }
+      };
+
+      const onPointerCancel = () => {
+        activePointers = 0;
+        finishPaintStroke();
+        finishSmearStroke();
+      };
+      const onPointerLeave = () => {
+        updateSmearRing(false);
+      };
+
+      renderer.domElement.addEventListener('pointerdown', onPointerDown);
+      renderer.domElement.addEventListener('pointermove', onPointerMove);
+      renderer.domElement.addEventListener('pointerup', onPointerUp);
+      renderer.domElement.addEventListener('pointercancel', onPointerCancel);
+      renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+
+      const onContextLost = (ev: Event) => {
+        ev.preventDefault();
+        setContextLost(true);
+      };
+      const onContextRestored = () => {
+        setContextLost(false);
+        requestRender();
+      };
+      renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+      const resizeObserver = new ResizeObserver(() => {
+        const w = container.clientWidth || 1;
+        const h = container.clientHeight || 1;
+        const nextAspect = w / h;
+        perspCamera.aspect = nextAspect;
+        perspCamera.updateProjectionMatrix();
+
+        const frustumH = orthoCamera.top - orthoCamera.bottom;
+        orthoCamera.left = (-frustumH * nextAspect) / 2;
+        orthoCamera.right = (frustumH * nextAspect) / 2;
+        orthoCamera.updateProjectionMatrix();
+
+        renderer.setSize(w, h, false);
+        transform.setSize(window.innerWidth < 768 ? 1.3 : 1.05);
+        requestRender();
+      });
+      resizeObserver.observe(container);
+
+      if (!isSoftwareGl) {
+        renderer.compile(scene, activeCamera);
+      }
+      requestRender();
+
+      return () => {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        resizeObserver.disconnect();
+        renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+        renderer.domElement.removeEventListener('pointermove', onPointerMove);
+        renderer.domElement.removeEventListener('pointerup', onPointerUp);
+        renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+        renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+        renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+        renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+        orbit.dispose();
+        transform.dispose();
+        for (const entry of runtime.texCache.values()) {
+          entry.tex.dispose();
+        }
+        for (const pEntry of runtime.paintCanvases.values()) {
+          pEntry.tex.dispose();
+        }
+        renderer.dispose();
+        if (renderer.domElement.parentNode === container) {
+          container.removeChild(renderer.domElement);
+        }
+        runtimeRef.current = null;
+      };
+    }, []);
+
+    // 2. Sync Scene Objects, Selection Overlays, Mirror Planes, and Transform Gizmo
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+
+      // Clear previous object meshes & overlays cleanly
+      const disposeGroup = (grp: THREE.Group) => {
+        while (grp.children.length > 0) {
+          const child = grp.children[0];
+          grp.remove(child);
+          child.traverse((node) => {
+            if ((node as THREE.Mesh).geometry) {
+              (node as THREE.Mesh).geometry.dispose();
+            }
+            const mat = (node as THREE.Mesh).material;
+            if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+            else if (mat) mat.dispose();
+          });
+        }
+      };
+
+      disposeGroup(rt.objectsGroup);
+      disposeGroup(rt.overlayGroup);
+      disposeGroup(rt.mirrorGuideGroup);
+      rt.activeHitMeshes.clear();
+      rt.baseHitMeshes.clear();
+      rt.cageHitMeshes.clear();
+      rt.mirrorEvalByObj.clear();
+      rt.vertInstanced = null;
+      rt.vertRenderMeta = [];
+      rt.lastVertDisplayKey = '';
+
+      for (const obj of props.objects) {
+        if (!obj.visible) continue;
+        const isActive = obj.id === props.activeObjectId;
+
+        const evalStack = evaluateObjectModifiers(obj, props.objects);
+        const hasMirror = evalStack.hasMirror;
+        const mirrorEval = evalStack.mirrorEval;
+        if (mirrorEval) {
+          rt.mirrorEvalByObj.set(obj.id, mirrorEval);
+        }
+
+        // Compute selected face/edge IDs across base & mirrored cage
+        let displaySelectedFaces: number[] = [];
+        let displaySelectedEdges: EdgeKey[] = [];
+        if (isActive && props.selectionMode === 'face') {
+          if (hasMirror && mirrorEval) {
+            const selFaceSet = new Set(props.selectedFaces);
+            displaySelectedFaces = mirrorEval.mesh.faces
+              .filter((f) => {
+                const org = mirrorEval.faceOrigins.get(f.id);
+                return org && selFaceSet.has(org.origFaceId);
+              })
+              .map((f) => f.id);
+          } else {
+            displaySelectedFaces = props.selectedFaces;
+          }
+        } else if (isActive && props.selectionMode === 'edge') {
+          if (hasMirror && mirrorEval) {
+            const selEdgeSet = new Set(props.selectedEdges);
+            const dispEdgeMap = getEdgeMap(mirrorEval.mesh);
+            for (const edge of dispEdgeMap.values()) {
+              const orgA = mirrorEval.vertOrigins.get(edge.a)?.origVertId;
+              const orgB = mirrorEval.vertOrigins.get(edge.b)?.origVertId;
+              if (orgA != null && orgB != null) {
+                const origKey = makeEdgeKey(orgA, orgB);
+                if (selEdgeSet.has(origKey)) {
+                  displaySelectedEdges.push(edge.key);
+                }
+              }
+            }
+          } else {
+            displaySelectedEdges = props.selectedEdges;
+          }
+        }
+
+        // Build base/cage geometry (after Mirror, before Subdivide/Smooth) for editable control cage picking & highlights
+        const cageMeshData = mirrorEval ? mirrorEval.mesh : obj.mesh;
+        const cageBuilt = buildThreeGeometries(
+          cageMeshData,
+          evalStack.hasPostMirrorModifiers ? false : obj.smoothShading,
+          isActive && props.selectionMode === 'face' ? displaySelectedFaces : [],
+          isActive && props.selectionMode === 'edge' ? displaySelectedEdges : []
+        );
+
+        const hitMat = new THREE.MeshBasicMaterial({
+          visible: false,
+          side: THREE.DoubleSide,
+        });
+        const cageHitMesh = new THREE.Mesh(cageBuilt.solidGeo.clone(), hitMat);
+        rt.overlayGroup.add(cageHitMesh);
+        rt.cageHitMeshes.set(obj.id, {
+          mesh: cageHitMesh,
+          triToFaceId: cageBuilt.triToFaceId,
+        });
+        rt.baseHitMeshes.set(obj.id, {
+          mesh: cageHitMesh,
+          triToFaceId: cageBuilt.triToFaceId,
+        });
+
+        // Build final evaluated display geometry (Mirror -> Subdivide -> Smooth)
+        const displayBuilt = evalStack.hasPostMirrorModifiers
+          ? buildThreeGeometries(evalStack.mesh, obj.smoothShading, [], [])
+          : cageBuilt;
+
+        // Ensure per-object Paint CanvasTexture exists when textureDataUrl is set or painting active
+        const needsPaintMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
+        let paintEntry = rt.paintCanvases.get(obj.id);
+        if (needsPaintMap) {
+          if (!paintEntry) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d')!;
+            ctx.fillStyle = obj.color;
+            ctx.fillRect(0, 0, 512, 512);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.anisotropy = rt.renderer.capabilities.getMaxAnisotropy();
+            paintEntry = {
+              canvas,
+              ctx,
+              tex,
+              syncedUrl: undefined,
+              baseColor: obj.color,
+            };
+            rt.paintCanvases.set(obj.id, paintEntry);
+          }
+          paintEntry.baseColor = obj.color;
+          if (obj.textureDataUrl && paintEntry.syncedUrl !== obj.textureDataUrl) {
+            paintEntry.syncedUrl = obj.textureDataUrl;
+            const targetEntry = paintEntry;
+            const img = new Image();
+            img.onload = () => {
+              targetEntry.ctx.clearRect(0, 0, 512, 512);
+              targetEntry.ctx.drawImage(img, 0, 0, 512, 512);
+              targetEntry.tex.needsUpdate = true;
+              rt.requestRender();
+            };
+            img.src = obj.textureDataUrl;
+          } else if (!obj.textureDataUrl && paintEntry.syncedUrl) {
+            paintEntry.syncedUrl = undefined;
+            paintEntry.ctx.fillStyle = obj.color;
+            paintEntry.ctx.fillRect(0, 0, 512, 512);
+            paintEntry.tex.needsUpdate = true;
+          }
+        }
+
+        const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
+        const solidMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(useMap ? '#ffffff' : obj.color),
+          map: useMap && paintEntry ? paintEntry.tex : null,
+          roughness: obj.roughness,
+          metalness: obj.metalness,
+          side: THREE.DoubleSide,
+          transparent: props.shadingMode === 'xray',
+          opacity: props.shadingMode === 'xray' ? 0.42 : 1.0,
+          depthWrite: props.shadingMode !== 'xray',
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+
+        if (props.shadingMode !== 'wireframe') {
+          const solidMesh = new THREE.Mesh(displayBuilt.solidGeo, solidMat);
+          solidMesh.castShadow = !rt.isSoftwareGl && props.shadingMode === 'solid';
+          solidMesh.receiveShadow = !rt.isSoftwareGl;
+          rt.objectsGroup.add(solidMesh);
+          rt.activeHitMeshes.set(obj.id, {
+            mesh: solidMesh,
+            triToFaceId: displayBuilt.triToFaceId,
+          });
+        } else {
+          const wfHitMesh = new THREE.Mesh(
+            displayBuilt.solidGeo,
+            new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
+          );
+          rt.objectsGroup.add(wfHitMesh);
+          rt.activeHitMeshes.set(obj.id, {
+            mesh: wfHitMesh,
+            triToFaceId: displayBuilt.triToFaceId,
+          });
+          solidMat.dispose();
+        }
+
+        // Wireframe edges (evaluated surface + control cage overlay when modifiers active)
+        const showWire =
+          props.shadingMode === 'wireframe' ||
+          props.shadingMode === 'xray' ||
+          (isActive && props.selectionMode !== 'object');
+        if (showWire) {
+          const wireMat = new THREE.LineBasicMaterial({
+            color:
+              props.shadingMode === 'wireframe'
+                ? isActive
+                  ? 0xe2e8f0
+                  : 0x64748b
+                : isActive
+                ? 0x1e293b
+                : 0x334155,
+            transparent: true,
+            opacity:
+              props.shadingMode === 'wireframe'
+                ? 0.95
+                : evalStack.hasPostMirrorModifiers
+                ? 0.25
+                : 0.65,
+          });
+          const wireLines = new THREE.LineSegments(displayBuilt.wireGeo, wireMat);
+          rt.objectsGroup.add(wireLines);
+
+          if (evalStack.hasPostMirrorModifiers && isActive && props.selectionMode !== 'object') {
+            const cageLines = new THREE.LineSegments(
+              cageBuilt.wireGeo,
+              new THREE.LineBasicMaterial({
+                color: 0x38bdf8,
+                transparent: true,
+                opacity: 0.6,
+              })
+            );
+            cageLines.renderOrder = 4;
+            rt.overlayGroup.add(cageLines);
+          } else if (evalStack.hasPostMirrorModifiers) {
+            cageBuilt.wireGeo.dispose();
+          }
+        } else {
+          displayBuilt.wireGeo.dispose();
+          if (evalStack.hasPostMirrorModifiers) {
+            cageBuilt.wireGeo.dispose();
+          }
+        }
+
+        // Active Object Overlays (Selected Faces, Selected Edges, Vertices, Mirror Guide)
+        if (isActive) {
+          if (
+            props.selectionMode === 'face' &&
+            cageBuilt.selectedFaceGeo.getAttribute('position').count > 0
+          ) {
+            const selFaceMesh = new THREE.Mesh(
+              cageBuilt.selectedFaceGeo,
+              new THREE.MeshBasicMaterial({
+                color: 0xf59e0b,
+                transparent: true,
+                opacity: 0.48,
+                side: THREE.DoubleSide,
+                depthTest: props.shadingMode !== 'xray',
+              })
+            );
+            rt.overlayGroup.add(selFaceMesh);
+          } else {
+            cageBuilt.selectedFaceGeo.dispose();
+          }
+
+          if (
+            props.selectionMode === 'edge' &&
+            cageBuilt.selectedEdgeGeo.getAttribute('position').count > 0
+          ) {
+            const selEdgeLines = new THREE.LineSegments(
+              cageBuilt.selectedEdgeGeo,
+              new THREE.LineBasicMaterial({
+                color: 0xf59e0b,
+                depthTest: props.shadingMode !== 'xray',
+              })
+            );
+            selEdgeLines.renderOrder = 5;
+            rt.overlayGroup.add(selEdgeLines);
+          } else {
+            cageBuilt.selectedEdgeGeo.dispose();
+          }
+
+          // Vertex points (InstancedMesh) in vertex mode across base & mirrored cage
+          const vertSource =
+            hasMirror && mirrorEval
+              ? mirrorEval.mesh.vertices.filter((v) => {
+                  const org = mirrorEval.vertOrigins.get(v.id);
+                  return org && org.origVertId !== null;
+                })
+              : obj.mesh.vertices;
+
+          if (
+            (props.selectionMode === 'vertex' || props.transformMode === 'smear') &&
+            vertSource.length > 0
+          ) {
+            const vSphereGeo = new THREE.SphereGeometry(0.036, 10, 8);
+            const vMat = new THREE.MeshBasicMaterial({
+              depthTest: props.shadingMode !== 'xray',
+            });
+            const inst = new THREE.InstancedMesh(vSphereGeo, vMat, vertSource.length);
+            inst.frustumCulled = false;
+            inst.renderOrder = 6;
+            const selVertSet = new Set(props.selectedVerts);
+            const color = new THREE.Color();
+            const metaList: { x: number; y: number; z: number; baseMul: number }[] = [];
+
+            vertSource.forEach((v, idx) => {
+              const origId =
+                hasMirror && mirrorEval
+                  ? mirrorEval.vertOrigins.get(v.id)?.origVertId ?? v.id
+                  : v.id;
+              const isSel = selVertSet.has(origId);
+              metaList.push({
+                x: v.pos[0],
+                y: v.pos[1],
+                z: v.pos[2],
+                baseMul: isSel ? 1.45 : 1.0,
+              });
+              color.setHex(isSel ? 0xf59e0b : 0x94a3b8);
+              inst.setColorAt(idx, color);
+            });
+            if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+            rt.overlayGroup.add(inst);
+            rt.vertInstanced = inst;
+            rt.vertRenderMeta = metaList;
+            rt.lastVertDisplayKey = '';
+            rt.updateVertexInstances(rt.activeCamera);
+            inst.computeBoundingSphere();
+          }
+
+          // Mirror Plane Visual Guides & Origin Pivot anchored at Object Transform Point
+          if (obj.mirror.enabled) {
+            const objOrigin = getObjectOrigin(obj);
+            const [worldX, worldY, worldZ] = getMirrorWorldOffsets(
+              obj.mirror,
+              objOrigin
+            );
+            const addPlaneGuide = (
+              px: number,
+              py: number,
+              pz: number,
+              rotX: number,
+              rotY: number,
+              colorHex: number
+            ) => {
+              const planeGeo = new THREE.PlaneGeometry(3.2, 3.2);
+              const edgesGeo = new THREE.EdgesGeometry(planeGeo);
+              planeGeo.dispose();
+              const line = new THREE.LineSegments(
+                edgesGeo,
+                new THREE.LineBasicMaterial({
+                  color: colorHex,
+                  transparent: true,
+                  opacity: props.editMirrorPlane ? 0.85 : 0.45,
+                })
+              );
+              line.rotation.set(rotX, rotY, 0);
+              line.position.set(px, py, pz);
+              rt.mirrorGuideGroup.add(line);
+            };
+            if (obj.mirror.axisX) addPlaneGuide(worldX, worldY, worldZ, 0, Math.PI / 2, 0xef4444);
+            if (obj.mirror.axisY) addPlaneGuide(worldX, worldY, worldZ, Math.PI / 2, 0, 0x22c55e);
+            if (obj.mirror.axisZ) addPlaneGuide(worldX, worldY, worldZ, 0, 0, 0x3b82f6);
+
+            // Origin diamond marker at mirror plane pivot (object transform point + mirror offset)
+            const pivotGeo = new THREE.OctahedronGeometry(
+              props.editMirrorPlane ? 0.08 : 0.055,
+              0
+            );
+            const pivotMat = new THREE.MeshBasicMaterial({
+              color: props.editMirrorPlane ? 0xf59e0b : 0x38bdf8,
+            });
+            const pivotMesh = new THREE.Mesh(pivotGeo, pivotMat);
+            pivotMesh.position.set(worldX, worldY, worldZ);
+            rt.mirrorGuideGroup.add(pivotMesh);
+          }
+        } else {
+          cageBuilt.selectedFaceGeo.dispose();
+          cageBuilt.selectedEdgeGeo.dispose();
+        }
+
+        if (evalStack.hasPostMirrorModifiers) {
+          cageBuilt.solidGeo.dispose();
+          displayBuilt.selectedFaceGeo.dispose();
+          displayBuilt.selectedEdgeGeo.dispose();
+        }
+      }
+
+      // Attach or detach TransformControls gizmo (either Mirror Plane gizmo OR Mesh Edit gizmo)
+      const activeObj = props.objects.find((o) => o.id === props.activeObjectId);
+
+      if (
+        props.editMirrorPlane &&
+        activeObj &&
+        activeObj.visible &&
+        activeObj.mirror.enabled &&
+        !props.paintSettings.enabled &&
+        !rt.dragState.dragging
+      ) {
+        const [worldX, worldY, worldZ] = getMirrorWorldOffsets(
+          activeObj.mirror,
+          getObjectOrigin(activeObj)
+        );
+        rt.anchor.position.set(worldX, worldY, worldZ);
+        rt.anchor.rotation.set(0, 0, 0);
+        rt.anchor.scale.set(1, 1, 1);
+        rt.transform.setSpace('world');
+        rt.transform.setMode('translate');
+        rt.anchor.updateMatrixWorld();
+        rt.transform.attach(rt.anchor);
+      } else {
+        const affected = activeObj
+          ? getSelectedVertexIds(
+              activeObj.mesh,
+              props.selectionMode,
+              props.selectedVerts,
+              props.selectedEdges,
+              props.selectedFaces
+            )
+          : [];
+
+        const canAttachExtrude =
+          props.transformMode === 'extrude' &&
+          ((props.selectionMode === 'face' && props.selectedFaces.length > 0) ||
+            (props.selectionMode === 'edge' && props.selectedEdges.length > 0));
+
+        const shouldAttachGizmo =
+          !props.editMirrorPlane &&
+          !props.paintSettings.enabled &&
+          !rt.dragState.dragging &&
+          activeObj &&
+          activeObj.visible &&
+          affected.length > 0 &&
+          (props.transformMode === 'extrude'
+            ? canAttachExtrude
+            : props.transformMode !== 'select' && props.transformMode !== 'smear');
+
+        if (shouldAttachGizmo && activeObj) {
+          const objOrigin = getObjectOrigin(activeObj);
+          const isObjMode = props.selectionMode === 'object';
+          const activeSign: MirrorSign = isObjMode
+            ? [1, 1, 1]
+            : getActiveMirrorSign(rt.mirrorPickSign, activeObj.mirror);
+          const mirrorOff = getMirrorWorldOffsets(activeObj.mirror, objOrigin);
+          const c = isObjMode ? objOrigin : computeVerticesCentroid(activeObj.mesh, affected);
+          const gx = activeSign[0] === -1 ? 2 * mirrorOff[0] - c[0] : c[0];
+          const gy = activeSign[1] === -1 ? 2 * mirrorOff[1] - c[1] : c[1];
+          const gz = activeSign[2] === -1 ? 2 * mirrorOff[2] - c[2] : c[2];
+          rt.anchor.position.set(gx, gy, gz);
+          rt.anchor.scale.set(1, 1, 1);
+
+          if (props.transformMode === 'extrude') {
+            const selNorm = computeSelectionNormal(
+              activeObj.mesh,
+              props.selectionMode,
+              props.selectedEdges,
+              props.selectedFaces
+            );
+            selNorm
+              .set(
+                selNorm.x * activeSign[0],
+                selNorm.y * activeSign[1],
+                selNorm.z * activeSign[2]
+              )
+              .normalize();
+            if (_upVec.dot(selNorm) < -0.9999) {
+              rt.anchor.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+            } else {
+              rt.anchor.quaternion.setFromUnitVectors(_upVec, selNorm);
+            }
+            rt.transform.setSpace('local');
+            rt.transform.setMode('translate');
+          } else if (
+            props.transformMode === 'translate' ||
+            props.transformMode === 'rotate' ||
+            props.transformMode === 'scale'
+          ) {
+            rt.anchor.rotation.set(0, 0, 0);
+            rt.transform.setSpace('world');
+            rt.transform.setMode(props.transformMode);
+          }
+
+          rt.anchor.updateMatrixWorld();
+          rt.transform.attach(rt.anchor);
+        } else if (!rt.dragState.dragging) {
+          rt.transform.detach();
+        }
+      }
+
+      rt.requestRender();
+    }, [
+      props.objects,
+      props.activeObjectId,
+      props.selectionMode,
+      props.transformMode,
+      props.shadingMode,
+      props.editMirrorPlane,
+      props.selectedVerts,
+      props.selectedEdges,
+      props.selectedFaces,
+      props.paintSettings.enabled,
+    ]);
+
+    // 3. Sync Reference Images
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+
+      while (rt.refGroup.children.length > 0) {
+        const ch = rt.refGroup.children[0] as THREE.Mesh;
+        rt.refGroup.remove(ch);
+        ch.geometry.dispose();
+        (ch.material as THREE.Material).dispose();
+      }
+
+      const loader = new THREE.TextureLoader();
+      const maxAniso = rt.renderer.capabilities.getMaxAnisotropy();
+
+      for (const refImg of props.referenceImages) {
+        if (!refImg.visible) continue;
+
+        let cached = rt.texCache.get(refImg.id);
+        if (!cached || cached.url !== refImg.dataUrl) {
+          if (cached) cached.tex.dispose();
+          const tex = loader.load(refImg.dataUrl, () => {
+            rt.requestRender();
+          });
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = maxAniso;
+          cached = { url: refImg.dataUrl, tex };
+          rt.texCache.set(refImg.id, cached);
+        }
+
+        const w = refImg.aspect * refImg.scale;
+        const h = refImg.scale;
+        const geo = new THREE.PlaneGeometry(w, h);
+        const mat = new THREE.MeshBasicMaterial({
+          map: cached.tex,
+          transparent: true,
+          opacity: refImg.opacity,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const planeMesh = new THREE.Mesh(geo, mat);
+        planeMesh.renderOrder = -2;
+
+        if (refImg.plane === 'front') {
+          planeMesh.rotation.set(0, 0, 0);
+        } else if (refImg.plane === 'side') {
+          planeMesh.rotation.set(0, Math.PI / 2, 0);
+        } else {
+          planeMesh.rotation.set(-Math.PI / 2, 0, 0);
+        }
+
+        planeMesh.position.set(refImg.offsetX, refImg.offsetY, refImg.offsetZ);
+        planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
+
+        // Subtle border frame so user sees reference boundary clearly
+        const borderGeo = new THREE.EdgesGeometry(geo);
+        const border = new THREE.LineSegments(
+          borderGeo,
+          new THREE.LineBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: Math.min(0.6, refImg.opacity + 0.15),
+          })
+        );
+        planeMesh.add(border);
+        rt.refGroup.add(planeMesh);
+      }
+
+      rt.requestRender();
+    }, [props.referenceImages]);
+
+    // 4. Sync Camera Projection (Perspective <-> Orthographic)
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+
+      const wantOrtho = props.cameraProjection === 'orthographic';
+      const isOrtho = rt.activeCamera === rt.orthoCamera;
+      if (wantOrtho === isOrtho) return;
+
+      rt.cameraAnim.active = false;
+
+      if (wantOrtho) {
+        const dist = Math.max(0.5, rt.perspCamera.position.distanceTo(rt.orbit.target));
+        const w = rt.renderer.domElement.clientWidth || 1;
+        const h = rt.renderer.domElement.clientHeight || 1;
+        const aspect = w / h;
+        const frustumH =
+          2 * dist * Math.tan(THREE.MathUtils.degToRad(rt.perspCamera.fov / 2));
+
+        rt.orthoCamera.left = (-frustumH * aspect) / 2;
+        rt.orthoCamera.right = (frustumH * aspect) / 2;
+        rt.orthoCamera.top = frustumH / 2;
+        rt.orthoCamera.bottom = -frustumH / 2;
+        rt.orthoCamera.zoom = 1;
+        rt.orthoCamera.position.copy(rt.perspCamera.position);
+        rt.orthoCamera.quaternion.copy(rt.perspCamera.quaternion);
+        rt.orthoCamera.updateProjectionMatrix();
+        rt.activeCamera = rt.orthoCamera;
+      } else {
+        const frustumH =
+          (rt.orthoCamera.top - rt.orthoCamera.bottom) /
+          Math.max(0.05, rt.orthoCamera.zoom);
+        const dist = THREE.MathUtils.clamp(
+          frustumH / 2 / Math.tan(THREE.MathUtils.degToRad(rt.perspCamera.fov / 2)),
+          0.8,
+          32
+        );
+        const dir = rt.orthoCamera.position.clone().sub(rt.orbit.target);
+        if (dir.lengthSq() < 1e-6) dir.set(0.6, 0.45, 0.65);
+        dir.normalize();
+        rt.perspCamera.position.copy(rt.orbit.target).addScaledVector(dir, dist);
+        rt.perspCamera.updateProjectionMatrix();
+        rt.activeCamera = rt.perspCamera;
+      }
+
+      rt.orbit.object = rt.activeCamera;
+      rt.orbit.update();
+      rt.transform.camera = rt.activeCamera;
+      rt.requestRender();
+    }, [props.cameraProjection]);
+
+    // 5. Disable 1-finger camera orbit when Smear brush is active (2-finger pinch/pan still works)
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+      const smearActive =
+        props.transformMode === 'smear' &&
+        !props.paintSettings.enabled &&
+        !props.editMirrorPlane &&
+        !props.loopCutPickMode;
+      rt.orbit.enableRotate = !smearActive;
+      if (!smearActive && smearRingRef.current) {
+        smearRingRef.current.style.opacity = '0';
+      }
+    }, [
+      props.transformMode,
+      props.paintSettings.enabled,
+      props.editMirrorPlane,
+      props.loopCutPickMode,
+    ]);
+
+    // 6. Lightweight redraw when vertex display settings (size / constant screen size) change
+    useEffect(() => {
+      runtimeRef.current?.requestRender();
+    }, [props.vertexDisplay]);
+
+    return (
+      <div className="relative w-full h-full bg-[#111318] overflow-hidden">
+        <div ref={containerRef} className="w-full h-full" />
+        <div
+          ref={smearRingRef}
+          className="pointer-events-none absolute top-0 left-0 z-10 rounded-full border-2 border-cyan-400/80 bg-cyan-400/10 opacity-0 transition-opacity duration-75"
+        />
+        {contextLost && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#111318]/95 z-50 px-6 text-center">
+            <p className="text-base font-semibold text-slate-100">
+              WebGL context paused
+            </p>
+            <p className="text-sm text-slate-400 mt-1">
+              Reload or tap the viewport to resume 3D rendering.
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
