@@ -66,6 +66,7 @@ interface Viewport3DProps {
   multiSelect: boolean;
   loopSelect: boolean;
   paintSettings: PaintSettings;
+  drawMode: boolean;
   referenceImages: ReferenceImage[];
   onSelectObject: (id: string) => void;
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
@@ -85,6 +86,7 @@ interface Viewport3DProps {
     afterOffset: [number, number, number]
   ) => void;
   onCommitTexture: (objectId: string, dataUrl: string) => void;
+  onDrawObject: (start: Vec3, end: Vec3) => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -744,6 +746,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
       runtimeRef.current = runtime;
 
+      const drawPreview = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({
+          color: 0xf59e0b,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+        })
+      );
+      drawPreview.visible = false;
+      scene.add(drawPreview);
+
       orbit.addEventListener('change', () => {
         requestRender();
       });
@@ -1016,6 +1030,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let multiTouchOccurred = false;
       const raycaster = new THREE.Raycaster();
       const pointerNdc = new THREE.Vector2();
+      const drawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      let drawStart: THREE.Vector3 | null = null;
+      let drawPointerId: number | null = null;
+      const updateDrawPreview = (point: THREE.Vector3) => {
+        if (!drawStart) return;
+        const width = Math.abs(point.x - drawStart.x);
+        const depth = Math.abs(point.z - drawStart.z);
+        const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+        drawPreview.position.set(
+          (point.x + drawStart.x) / 2,
+          height / 2,
+          (point.z + drawStart.z) / 2
+        );
+        drawPreview.scale.set(Math.max(width, 0.12), height, Math.max(depth, 0.12));
+        drawPreview.visible = true;
+      };
 
       const drawBrushSegment = (
         objId: string,
@@ -1126,6 +1156,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           multiTouchOccurred = activePointers > 1;
 
           const p = propsRef.current;
+          if (p.drawMode) {
+            if (e.button !== 0) return;
+            const rect = renderer.domElement.getBoundingClientRect();
+            pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+            const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
+            if (point) {
+              drawStart = point.clone();
+              drawPointerId = e.pointerId;
+              renderer.domElement.setPointerCapture(e.pointerId);
+              updateDrawPreview(point);
+              requestRender();
+            }
+            return;
+          }
           if (p.paintSettings.enabled && activePointers === 1) {
             const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
             const hitEntry = activeObj ? runtime.activeHitMeshes.get(activeObj.id) : null;
@@ -1241,6 +1287,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const rect = renderer.domElement.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
+
+        if (drawPointerId === e.pointerId && drawStart) {
+          pointerNdc.x = (px / rect.width) * 2 - 1;
+          pointerNdc.y = -(py / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+          const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
+          if (point) {
+            updateDrawPreview(point);
+            requestRender();
+          }
+          return;
+        }
 
         if (
           p.transformMode === 'smear' &&
@@ -1435,6 +1493,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerUp = (e: PointerEvent) => {
         activePointers = Math.max(0, activePointers - 1);
+        if (drawPointerId === e.pointerId && drawStart) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+          const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
+          if (point && Math.hypot(point.x - drawStart.x, point.z - drawStart.z) >= 0.12) {
+            propsRef.current.onDrawObject(
+              [drawStart.x, 0, drawStart.z],
+              [point.x, 0, point.z]
+            );
+          }
+          drawStart = null;
+          drawPointerId = null;
+          drawPreview.visible = false;
+          requestRender();
+          return;
+        }
+        if (propsRef.current.drawMode) return;
         if (runtime.smearState.active) {
           finishSmearStroke();
           return;
@@ -1695,8 +1772,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerCancel = () => {
         activePointers = 0;
+        drawStart = null;
+        drawPointerId = null;
+        drawPreview.visible = false;
         finishPaintStroke();
         finishSmearStroke();
+        requestRender();
       };
       const onPointerLeave = () => {
         updateSmearRing(false);
@@ -1761,6 +1842,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         for (const pEntry of runtime.paintCanvases.values()) {
           pEntry.tex.dispose();
         }
+        drawPreview.geometry.dispose();
+        (drawPreview.material as THREE.Material).dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
@@ -1768,6 +1851,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         runtimeRef.current = null;
       };
     }, []);
+
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+      rt.orbit.enabled = !props.drawMode;
+      rt.transform.enabled = !props.drawMode;
+      rt.requestRender();
+    }, [props.drawMode]);
 
     // 2. Sync Scene Objects, Selection Overlays, Mirror Planes, and Transform Gizmo
     useEffect(() => {

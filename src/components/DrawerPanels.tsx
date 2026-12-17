@@ -6,6 +6,7 @@ import {
   FlipHorizontal2,
   ImagePlus,
   Move,
+  Pencil,
   Plus,
   RotateCcw,
   Sparkles,
@@ -42,6 +43,7 @@ interface DrawerPanelsProps {
   editMirrorPlane: boolean;
   onToggleAddIntoActiveMesh: () => void;
   onAddPrimitive: (type: PrimitiveType) => void;
+  onStartDraw: () => void;
   onUpdateMirror: (patch: Partial<MirrorConfig>) => void;
   onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
   onToggleEditMirrorPlane: () => void;
@@ -102,6 +104,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   editMirrorPlane,
   onToggleAddIntoActiveMesh,
   onAddPrimitive,
+  onStartDraw,
   onUpdateMirror,
   onUpdateMirrorLive,
   onToggleEditMirrorPlane,
@@ -166,6 +169,17 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               {addIntoActiveMesh ? 'Gabung ke Objek Aktif' : 'Sebagai Objek Baru'}
             </button>
           </div>
+          <button
+            type="button"
+            onClick={onStartDraw}
+            className="w-full min-h-[52px] px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 flex items-center justify-between text-left transition-colors"
+          >
+            <div>
+              <div className="text-sm font-semibold text-amber-200">Gambar di Viewport</div>
+              <div className="text-[11px] text-slate-400">Seret di grid untuk membuat balok</div>
+            </div>
+            <Pencil className="w-4 h-4 text-amber-400 shrink-0" />
+          </button>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {PRIMITIVES.map((prim) => (
               <button

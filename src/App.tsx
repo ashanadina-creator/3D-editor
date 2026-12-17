@@ -28,7 +28,12 @@ import {
   getSubdivideConfig,
 } from './engine/meshModifiers';
 import { applyMirrorModifier } from './engine/mirrorModifier';
-import { cloneMeshData, createPrimitiveMesh, mergeMeshesIntoOne } from './engine/primitives';
+import {
+  cloneMeshData,
+  createBoxMesh,
+  createPrimitiveMesh,
+  mergeMeshesIntoOne,
+} from './engine/primitives';
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
@@ -142,6 +147,7 @@ export default function App() {
   const [multiSelect, setMultiSelect] = useState<boolean>(false);
   const [loopSelect, setLoopSelect] = useState<boolean>(true);
   const [addIntoActiveMesh, setAddIntoActiveMesh] = useState<boolean>(false);
+  const [drawMode, setDrawMode] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
   const [paintSettings, setPaintSettings] = useState<PaintSettings>({
@@ -853,6 +859,48 @@ export default function App() {
     [addIntoActiveMesh, activeObject, objects, pushHistory, showToast]
   );
 
+  const handleDrawObject = useCallback(
+    (start: Vec3, end: Vec3) => {
+      const minX = Math.min(start[0], end[0]);
+      const maxX = Math.max(start[0], end[0]);
+      const minZ = Math.min(start[2], end[2]);
+      const maxZ = Math.max(start[2], end[2]);
+      const width = Math.max(0.12, maxX - minX);
+      const depth = Math.max(0.12, maxZ - minZ);
+      const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+      const mesh = createBoxMesh(
+        width,
+        height,
+        depth,
+        [(minX + maxX) / 2, height / 2, (minZ + maxZ) / 2]
+      );
+      const id = `obj-${Date.now().toString(36)}`;
+      const newObj: SceneObject = {
+        id,
+        name: `Objek Gambar ${objects.length + 1}`,
+        mesh,
+        origin: computeMeshOrigin(mesh),
+        color: '#cbd5e1',
+        roughness: 0.45,
+        metalness: 0.1,
+        mirror: createDefaultMirror(),
+        subdivide: createDefaultSubdivide(),
+        smoothMod: createDefaultSmoothModifier(),
+        shrinkwrap: createDefaultShrinkwrap(),
+        smoothShading: false,
+        visible: true,
+      };
+      pushHistory([...objects, newObj]);
+      setActiveObjectId(id);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      setDrawMode(false);
+      showToast('Objek hasil gambar ditambahkan');
+    },
+    [objects, pushHistory, showToast]
+  );
+
   // Mirror Modifier
   const handleUpdateMirror = useCallback(
     (patch: Partial<MirrorConfig>) => {
@@ -1433,6 +1481,7 @@ export default function App() {
           multiSelect={multiSelect}
           loopSelect={loopSelect}
           paintSettings={paintSettings}
+          drawMode={drawMode}
           smearSettings={smearSettings}
           vertexDisplay={vertexDisplay}
           referenceImages={referenceImages}
@@ -1449,7 +1498,23 @@ export default function App() {
           onLiveMirrorOffset={handleLiveMirrorOffset}
           onCommitMirrorOffset={handleCommitMirrorOffset}
           onCommitTexture={handleCommitTexture}
+          onDrawObject={handleDrawObject}
         />
+
+        {drawMode && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
+            <span className="text-xs font-medium text-amber-100">
+              Seret di grid untuk menggambar balok
+            </span>
+            <button
+              type="button"
+              onClick={() => setDrawMode(false)}
+              className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/20 text-slate-100"
+            >
+              Batal
+            </button>
+          </div>
+        )}
 
         {/* Quiet top-left selection readout */}
         {selectionSummary && (
@@ -1592,6 +1657,14 @@ export default function App() {
             editMirrorPlane={editMirrorPlane}
             onToggleAddIntoActiveMesh={() => setAddIntoActiveMesh((v) => !v)}
             onAddPrimitive={handleAddPrimitive}
+            onStartDraw={() => {
+              setDrawMode(true);
+              setActiveDrawer(null);
+              setPaintSettings((settings) =>
+                settings.enabled ? { ...settings, enabled: false } : settings
+              );
+              setEditMirrorPlane(false);
+            }}
             onUpdateMirror={handleUpdateMirror}
             onUpdateMirrorLive={handleUpdateMirrorLive}
             onToggleEditMirrorPlane={handleToggleEditMirrorPlane}

@@ -68,6 +68,24 @@ export function createCubeMesh(size = 1.6, center: Vec3 = [0, 0.8, 0]): MeshData
   };
 }
 
+export function createBoxMesh(
+  sizeX: number,
+  sizeY: number,
+  sizeZ: number,
+  center: Vec3 = [0, 0, 0]
+): MeshData {
+  const mesh = createCubeMesh(1, [0, 0.5, 0]);
+  mesh.vertices = mesh.vertices.map((vertex) => ({
+    id: vertex.id,
+    pos: [
+      center[0] + vertex.pos[0] * sizeX,
+      center[1] + (vertex.pos[1] - 0.5) * sizeY,
+      center[2] + vertex.pos[2] * sizeZ,
+    ],
+  }));
+  return mesh;
+}
+
 export function createPlaneMesh(size = 2, center: Vec3 = [0, 0.01, 0]): MeshData {
   const h = size / 2;
   const [cx, cy, cz] = center;
