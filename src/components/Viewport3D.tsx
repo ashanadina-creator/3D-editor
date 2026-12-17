@@ -86,7 +86,13 @@ interface Viewport3DProps {
     afterOffset: [number, number, number]
   ) => void;
   onCommitTexture: (objectId: string, dataUrl: string) => void;
-  onDrawObject: (start: Vec3, end: Vec3) => void;
+  onDrawObject: (
+    start: Vec3,
+    end: Vec3,
+    normal: Vec3,
+    axisX: Vec3,
+    axisZ: Vec3
+  ) => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -1030,20 +1036,27 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let multiTouchOccurred = false;
       const raycaster = new THREE.Raycaster();
       const pointerNdc = new THREE.Vector2();
-      const drawPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const drawPlane = new THREE.Plane();
       let drawStart: THREE.Vector3 | null = null;
       let drawPointerId: number | null = null;
+      const drawNormal = new THREE.Vector3();
+      const drawAxisX = new THREE.Vector3();
+      const drawAxisZ = new THREE.Vector3();
       const updateDrawPreview = (point: THREE.Vector3) => {
         if (!drawStart) return;
-        const width = Math.abs(point.x - drawStart.x);
-        const depth = Math.abs(point.z - drawStart.z);
+        const delta = point.clone().sub(drawStart);
+        const width = Math.abs(delta.dot(drawAxisX));
+        const depth = Math.abs(delta.dot(drawAxisZ));
         const height = Math.max(0.2, Math.max(width, depth) * 0.6);
-        drawPreview.position.set(
-          (point.x + drawStart.x) / 2,
-          height / 2,
-          (point.z + drawStart.z) / 2
-        );
+        drawPreview.position
+          .copy(drawStart)
+          .add(point)
+          .multiplyScalar(0.5)
+          .addScaledVector(drawNormal, height / 2);
         drawPreview.scale.set(Math.max(width, 0.12), height, Math.max(depth, 0.12));
+        drawPreview.quaternion.setFromRotationMatrix(
+          new THREE.Matrix4().makeBasis(drawAxisX, drawNormal, drawAxisZ)
+        );
         drawPreview.visible = true;
       };
 
@@ -1162,6 +1175,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
             pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
             raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+            const hitMeshes = Array.from(runtime.activeHitMeshes.values(), (entry) => entry.mesh);
+            const surfaceHit = raycaster.intersectObjects(hitMeshes, false)[0];
+            if (surfaceHit?.face) {
+              drawNormal
+                .copy(surfaceHit.face.normal)
+                .applyMatrix3(
+                  new THREE.Matrix3().getNormalMatrix(surfaceHit.object.matrixWorld)
+                )
+                .normalize();
+              runtime.activeCamera.getWorldDirection(_vec3C);
+              if (drawNormal.dot(_vec3C) > 0) drawNormal.negate();
+              drawPlane.setFromNormalAndCoplanarPoint(drawNormal, surfaceHit.point);
+            } else {
+              runtime.activeCamera.getWorldDirection(drawNormal);
+              drawPlane.setFromNormalAndCoplanarPoint(drawNormal, runtime.orbit.target);
+            }
+            runtime.activeCamera.updateMatrixWorld();
+            drawAxisX.setFromMatrixColumn(runtime.activeCamera.matrixWorld, 0);
+            drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+            if (drawAxisX.lengthSq() < 1e-8) {
+              const fallbackX = Math.abs(drawNormal.x) < 0.9 ? 1 : 0;
+              drawAxisX.set(fallbackX, 0, 1 - fallbackX);
+              drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+            }
+            drawAxisX.normalize();
+            drawAxisZ.crossVectors(drawAxisX, drawNormal).normalize();
             const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
             if (point) {
               drawStart = point.clone();
@@ -1499,11 +1538,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
           raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
           const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
-          if (point && Math.hypot(point.x - drawStart.x, point.z - drawStart.z) >= 0.12) {
-            propsRef.current.onDrawObject(
-              [drawStart.x, 0, drawStart.z],
-              [point.x, 0, point.z]
-            );
+          if (point) {
+            const delta = point.clone().sub(drawStart);
+            if (
+              Math.hypot(delta.dot(drawAxisX), delta.dot(drawAxisZ)) >= 0.12
+            ) {
+              propsRef.current.onDrawObject(
+                [drawStart.x, drawStart.y, drawStart.z],
+                [point.x, point.y, point.z],
+                [drawNormal.x, drawNormal.y, drawNormal.z],
+                [drawAxisX.x, drawAxisX.y, drawAxisX.z],
+                [drawAxisZ.x, drawAxisZ.y, drawAxisZ.z]
+              );
+            }
           }
           drawStart = null;
           drawPointerId = null;

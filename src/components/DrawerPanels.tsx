@@ -176,7 +176,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           >
             <div>
               <div className="text-sm font-semibold text-amber-200">Gambar di Viewport</div>
-              <div className="text-[11px] text-slate-400">Seret di grid untuk membuat balok</div>
+              <div className="text-[11px] text-slate-400">
+                Seret di objek atau ruang kosong untuk membuat balok
+              </div>
             </div>
             <Pencil className="w-4 h-4 text-amber-400 shrink-0" />
           </button>

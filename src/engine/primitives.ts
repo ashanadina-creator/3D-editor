@@ -72,15 +72,27 @@ export function createBoxMesh(
   sizeX: number,
   sizeY: number,
   sizeZ: number,
-  center: Vec3 = [0, 0, 0]
+  center: Vec3 = [0, 0, 0],
+  axisX: Vec3 = [1, 0, 0],
+  axisY: Vec3 = [0, 1, 0],
+  axisZ: Vec3 = [0, 0, 1]
 ): MeshData {
   const mesh = createCubeMesh(1, [0, 0.5, 0]);
   mesh.vertices = mesh.vertices.map((vertex) => ({
     id: vertex.id,
     pos: [
-      center[0] + vertex.pos[0] * sizeX,
-      center[1] + (vertex.pos[1] - 0.5) * sizeY,
-      center[2] + vertex.pos[2] * sizeZ,
+      center[0] +
+        axisX[0] * vertex.pos[0] * sizeX +
+        axisY[0] * (vertex.pos[1] - 0.5) * sizeY +
+        axisZ[0] * vertex.pos[2] * sizeZ,
+      center[1] +
+        axisX[1] * vertex.pos[0] * sizeX +
+        axisY[1] * (vertex.pos[1] - 0.5) * sizeY +
+        axisZ[1] * vertex.pos[2] * sizeZ,
+      center[2] +
+        axisX[2] * vertex.pos[0] * sizeX +
+        axisY[2] * (vertex.pos[1] - 0.5) * sizeY +
+        axisZ[2] * vertex.pos[2] * sizeZ,
     ],
   }));
   return mesh;

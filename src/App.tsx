@@ -860,19 +860,40 @@ export default function App() {
   );
 
   const handleDrawObject = useCallback(
-    (start: Vec3, end: Vec3) => {
-      const minX = Math.min(start[0], end[0]);
-      const maxX = Math.max(start[0], end[0]);
-      const minZ = Math.min(start[2], end[2]);
-      const maxZ = Math.max(start[2], end[2]);
-      const width = Math.max(0.12, maxX - minX);
-      const depth = Math.max(0.12, maxZ - minZ);
+    (
+      start: Vec3,
+      end: Vec3,
+      normal: Vec3,
+      axisX: Vec3,
+      axisZ: Vec3
+    ) => {
+      const delta: Vec3 = [
+        end[0] - start[0],
+        end[1] - start[1],
+        end[2] - start[2],
+      ];
+      const width = Math.max(
+        0.12,
+        Math.abs(delta[0] * axisX[0] + delta[1] * axisX[1] + delta[2] * axisX[2])
+      );
+      const depth = Math.max(
+        0.12,
+        Math.abs(delta[0] * axisZ[0] + delta[1] * axisZ[1] + delta[2] * axisZ[2])
+      );
       const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+      const center: Vec3 = [
+        (start[0] + end[0]) / 2 + normal[0] * height / 2,
+        (start[1] + end[1]) / 2 + normal[1] * height / 2,
+        (start[2] + end[2]) / 2 + normal[2] * height / 2,
+      ];
       const mesh = createBoxMesh(
         width,
         height,
         depth,
-        [(minX + maxX) / 2, height / 2, (minZ + maxZ) / 2]
+        center,
+        axisX,
+        normal,
+        axisZ
       );
       const id = `obj-${Date.now().toString(36)}`;
       const newObj: SceneObject = {
@@ -1504,7 +1525,7 @@ export default function App() {
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
             <span className="text-xs font-medium text-amber-100">
-              Seret di grid untuk menggambar balok
+              Seret di permukaan objek atau ruang kosong untuk menggambar balok
             </span>
             <button
               type="button"
