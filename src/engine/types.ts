@@ -117,6 +117,7 @@ export interface VertexGroup {
   hidden: boolean;
   locked?: boolean;
   isDefault?: boolean;
+  parentGroupId?: string;
 }
 
 export interface SceneObject {
