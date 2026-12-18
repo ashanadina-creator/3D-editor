@@ -55,6 +55,7 @@ interface BottomDockProps {
   paintEnabled: boolean;
   refCount: number;
   hasSelection: boolean;
+  deleteBrushMode: boolean;
   canDeleteObject: boolean;
   openToolSettings: ToolSettingsTab | null;
   bridgeSession: ActiveBridgeSession | null;
@@ -85,6 +86,7 @@ interface BottomDockProps {
   onDissolveVertices: () => void;
   onDissolveEdges: () => void;
   onStartDeleteBrush: () => void;
+  onStopDeleteBrush: () => void;
   onDeleteObject: () => void;
   onToggleDrawer: (tab: DrawerTab) => void;
   onCloseDrawer: () => void;
@@ -110,6 +112,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   paintEnabled,
   refCount,
   hasSelection,
+  deleteBrushMode,
   canDeleteObject,
   openToolSettings,
   bridgeSession,
@@ -140,6 +143,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onDissolveVertices,
   onDissolveEdges,
   onStartDeleteBrush,
+  onStopDeleteBrush,
   onDeleteObject,
   onToggleDrawer,
   onCloseDrawer,
@@ -311,6 +315,38 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <Spline className="w-4 h-4" />
               Edge Loop Selection
             </button>
+            {selectionMode !== 'object' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={multiSelect}
+                  onClick={onToggleMultiSelect}
+                  className={`min-h-[40px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${
+                    multiSelect
+                      ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                      : 'bg-[#262b38] border-white/10 text-slate-300'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" /> Multi Select
+                </button>
+                {selectionMode === 'edge' ? (
+                  <button
+                    type="button"
+                    aria-pressed={loopSelect}
+                    onClick={onToggleLoopSelect}
+                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${
+                      loopSelect
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-200'
+                        : 'bg-[#262b38] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <Spline className="w-4 h-4" /> Loop Select
+                  </button>
+                ) : (
+                  <div className="min-h-[40px]" />
+                )}
+              </div>
+            )}
             <button
               type="button"
               role="switch"
@@ -350,8 +386,25 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <button type="button" disabled={selectionMode !== 'edge' || !hasSelection} onClick={() => { onOpenToolSettings(null); onDissolveEdges(); }} className="min-h-[44px] px-2 rounded-lg border border-red-500/30 bg-red-500/10 text-red-200 disabled:opacity-35 text-xs font-semibold flex items-center justify-center gap-2">
                 <Eraser className="w-4 h-4" /> Dissolve Edges
               </button>
-              <button type="button" onClick={() => { onOpenToolSettings(null); onStartDeleteBrush(); }} className="min-h-[44px] px-2 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-200 text-xs font-semibold flex items-center justify-center gap-2">
-                <Brush className="w-4 h-4" /> Delete in Brush Mode
+              <button
+                type="button"
+                aria-pressed={deleteBrushMode}
+                onClick={() => {
+                  if (deleteBrushMode) {
+                    onStopDeleteBrush();
+                  } else {
+                    onOpenToolSettings(null);
+                    onStartDeleteBrush();
+                  }
+                }}
+                className={`min-h-[44px] px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-2 ${
+                  deleteBrushMode
+                    ? 'border-orange-400 bg-orange-500 text-slate-950'
+                    : 'border-orange-500/30 bg-orange-500/10 text-orange-200'
+                }`}
+              >
+                <Brush className="w-4 h-4" />
+                {deleteBrushMode ? 'Disable Delete Brush' : 'Delete in Brush Mode'}
               </button>
             </div>
             <p className="text-[10px] text-slate-400">Dissolve mempertahankan permukaan mesh; Brush menghapus elemen yang tersapu.</p>
@@ -813,7 +866,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 ? 'bg-cyan-400 text-slate-950 font-semibold'
                 : 'bg-sky-500 text-slate-950 font-semibold';
             const holdHandlers = makeHoldHandlers(
-              () => onChangeTransformMode(tool.id),
+              () => onChangeTransformMode(active && tool.id !== 'select' ? 'select' : tool.id),
               tool.id === 'smear'
                 ? () => onOpenToolSettings('smear')
                 : tool.id === 'select'
@@ -855,36 +908,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <>
               <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
 
-              {/* Touch Multi-Select Toggle */}
-              <button
-                type="button"
-                onClick={onToggleMultiSelect}
-                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  multiSelect
-                    ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
-                    : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
-                }`}
-              >
-                <Plus className="w-4 h-4" />
-                <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
-              </button>
-
-              {/* Edge Loop Select Toggle */}
-              {selectionMode === 'edge' && (
-                <button
-                  type="button"
-                  onClick={onToggleLoopSelect}
-                  className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                    loopSelect
-                      ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
-                      : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
-                  }`}
-                >
-                  <Spline className="w-4 h-4" />
-                  <span className="text-[10px] leading-tight whitespace-nowrap">Loop</span>
-                </button>
-              )}
-
               {/* Bridge Edge Loop Tool (Tap to run · Long-press for settings) */}
               <button
                 type="button"
@@ -905,8 +928,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               {/* Loop Cut Tool (Tap to run/pick · Long-press for settings) */}
               <button
                 type="button"
-                title="Ketuk untuk Loop Cut · Tahan lama untuk pengaturan"
-                {...makeHoldHandlers(onStartLoopCut, () => onOpenToolSettings('loopCut'))}
+                title="Ketuk untuk Loop Cut · Ketuk lagi untuk kembali ke Pilih · Tahan lama untuk pengaturan"
+                {...makeHoldHandlers(
+                  () => {
+                    if (loopCutPickMode || loopCutSession || openToolSettings === 'loopCut') {
+                      onStartLoopCut();
+                      onChangeTransformMode('select');
+                    } else {
+                      onStartLoopCut();
+                    }
+                  },
+                  () => onOpenToolSettings('loopCut')
+                )}
                 className={`select-none min-w-[60px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
                   loopCutPickMode || loopCutSession || openToolSettings === 'loopCut'
                     ? 'bg-emerald-500 text-slate-950 font-semibold'
