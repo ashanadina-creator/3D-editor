@@ -8,6 +8,7 @@ import {
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
+import { ViewportIcon } from './components/ViewportIcon';
 import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
@@ -128,50 +129,6 @@ async function saveReferenceImages(images: ReferenceImage[]): Promise<void> {
     };
   });
 }
-
-const CameraViewIcon: React.FC<{ preset: CameraPreset }> = ({ preset }) => {
-  const common = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    strokeWidth: 1.7,
-  };
-
-  if (preset === 'front') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-        <path {...common} d="M5 5h14v14H5zM12 5v14M5 12h14" />
-      </svg>
-    );
-  }
-  if (preset === 'back') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-        <path {...common} d="M7 5h12v14H7zM7 8H5v11h12v-2M11 9h5M11 12h5M11 15h3" />
-      </svg>
-    );
-  }
-  if (preset === 'right') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-        <path {...common} d="m5 7 9-3 5 3v13l-9-3-5-3zM14 4v13M5 7l5 3 9-3M10 10v7" />
-      </svg>
-    );
-  }
-  if (preset === 'top') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-        <path {...common} d="m12 4 8 4-8 4-8-4 8-4zM4 12l8 4 8-4M4 16l8 4 8-4" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-      <path {...common} d="m4 7 8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10M8 5l8 4" />
-    </svg>
-  );
-};
 
 function createDefaultMirror(): MirrorConfig {
   return {
@@ -1963,7 +1920,7 @@ export default function App() {
               aria-label={`View ${cam.label}`}
               className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap shrink-0"
             >
-              <CameraViewIcon preset={cam.id} />
+              <ViewportIcon pos={cam.id === 'persp' ? 'viewport' : cam.id} size={32} />
             </button>
           ))}
           <div className="w-px h-5 bg-white/10 mx-0.5" />
