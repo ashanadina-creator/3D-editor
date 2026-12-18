@@ -9,6 +9,8 @@ import {
   RotateCcw,
   Sparkles,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { PaintBrushTool, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
@@ -43,6 +45,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onDownloadTexture,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const spacePressedRef = useRef(false);
+  const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
+    active: false, pointerId: -1, lastX: 0, lastY: 0,
+  });
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uvOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
@@ -58,12 +65,24 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.code === 'Space' && !(event.target instanceof HTMLInputElement)) {
+        spacePressedRef.current = true;
+        event.preventDefault();
+      }
       if (event.key === 'Escape') setEditorOpen(false);
     };
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') spacePressedRef.current = false;
+    };
+    const handleBlur = () => { spacePressedRef.current = false; };
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [editorOpen]);
 
@@ -144,8 +163,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
     ctx.save();
     ctx.globalAlpha = paintSettings.opacity;
-    ctx.fillStyle =
-      paintSettings.tool === 'eraser' ? activeObject.color : paintSettings.color;
+    ctx.globalCompositeOperation = paintSettings.tool === 'eraser' ? 'destination-out' : 'source-over';
+    ctx.fillStyle = paintSettings.color;
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
       ctx.beginPath();
@@ -157,6 +176,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
+    if (spacePressedRef.current || e.button === 1) return;
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
 
@@ -200,6 +220,53 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
   };
 
+  const handleViewportWheel = (e: React.WheelEvent<HTMLElement>) => {
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const cursorX = e.clientX - rect.left - rect.width / 2;
+    const cursorY = e.clientY - rect.top - rect.height / 2;
+    const factor = Math.exp(-e.deltaY * 0.0015);
+    setView((current) => {
+      const scale = Math.min(8, Math.max(0.2, current.scale * factor));
+      const ratio = scale / current.scale;
+      return {
+        scale,
+        x: cursorX - (cursorX - current.x) * ratio,
+        y: cursorY - (cursorY - current.y) * ratio,
+      };
+    });
+  };
+
+  const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
+    const shouldPan = e.button === 1 || (e.button === 0 && spacePressedRef.current);
+    if (!shouldPan) return;
+    e.preventDefault();
+    e.stopPropagation();
+    panRef.current = { active: true, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!panRef.current.active || panRef.current.pointerId !== e.pointerId) return;
+    const dx = e.clientX - panRef.current.lastX;
+    const dy = e.clientY - panRef.current.lastY;
+    panRef.current.lastX = e.clientX;
+    panRef.current.lastY = e.clientY;
+    setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+  };
+
+  const handleViewportPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (panRef.current.pointerId !== e.pointerId) return;
+    panRef.current.active = false;
+    panRef.current.pointerId = -1;
+  };
+
+  const zoomBy = (factor: number) => {
+    setView((current) => ({ ...current, scale: Math.min(8, Math.max(0.2, current.scale * factor)) }));
+  };
+
+  const resetView = () => setView({ scale: 1, x: 0, y: 0 });
+
   return (
     <>
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -240,25 +307,44 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </header>
 
-          <main className="flex-1 min-h-0 relative flex items-center justify-center overflow-hidden p-2 sm:p-5"
+          <main
+            className={`flex-1 min-h-0 relative overflow-hidden ${panRef.current.active ? 'cursor-grabbing' : 'cursor-crosshair'}`}
+            onWheel={handleViewportWheel}
+            onPointerDownCapture={handleViewportPointerDownCapture}
+            onPointerMove={handleViewportPointerMove}
+            onPointerUp={handleViewportPointerUp}
+            onPointerCancel={handleViewportPointerUp}
+            onAuxClick={(e) => e.preventDefault()}
             style={{
               backgroundColor: '#0b0e14',
               backgroundImage: 'linear-gradient(45deg, #111722 25%, transparent 25%), linear-gradient(-45deg, #111722 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #111722 75%), linear-gradient(-45deg, transparent 75%, #111722 75%)',
               backgroundSize: '28px 28px',
               backgroundPosition: '0 0, 0 14px, 14px -14px, -14px 0px',
             }}>
-            <div className="relative w-full h-full max-w-[min(100%,calc(100dvh-190px))] max-h-full aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23]">
-              <canvas ref={paintCanvasRef} width={1024} height={1024}
-                onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
-                onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
-                style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
-              <canvas ref={uvOverlayRef} width={1024} height={1024}
-                className="pointer-events-none absolute inset-0 w-full h-full" />
-              {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
-              </div>}
+            <div className="absolute inset-0 flex items-center justify-center overflow-visible pointer-events-none">
+              <div
+                className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23] pointer-events-auto"
+                style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center center' }}>
+                <canvas ref={paintCanvasRef} width={1024} height={1024}
+                  onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
+                  style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
+                <canvas ref={uvOverlayRef} width={1024} height={1024}
+                  className="pointer-events-none absolute inset-0 w-full h-full" />
+                {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                  <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
+                </div>}
+              </div>
             </div>
-            <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400">1024 × 1024 · Texture Canvas</div>
+            <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>
+            <div className="absolute right-3 top-3 sm:right-5 sm:top-5 flex items-center gap-1.5 rounded-lg bg-[#11151d]/95 border border-white/10 p-1.5 shadow-xl">
+              <button type="button" onClick={() => zoomBy(0.8)} title="Zoom out" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomOut className="w-4 h-4" /></button>
+              <button type="button" onClick={resetView} title="Reset view" className="min-w-14 h-8 px-2 rounded-md hover:bg-white/10 text-[11px] font-mono">{Math.round(view.scale * 100)}%</button>
+              <button type="button" onClick={() => zoomBy(1.25)} title="Zoom in" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomIn className="w-4 h-4" /></button>
+            </div>
+            <div className="absolute left-3 bottom-3 sm:left-5 sm:bottom-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">
+              Scroll: Zoom · Space + Drag / Middle Mouse: Pan
+            </div>
           </main>
 
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 py-2.5 sm:py-3 space-y-2.5">
