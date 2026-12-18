@@ -511,6 +511,90 @@ function normalizeVec3Safe(x: number, y: number, z: number): Vec3 {
   return [x * inv, y * inv, z * inv];
 }
 
+function isClosedTriangleSurface(mesh: MeshData): boolean {
+  const edgeUse = new Map<EdgeKey, number>();
+  for (const face of mesh.faces) {
+    for (let i = 0; i < face.vertIds.length; i++) {
+      const key = makeEdgeKey(face.vertIds[i], face.vertIds[(i + 1) % face.vertIds.length]);
+      edgeUse.set(key, (edgeUse.get(key) ?? 0) + 1);
+    }
+  }
+  return edgeUse.size > 0 && Array.from(edgeUse.values()).every((count) => count === 2);
+}
+
+function isPointInsideTriangleSurface(
+  point: Vec3,
+  triangles: ShrinkwrapTriangle[],
+  rayDirection: Vec3
+): boolean {
+  const [dx, dy, dz] = rayDirection;
+  let intersections = 0;
+  const epsilon = 1e-9;
+
+  for (const tri of triangles) {
+    const e1x = tri.bx - tri.ax;
+    const e1y = tri.by - tri.ay;
+    const e1z = tri.bz - tri.az;
+    const e2x = tri.cx - tri.ax;
+    const e2y = tri.cy - tri.ay;
+    const e2z = tri.cz - tri.az;
+    const hx = dy * e2z - dz * e2y;
+    const hy = dz * e2x - dx * e2z;
+    const hz = dx * e2y - dy * e2x;
+    const determinant = e1x * hx + e1y * hy + e1z * hz;
+    if (Math.abs(determinant) < epsilon) continue;
+
+    const invDet = 1 / determinant;
+    const sx = point[0] - tri.ax;
+    const sy = point[1] - tri.ay;
+    const sz = point[2] - tri.az;
+    const u = invDet * (sx * hx + sy * hy + sz * hz);
+    if (u < -epsilon || u > 1 + epsilon) continue;
+
+    const qx = sy * e1z - sz * e1y;
+    const qy = sz * e1x - sx * e1z;
+    const qz = sx * e1y - sy * e1x;
+    const v = invDet * (dx * qx + dy * qy + dz * qz);
+    if (v < -epsilon || u + v > 1 + epsilon) continue;
+
+    const distance = invDet * (e2x * qx + e2y * qy + e2z * qz);
+    if (distance > epsilon) intersections++;
+  }
+  return intersections % 2 === 1;
+}
+
+function resolveOutwardNormal(
+  point: Vec3,
+  normal: Vec3,
+  triangles: ShrinkwrapTriangle[],
+  closedSurface: boolean
+): Vec3 {
+  if (!closedSurface) return normal;
+  const scale = triangles.reduce((max, tri) => Math.max(
+    max,
+    tri.maxX - tri.minX,
+    tri.maxY - tri.minY,
+    tri.maxZ - tri.minZ
+  ), 1);
+  const epsilon = Math.max(1e-7, scale * 1e-5);
+  const plus: Vec3 = [
+    point[0] + normal[0] * epsilon,
+    point[1] + normal[1] * epsilon,
+    point[2] + normal[2] * epsilon,
+  ];
+  const minus: Vec3 = [
+    point[0] - normal[0] * epsilon,
+    point[1] - normal[1] * epsilon,
+    point[2] - normal[2] * epsilon,
+  ];
+  const direction: Vec3 = [0.812381, 0.331217, 0.479113];
+  const plusInside = isPointInsideTriangleSurface(plus, triangles, direction);
+  const minusInside = isPointInsideTriangleSurface(minus, triangles, direction);
+  return plusInside && !minusInside
+    ? [-normal[0], -normal[1], -normal[2]]
+    : normal;
+}
+
 export function applyShrinkwrapModifier(
   mesh: MeshData,
   targetMesh: MeshData | null | undefined,
@@ -634,6 +718,8 @@ export function applyShrinkwrapModifier(
 
   const working = cloneMeshData(mesh);
   const offset = Number.isFinite(config.offset) ? config.offset : 0;
+  const closedTarget = isClosedTriangleSurface(targetMesh);
+  const insideRayDirection = normalizeVec3Safe(0.812381, 0.331217, 0.479113);
 
   for (const vert of working.vertices) {
     const px = vert.pos[0];
@@ -765,15 +851,27 @@ export function applyShrinkwrapModifier(
     if (bestDistSq === Infinity) continue;
 
     if (config.mode === 'outside') {
-      const signedDist =
-        (px - bestQx) * bestNx +
-        (py - bestQy) * bestNy +
-        (pz - bestQz) * bestNz;
-      if (signedDist < offset) {
+      const closestNormal = normalizeVec3Safe(bestNx, bestNy, bestNz);
+      const outwardNormal = resolveOutwardNormal(
+        [bestQx, bestQy, bestQz],
+        closestNormal,
+        triangles,
+        closedTarget
+      );
+      const isInside = closedTarget
+        ? isPointInsideTriangleSurface([px, py, pz], triangles, insideRayDirection)
+        : (px - bestQx) * outwardNormal[0] +
+            (py - bestQy) * outwardNormal[1] +
+            (pz - bestQz) * outwardNormal[2] < 0;
+
+      // Outside mode is a one-sided collision constraint: vertices already
+      // outside remain untouched; vertices inside are pushed to the exterior.
+      if (isInside) {
+        const clearance = Math.max(0, offset);
         vert.pos = [
-          bestQx + bestNx * offset,
-          bestQy + bestNy * offset,
-          bestQz + bestNz * offset,
+          bestQx + outwardNormal[0] * clearance,
+          bestQy + outwardNormal[1] * clearance,
+          bestQz + outwardNormal[2] * clearance,
         ];
       }
     } else if (config.mode === 'outsideSurface') {
