@@ -984,7 +984,14 @@ export default function App() {
         return;
       }
 
-      setOpenToolSettings('subdivide');
+      if (tab === 'delete') {
+        setOpenToolSettings('delete');
+        return;
+      }
+
+      if (tab === 'subdivide') {
+        setOpenToolSettings('subdivide');
+      }
     },
     [
       activeObject,
