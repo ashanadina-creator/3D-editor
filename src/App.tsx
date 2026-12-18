@@ -2077,8 +2077,14 @@ export default function App() {
         onCreateVertexGroup={(name) => {
           if (!activeObject) return;
           const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
-          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: [...selectedVerts], hidden: false };
-          const nextGroups = [...groups.filter((g) => !g.isDefault).map((g) => ({ ...g, vertexIds: g.vertexIds.filter((id) => !selectedVerts.includes(id)) })), group, { id: 'default', name: 'Default', vertexIds: [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, isDefault: true }];
+          const lockedMemberIds = new Set(groups.filter((g) => g.locked).flatMap((g) => g.vertexIds));
+          const assignableIds = selectedVerts.filter((id) => !lockedMemberIds.has(id));
+          if (assignableIds.length === 0) {
+            showToast('Vertex berada di group terkunci');
+            return;
+          }
+          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false };
+          const nextGroups = [...groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.vertexIds.filter((id) => !assignableIds.includes(id)) })).filter((g) => !g.isDefault), group, { id: 'default', name: 'Default', vertexIds: groups.find((g) => g.isDefault)?.vertexIds ?? [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, locked: groups.find((g) => g.isDefault)?.locked ?? false, isDefault: true }];
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
           showToast('Vertex Group "' + name + '" dibuat');
         }}
@@ -2088,12 +2094,28 @@ export default function App() {
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, hidden: !g.hidden } : g) } : obj));
           setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
         }}
+        onToggleVertexGroupLock={(groupId) => {
+          if (!activeObject) return;
+          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, locked: !g.locked } : g) } : obj));
+        }}
         onAssignSelectedToGroup={(groupId) => {
           if (!activeObject || selectedVerts.length === 0) return;
           const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
-          const nextGroups = groups.map((g) => g.isDefault ? g : ({ ...g, vertexIds: g.id === groupId ? [...new Set([...g.vertexIds, ...selectedVerts])] : g.vertexIds.filter((id) => !selectedVerts.includes(id)) }));
+          const target = groups.find((g) => g.id === groupId);
+          if (!target || target.locked) {
+            showToast('Group terkunci — buka kunci untuk mengubah anggotanya');
+            return;
+          }
+          const lockedMemberIds = new Set(groups.filter((g) => g.locked).flatMap((g) => g.vertexIds));
+          const assignableIds = selectedVerts.filter((id) => !lockedMemberIds.has(id));
+          if (assignableIds.length === 0) {
+            showToast('Vertex yang dipilih berada di group terkunci');
+            return;
+          }
+          const nextGroups = groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.id === groupId ? [...new Set([...g.vertexIds, ...assignableIds])] : g.vertexIds.filter((id) => !assignableIds.includes(id)) }));
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
-          showToast('Vertex dipindahkan ke group');
+          showToast(assignableIds.length === selectedVerts.length ? 'Vertex dipindahkan ke group' : 'Sebagian vertex dilewati karena group terkunci');
         }}
         onChangeTransformMode={handleChangeTransformMode}
         onChangeSelectionToolMode={(mode) => {
