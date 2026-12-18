@@ -177,9 +177,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
     return {
       onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
         clearHoldTimer();
         holdFiredRef.current = false;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
+        // Keep pointer events (and the eventual click) associated with the
+        // button where the press started, even if a finger drifts over a neighbor.
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer capture may be unavailable in a few embedded browsers.
+        }
         holdStartRef.current = { x: e.clientX, y: e.clientY };
         holdTimerRef.current = window.setTimeout(() => {
           holdTimerRef.current = null;
@@ -192,6 +200,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         }, LONG_PRESS_MS);
       },
       onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
         if (!holdStartRef.current || holdTimerRef.current === null) return;
         const dist = Math.hypot(
           e.clientX - holdStartRef.current.x,
@@ -201,19 +210,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           clearHoldTimer();
         }
       },
-      onPointerUp: () => {
+      onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
         clearHoldTimer();
       },
-      onPointerCancel: () => {
-        clearHoldTimer();
-      },
-      onPointerLeave: () => {
+      onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
         clearHoldTimer();
       },
       onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
         e.preventDefault();
       },
-      onClick: () => {
+      onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
         if (holdFiredRef.current) {
           holdFiredRef.current = false;
           return;
