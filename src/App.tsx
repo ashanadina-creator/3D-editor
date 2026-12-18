@@ -1,12 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp,
-  Box,
-  FlipHorizontal2,
   Focus,
   Lock,
-  RectangleVertical,
-  Square,
+  MousePointer2,
   Unlock,
 } from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
@@ -74,6 +70,50 @@ import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
+
+const CameraViewIcon: React.FC<{ preset: CameraPreset }> = ({ preset }) => {
+  const common = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    strokeWidth: 1.7,
+  };
+
+  if (preset === 'front') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+        <path {...common} d="M5 5h14v14H5zM12 5v14M5 12h14" />
+      </svg>
+    );
+  }
+  if (preset === 'back') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+        <path {...common} d="M7 5h12v14H7zM7 8H5v11h12v-2M11 9h5M11 12h5M11 15h3" />
+      </svg>
+    );
+  }
+  if (preset === 'right') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+        <path {...common} d="m5 7 9-3 5 3v13l-9-3-5-3zM14 4v13M5 7l5 3 9-3M10 10v7" />
+      </svg>
+    );
+  }
+  if (preset === 'top') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+        <path {...common} d="m12 4 8 4-8 4-8-4 8-4zM4 12l8 4 8-4M4 16l8 4 8-4" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+      <path {...common} d="m4 7 8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10M8 5l8 4" />
+    </svg>
+  );
+};
 
 function createDefaultMirror(): MirrorConfig {
   return {
@@ -186,6 +226,7 @@ export default function App() {
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
   const [orbitLocked, setOrbitLocked] = useState(false);
+  const [navigationOnly, setNavigationOnly] = useState(false);
 
   const [selectedVerts, setSelectedVerts] = useState<number[]>([]);
   const [selectedEdges, setSelectedEdges] = useState<EdgeKey[]>([]);
@@ -1634,6 +1675,7 @@ export default function App() {
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
           orbitLocked={orbitLocked}
+          navigationOnly={navigationOnly}
           loopCutPickMode={loopCutPickMode}
           editMirrorPlane={editMirrorPlane}
           selectedVerts={selectedVerts}
@@ -1696,12 +1738,12 @@ export default function App() {
         <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-xl p-1">
           {(
             [
-              { id: 'persp', label: 'Perspektif', icon: <Box className="w-4 h-4" /> },
-              { id: 'front', label: 'Depan', icon: <Square className="w-4 h-4" /> },
-              { id: 'back', label: 'Belakang', icon: <FlipHorizontal2 className="w-4 h-4" /> },
-              { id: 'right', label: 'Kanan', icon: <RectangleVertical className="w-4 h-4" /> },
-              { id: 'top', label: 'Atas', icon: <ArrowUp className="w-4 h-4" /> },
-            ] as { id: CameraPreset; label: string; icon: React.ReactNode }[]
+              { id: 'persp', label: 'Perspektif' },
+              { id: 'front', label: 'Depan' },
+              { id: 'back', label: 'Belakang' },
+              { id: 'right', label: 'Kanan' },
+              { id: 'top', label: 'Atas' },
+            ] as { id: CameraPreset; label: string }[]
           ).map((cam) => (
             <button
               key={cam.id}
@@ -1711,7 +1753,7 @@ export default function App() {
               aria-label={`View ${cam.label}`}
               className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap shrink-0"
             >
-              {cam.icon}
+              <CameraViewIcon preset={cam.id} />
             </button>
           ))}
           <div className="w-px h-5 bg-white/10 mx-0.5" />
@@ -1763,6 +1805,29 @@ export default function App() {
             <Focus className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setNavigationOnly((enabled) => !enabled);
+            showToast(
+              navigationOnly
+                ? 'Interaksi tool viewport aktif'
+                : 'Mode navigasi viewport · tool dinonaktifkan'
+            );
+          }}
+          title={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
+          aria-label={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
+          aria-pressed={navigationOnly}
+          className={`absolute bottom-3 left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
+            navigationOnly
+              ? 'bg-amber-500 text-slate-950 border-amber-300'
+              : 'bg-[#161920]/90 text-slate-200 border-white/15 hover:bg-[#222630]'
+          }`}
+        >
+          <MousePointer2 className="w-4 h-4" />
+          {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
+        </button>
 
         {/* Non-blocking Toast Banner */}
         {toast && (

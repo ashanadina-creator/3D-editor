@@ -60,6 +60,7 @@ interface Viewport3DProps {
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
   orbitLocked: boolean;
+  navigationOnly: boolean;
   loopCutPickMode: boolean;
   editMirrorPlane: boolean;
   smearSettings: SmearSettings;
@@ -1370,6 +1371,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerDown = (e: PointerEvent) => {
         activePointers++;
+        if (propsRef.current.navigationOnly) return;
         if (activePointers > 1) {
           multiTouchOccurred = true;
           if (runtime.paintState.painting) {
@@ -1593,6 +1595,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerMove = (e: PointerEvent) => {
         const p = propsRef.current;
+        if (p.navigationOnly) return;
         const rect = renderer.domElement.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
@@ -1837,6 +1840,23 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerUp = (e: PointerEvent) => {
         activePointers = Math.max(0, activePointers - 1);
+        if (propsRef.current.navigationOnly) {
+          if (runtime.smearState.active) finishSmearStroke();
+          if (runtime.paintState.painting) finishPaintStroke();
+          if (selectionGesture) {
+            orbit.enabled = selectionGesture.previousOrbitEnabled;
+            selectionGesture = null;
+          }
+          if (drawPointerId === e.pointerId) {
+            drawStart = null;
+            drawPointerId = null;
+            drawPreview.visible = false;
+            requestRender();
+          }
+          if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
+          if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
+          return;
+        }
         if (drawPointerId === e.pointerId && drawStart) {
           const rect = renderer.domElement.getBoundingClientRect();
           pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2233,10 +2253,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     useEffect(() => {
       const rt = runtimeRef.current;
       if (!rt) return;
-      rt.orbit.enabled = !props.drawMode;
-      rt.transform.enabled = !props.drawMode;
+      rt.orbit.enabled = props.navigationOnly || !props.drawMode;
+      rt.transform.enabled = !props.drawMode && !props.navigationOnly;
+      if (props.navigationOnly) rt.transform.detach();
       rt.requestRender();
-    }, [props.drawMode]);
+    }, [props.drawMode, props.navigationOnly]);
 
     // 2. Sync Scene Objects, Selection Overlays, Mirror Planes, and Transform Gizmo
     useEffect(() => {
@@ -2656,6 +2677,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const shouldAttachGizmo =
           !props.editMirrorPlane &&
           !props.paintSettings.enabled &&
+          !props.navigationOnly &&
           !rt.dragState.dragging &&
           activeObj &&
           activeObj.visible &&
@@ -2728,6 +2750,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.selectedEdges,
       props.selectedFaces,
       props.paintSettings.enabled,
+      props.navigationOnly,
     ]);
 
     // 3. Sync Reference Images
@@ -2859,11 +2882,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const rt = runtimeRef.current;
       if (!rt) return;
       const smearActive =
+        !props.navigationOnly &&
         props.transformMode === 'smear' &&
         !props.paintSettings.enabled &&
         !props.editMirrorPlane &&
         !props.loopCutPickMode;
-      rt.orbit.enableRotate = !props.orbitLocked && !smearActive;
+      rt.orbit.enableRotate =
+        !props.orbitLocked && (props.navigationOnly || !smearActive);
       if (!smearActive && smearRingRef.current) {
         smearRingRef.current.style.opacity = '0';
       }
@@ -2873,6 +2898,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.paintSettings.enabled,
       props.editMirrorPlane,
       props.loopCutPickMode,
+      props.navigationOnly,
     ]);
 
     // 6. Lightweight redraw when vertex display settings (size / constant screen size) change
