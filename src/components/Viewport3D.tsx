@@ -2500,7 +2500,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (isActive && props.selectionMode === 'edge' && props.selectedEdges.length > 0) {
             const selectedPositions: number[] = [];
             const selectedEdgeSet = new Set(props.selectedEdges);
-            const selectedMesh = evalStack.cageMesh;
+            const selectedMesh = cageMeshData;
             const selectedVertMap = getVertMap(selectedMesh);
             for (const edge of getEdgeMap(selectedMesh).values()) {
               if (!selectedEdgeSet.has(edge.key)) continue;
