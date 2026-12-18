@@ -235,7 +235,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         ctx.fillStyle = paintSettings.color;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.restore();
-        onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
+        saveActiveLayer();
       }
       return;
     }
@@ -546,7 +546,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   if (!canvas || !ctx) return;
                   ctx.save(); ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
                   ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
-                  onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
+                  saveActiveLayer();
                 }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
                 <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })} aria-label="Fill color" />
               </div>}
@@ -560,7 +560,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
                   const canvas = document.createElement('canvas');
                   canvas.width = 1024; canvas.height = 1024;
-                  onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
+                  const blank = canvas.toDataURL('image/png');
+                  commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }]);
+                  setSelectedLayerId('base'); setSelection([]);
                   setActiveTool('brush');
                 }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
               </div>}
