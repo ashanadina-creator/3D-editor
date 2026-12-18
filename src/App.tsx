@@ -72,6 +72,7 @@ import {
   VertexDisplaySettings,
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
+import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
@@ -295,6 +296,8 @@ export default function App() {
   const [subdivSettings, setSubdivSettings] = useState<SubdivideToolSettings>({
     levels: 1,
   });
+  const [bevelAmount, setBevelAmount] = useState(0.12);
+  const [insetAmount, setInsetAmount] = useState(0.15);
   const [vertexDisplay, setVertexDisplay] = useState<VertexDisplaySettings>(() => {
     try {
       const saved = localStorage.getItem(VERTEX_DISPLAY_STORAGE_KEY);
@@ -926,6 +929,20 @@ export default function App() {
     pushHistory,
     showToast,
   ]);
+
+  const handleBevel = useCallback(() => {
+    if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) { showToast('Pilih edge terlebih dahulu untuk Bevel'); return; }
+    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmount);
+    pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
+    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Bevel diterapkan');
+  }, [activeObject, selectionMode, selectedEdges, bevelAmount, objects, pushHistory, showToast]);
+
+  const handleInset = useCallback(() => {
+    if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) { showToast('Pilih face terlebih dahulu untuk Inset'); return; }
+    const mesh = insetFacesFromMesh(activeObject.mesh, selectedFaces, insetAmount);
+    pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
+    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Inset diterapkan');
+  }, [activeObject, selectionMode, selectedFaces, insetAmount, objects, pushHistory, showToast]);
 
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
@@ -2045,6 +2062,12 @@ export default function App() {
         loopCutSession={loopCutSession}
         loopCutSettings={loopCutSettings}
         subdivSettings={subdivSettings}
+        bevelAmount={bevelAmount}
+        insetAmount={insetAmount}
+        onUpdateBevelAmount={setBevelAmount}
+        onUpdateInsetAmount={setInsetAmount}
+        onBevel={handleBevel}
+        onInset={handleInset}
         smearSettings={smearSettings}
         vertexDisplay={vertexDisplay}
         onChangeTransformMode={handleChangeTransformMode}
