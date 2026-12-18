@@ -115,6 +115,7 @@ export interface VertexGroup {
   name: string;
   vertexIds: number[];
   hidden: boolean;
+  locked?: boolean;
   isDefault?: boolean;
 }
 
