@@ -1,188 +1,2216 @@
-export type Vec3 = [number, number, number];
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Focus,
+  Lock,
+  MousePointer2,
+  Unlock,
+} from 'lucide-react';
+import { BottomDock, ToolSettingsTab } from './components/BottomDock';
+import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
+import { TopBar } from './components/TopBar';
+import { ViewportIcon } from './components/ViewportIcon';
+import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
+import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
+import {
+  deleteSelectionFromMesh,
+  dissolveEdgesFromMesh,
+  dissolveVerticesFromMesh,
+  findEdgeRingFromVertices,
+  findEdgeRingFromEdges,
+  findEdgeLoopFromEdges,
+  exportMeshesToOBJ,
+  insertLoopCut,
+  performBridgeEdgeLoops,
+  startBridgeSession,
+  subdivideMesh,
+} from './engine/meshOps';
+import {
+  applyShrinkwrapModifier,
+  applySmoothModifier,
+  applySubdivideModifier,
+  computeMeshOrigin,
+  createDefaultShrinkwrap,
+  createDefaultSmoothModifier,
+  createDefaultSubdivide,
+  evaluateObjectModifiers,
+  getObjectOrigin,
+  getShrinkwrapConfig,
+  getSmoothModifierConfig,
+  getSubdivideConfig,
+} from './engine/meshModifiers';
+import { applyMirrorModifier } from './engine/mirrorModifier';
+import {
+  cloneMeshData,
+  createBoxMesh,
+  createPrimitiveMesh,
+  mergeMeshesIntoOne,
+} from './engine/primitives';
+import {
+  ActiveBridgeSession,
+  ActiveLoopCutSession,
+  BridgeSettings,
+  CameraProjection,
+  EdgeKey,
+  LoopCutSettings,
+  MeshData,
+  MirrorConfig,
+  PaintSettings,
+  PrimitiveType,
+  ReferenceImage,
+  ReferencePlaneType,
+  SceneObject,
+  SelectionMode,
+  SelectionToolMode,
+  ShadingMode,
+  ShrinkwrapModifierConfig,
+  SmearSettings,
+  SmoothModifierConfig,
+  SubdivideModifierConfig,
+  SubdivideToolSettings,
+  TransformMode,
+  Vec3,
+  VertexDisplaySettings,
+  VertexGroup,
+} from './engine/types';
+import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
+import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 
-export interface MeshVertex {
-  id: number;
-  pos: Vec3;
+const STORAGE_KEY = 'forma3d_studio_v1';
+const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
+const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
+
+const REFERENCE_IMAGES_DB = 'forma3d_reference_images';
+const REFERENCE_IMAGES_STORE = 'references';
+
+function openReferenceImagesDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(REFERENCE_IMAGES_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(REFERENCE_IMAGES_STORE)) {
+        db.createObjectStore(REFERENCE_IMAGES_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
 }
 
-export interface MeshFace {
-  id: number;
-  vertIds: number[];
-  uvs?: [number, number][];
+async function loadSavedReferenceImages(): Promise<ReferenceImage[]> {
+  const db = await openReferenceImagesDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(REFERENCE_IMAGES_STORE, 'readonly')
+      .objectStore(REFERENCE_IMAGES_STORE).get('all');
+    request.onsuccess = () => {
+      db.close();
+      resolve(Array.isArray(request.result) ? request.result as ReferenceImage[] : []);
+    };
+    request.onerror = () => {
+      db.close();
+      reject(request.error);
+    };
+  });
 }
 
-export interface MeshData {
-  vertices: MeshVertex[];
-  faces: MeshFace[];
-  nextVertId: number;
-  nextFaceId: number;
+async function saveReferenceImages(images: ReferenceImage[]): Promise<void> {
+  const db = await openReferenceImagesDb();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(REFERENCE_IMAGES_STORE, 'readwrite');
+    transaction.objectStore(REFERENCE_IMAGES_STORE).put(images, 'all');
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      db.close();
+      reject(transaction.error);
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(transaction.error);
+    };
+  });
 }
 
-export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
-
-export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
-export type SelectionToolMode = 'single' | 'rectangle' | 'brush';
-export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'smear';
-export type ShadingMode = 'solid' | 'wireframe' | 'xray';
-export type CameraProjection = 'perspective' | 'orthographic';
-
-export interface SmearSettings {
-  radius: number;
-  strength: number;
-  affectBackfaces: boolean;
+function createDefaultMirror(): MirrorConfig {
+  return {
+    enabled: false,
+    axisX: true,
+    axisY: false,
+    axisZ: false,
+    mergeCenter: true,
+    mergeThreshold: 0.05,
+    bisect: true,
+    preventCrossing: true,
+    offsetX: 0,
+    offsetY: 0,
+    offsetZ: 0,
+  };
 }
 
-export interface VertexDisplaySettings {
-  size: number;
-  constantScreenSize: boolean;
+function createInitialObjects(): SceneObject[] {
+  const cubeMesh = createPrimitiveMesh('cube');
+  return [
+    {
+      id: 'obj-1',
+      name: 'Cube 01',
+      mesh: cubeMesh,
+      origin: computeMeshOrigin(cubeMesh),
+      color: '#cbd5e1',
+      roughness: 0.45,
+      metalness: 0.1,
+      opacity: 1,
+      mirror: createDefaultMirror(),
+      subdivide: createDefaultSubdivide(),
+      smoothMod: createDefaultSmoothModifier(),
+      shrinkwrap: createDefaultShrinkwrap(),
+      smoothShading: false,
+      visible: true,
+    },
+  ];
 }
 
-export interface MirrorConfig {
-  enabled: boolean;
-  axisX: boolean;
-  axisY: boolean;
-  axisZ: boolean;
-  mergeCenter: boolean;
-  mergeThreshold: number;
-  bisect: boolean;
-  preventCrossing?: boolean;
-  offsetX?: number;
-  offsetY?: number;
-  offsetZ?: number;
+function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
+  return objs.map((o) => ({
+    ...o,
+    mesh: cloneMeshData(o.mesh),
+    vertexGroups: o.vertexGroups?.map((g) => ({ ...g, vertexIds: [...g.vertexIds] })),
+    origin: getObjectOrigin(o),
+    mirror: { ...o.mirror },
+    subdivide: getSubdivideConfig(o),
+    smoothMod: getSmoothModifierConfig(o),
+    shrinkwrap: getShrinkwrapConfig(o),
+  }));
 }
 
-export type SubdivideModifierMode = 'catmull' | 'simple';
+export default function App() {
+  const viewportRef = useRef<Viewport3DHandle | null>(null);
 
-export interface SubdivideModifierConfig {
-  enabled: boolean;
-  levels: number;
-  mode: SubdivideModifierMode;
-}
+  const [objects, setObjects] = useState<SceneObject[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { objects?: SceneObject[] };
+        if (parsed.objects && parsed.objects.length > 0) {
+          return parsed.objects.map((o) => ({
+            ...o,
+            opacity: typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : 1,
+            bumpScale: typeof o.bumpScale === 'number' ? Math.max(0, Math.min(1, o.bumpScale)) : 0.08,
+            origin: o.origin ?? computeMeshOrigin(o.mesh),
+          }));
+        }
+      }
+    } catch {
+      // Ignore invalid saved state
+    }
+    return createInitialObjects();
+  });
 
-export interface SmoothModifierConfig {
-  enabled: boolean;
-  factor: number;
-  iterations: number;
-  preserveVolume: boolean;
-}
+  const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? 'obj-1');
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
+  const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  const [pendingTransformMode, setPendingTransformMode] = useState<
+    'translate' | 'rotate' | 'scale' | null
+  >(null);
+  const [selectionToolMode, setSelectionToolMode] = useState<SelectionToolMode>(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { selectionToolMode?: SelectionToolMode };
+        if (
+          parsed.selectionToolMode === 'single' ||
+          parsed.selectionToolMode === 'rectangle' ||
+          parsed.selectionToolMode === 'brush'
+        ) {
+          return parsed.selectionToolMode;
+        }
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return 'single';
+  });
+  const [selectionOnlyVisible, setSelectionOnlyVisible] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { selectionOnlyVisible?: boolean };
+        if (typeof parsed.selectionOnlyVisible === 'boolean') return parsed.selectionOnlyVisible;
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return false;
+  });
+  const [autoSelectBeforeTransform, setAutoSelectBeforeTransform] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { autoSelectBeforeTransform?: boolean };
+        if (typeof parsed.autoSelectBeforeTransform === 'boolean') {
+          return parsed.autoSelectBeforeTransform;
+        }
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return true;
+  });
+  const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
+  const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
+  const [orbitLocked, setOrbitLocked] = useState(false);
+  const [navigationOnly, setNavigationOnly] = useState(false);
+  const [deleteBrushMode, setDeleteBrushMode] = useState(false);
 
-export type ShrinkwrapMode = 'outside' | 'outsideSurface' | 'onSurface';
+  const [selectedVerts, setSelectedVerts] = useState<number[]>([]);
+  const [selectedEdges, setSelectedEdges] = useState<EdgeKey[]>([]);
+  const [selectedFaces, setSelectedFaces] = useState<number[]>([3]); // Start with top face selected for instant extrude
 
-export interface ShrinkwrapModifierConfig {
-  enabled: boolean;
-  targetObjectId: string | null;
-  mode: ShrinkwrapMode;
-  offset: number;
-}
+  const [multiSelect, setMultiSelect] = useState<boolean>(false);
+  const [loopSelect, setLoopSelect] = useState<boolean>(false);
+  const [addIntoActiveMesh, setAddIntoActiveMesh] = useState<boolean>(false);
+  const [drawMode, setDrawMode] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
+  const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
+  const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
+  const [paintSettings, setPaintSettings] = useState<PaintSettings>({
+    enabled: false,
+    tool: 'brush',
+    color: '#f59e0b',
+    size: 24,
+    opacity: 1,
+    showUvOverlay: true,
+  });
+  const [smearSettings, setSmearSettings] = useState<SmearSettings>({
+    radius: 85,
+    strength: 0.65,
+    affectBackfaces: false,
+  });
+  const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
+    segments: 2,
+    twist: 0,
+    bulge: 0,
+  });
+  const [loopCutSettings, setLoopCutSettings] = useState<LoopCutSettings>({
+    cuts: 1,
+    slide: 0.5,
+  });
+  const [subdivSettings, setSubdivSettings] = useState<SubdivideToolSettings>({
+    levels: 1,
+  });
+  const [bevelAmount, setBevelAmount] = useState(0.12);
+  const [insetAmount, setInsetAmount] = useState(0.15);
+  const [vertexDisplay, setVertexDisplay] = useState<VertexDisplaySettings>(() => {
+    try {
+      const saved = localStorage.getItem(VERTEX_DISPLAY_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<VertexDisplaySettings>;
+        return {
+          size: typeof parsed.size === 'number' ? parsed.size : 1,
+          constantScreenSize: Boolean(parsed.constantScreenSize),
+        };
+      }
+    } catch {
+      // Ignore invalid saved display settings
+    }
+    return { size: 1, constantScreenSize: false };
+  });
+  const [openToolSettings, setOpenToolSettings] = useState<ToolSettingsTab | null>(null);
 
-export type ReferencePlaneType = 'front' | 'side' | 'top';
-export type ReferenceView = 'front' | 'back' | 'right' | 'top';
-export type ReferenceDisplayMode = 'plane' | 'overlay';
-export type ReferenceOverlayLayer = 'behind' | 'front';
+  const [bridgeSession, setBridgeSession] = useState<ActiveBridgeSession | null>(null);
+  const [loopCutPickMode, setLoopCutPickMode] = useState<boolean>(false);
+  const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
+  const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
 
-export interface ReferenceImage {
-  id: string;
-  name: string;
-  dataUrl: string;
-  plane: ReferencePlaneType;
-  displayMode: ReferenceDisplayMode;
-  view: ReferenceView;
-  overlayLayer: ReferenceOverlayLayer;
-  opacity: number;
-  scale: number;
-  offsetX: number;
-  offsetY: number;
-  offsetZ: number;
-  flipX: boolean;
-  visible: boolean;
-  locked: boolean;
-  aspect: number;
-}
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const edgeLoopSelectionRef = useRef(false);
 
-export type PaintBrushTool = 'brush' | 'eraser' | 'fill';
+  // Undo / Redo History
+  const [history, setHistory] = useState<SceneObject[][]>(() => [cloneSceneObjects(objects)]);
+  const [historyIndex, setHistoryIndex] = useState<number>(0);
 
-export interface PaintSettings {
-  enabled: boolean;
-  tool: PaintBrushTool;
-  color: string;
-  size: number;
-  opacity: number;
-  showUvOverlay: boolean;
-}
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 2800);
+  }, []);
 
-export interface VertexGroup {
-  id: string;
-  name: string;
-  vertexIds: number[];
-  hidden: boolean;
-  isDefault?: boolean;
-}
+  // Restore reference images from IndexedDB (supports images larger than localStorage limits).
+  useEffect(() => {
+    let cancelled = false;
+    loadSavedReferenceImages()
+      .then((saved) => {
+        if (!cancelled) setReferenceImages(saved);
+      })
+      .catch((error) => {
+        console.warn('Could not restore reference images:', error);
+      })
+      .finally(() => {
+        if (!cancelled) setReferenceImagesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-export interface SceneObject {
-  id: string;
-  name: string;
-  mesh: MeshData;
-  origin?: Vec3;
-  color: string;
-  roughness: number;
-  metalness: number;
-  opacity?: number;
-  alphaMaskDataUrl?: string;
-  bumpMapDataUrl?: string;
-  bumpScale?: number;
-  mirror: MirrorConfig;
-  subdivide?: SubdivideModifierConfig;
-  smoothMod?: SmoothModifierConfig;
-  shrinkwrap?: ShrinkwrapModifierConfig;
-  smoothShading: boolean;
-  visible: boolean;
-  textureDataUrl?: string;
-  vertexGroups?: VertexGroup[];
-}
+  // Persist reference images, including their source data and placement settings.
+  useEffect(() => {
+    if (!referenceImagesLoaded) return;
+    saveReferenceImages(referenceImages).catch((error) => {
+      console.warn('Could not save reference images:', error);
+      showToast('Gambar referensi gagal disimpan. Periksa ruang penyimpanan browser.');
+    });
+  }, [referenceImages, referenceImagesLoaded, showToast]);
 
-export type PrimitiveType = 'cube' | 'cylinder' | 'sphere' | 'torus' | 'plane' | 'archDemo';
+  // Persist scene objects locally (debounced)
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ objects }));
+      } catch {
+        // Ignore quota exceeded
+      }
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [objects]);
 
-export interface BridgeSettings {
-  segments: number;
-  twist: number;
-  bulge: number;
-}
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        VERTEX_DISPLAY_STORAGE_KEY,
+        JSON.stringify(vertexDisplay)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [vertexDisplay]);
 
-export interface LoopCutSettings {
-  cuts: number;
-  slide: number;
-}
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SELECTION_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible]);
 
-export interface SubdivideToolSettings {
-  levels: number;
-}
+  const activeObject = useMemo(
+    () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
+    [objects, activeObjectId]
+  );
 
-export interface ActiveExtrudeSession {
-  objectId: string;
-  baseMesh: MeshData;
-  mode: 'face' | 'edge' | 'vertex';
-  extrudedVertIds: number[];
-  vertNormals: Record<number, Vec3>;
-  initialPositions: Record<number, Vec3>;
-  center: Vec3;
-  distance: number;
-  inset: number;
-}
+  const pushHistory = useCallback(
+    (nextObjects: SceneObject[]) => {
+      const snap = cloneSceneObjects(nextObjects);
+      setHistory((prev) => {
+        const sliced = prev.slice(0, historyIndex + 1);
+        const updated = [...sliced, snap];
+        if (updated.length > 40) updated.shift();
+        setHistoryIndex(updated.length - 1);
+        return updated;
+      });
+      setObjects(snap);
+    },
+    [historyIndex]
+  );
 
-export interface ActiveBridgeSession {
-  objectId: string;
-  baseMesh: MeshData;
-  loopAEdgeKeys: EdgeKey[];
-  loopBEdgeKeys: EdgeKey[];
-  segments: number;
-  twist: number;
-  bulge: number;
-}
+  const handleUndo = useCallback(() => {
+    if (bridgeSession) {
+      setBridgeSession(null);
+    }
+    if (loopCutSession) {
+      setLoopCutSession(null);
+    }
+    setOpenToolSettings(null);
+    setLoopCutPickMode(false);
+    if (historyIndex <= 0) return;
+    const prevIdx = historyIndex - 1;
+    const restored = cloneSceneObjects(history[prevIdx]);
+    setHistoryIndex(prevIdx);
+    setObjects(restored);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+  }, [history, historyIndex, bridgeSession, loopCutSession]);
 
-export interface ActiveLoopCutSession {
-  objectId: string;
-  baseMesh: MeshData;
-  edgeKey: EdgeKey;
-  slide: number;
-  cuts: number;
+  const handleRedo = useCallback(() => {
+    setOpenToolSettings(null);
+    if (historyIndex >= history.length - 1) return;
+    const nextIdx = historyIndex + 1;
+    const restored = cloneSceneObjects(history[nextIdx]);
+    setHistoryIndex(nextIdx);
+    setObjects(restored);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+  }, [history, historyIndex]);
+
+  const handleUpdateSelection = useCallback(
+    (verts: number[], edges: EdgeKey[], faces: number[]) => {
+      edgeLoopSelectionRef.current = false;
+      if (bridgeSession) {
+        pushHistory(objects);
+        setBridgeSession(null);
+      }
+      if (loopCutSession) {
+        pushHistory(objects);
+        setLoopCutSession(null);
+      }
+      setSelectedVerts(verts);
+      setSelectedEdges(edges);
+      setSelectedFaces(faces);
+      const hasModeSelection =
+        selectionMode === 'vertex'
+          ? verts.length > 0
+          : selectionMode === 'edge'
+          ? edges.length > 0
+          : selectionMode === 'face'
+          ? faces.length > 0
+          : true;
+      if (pendingTransformMode && hasModeSelection) {
+        setTransformMode(pendingTransformMode);
+        setPendingTransformMode(null);
+      } else if (
+        autoSelectBeforeTransform &&
+        !hasModeSelection &&
+        (transformMode === 'translate' ||
+          transformMode === 'rotate' ||
+          transformMode === 'scale')
+      ) {
+        setPendingTransformMode(transformMode);
+        setTransformMode('select');
+      }
+    },
+    [
+      bridgeSession,
+      loopCutSession,
+      objects,
+      pushHistory,
+      pendingTransformMode,
+      selectionMode,
+      autoSelectBeforeTransform,
+      transformMode,
+    ]
+  );
+
+  const handleSelectEdgeRingFromVertices = useCallback(() => {
+    edgeLoopSelectionRef.current = false;
+    if (!activeObject) return;
+    const ringEdges =
+      selectionMode === 'edge'
+        ? findEdgeRingFromEdges(activeObject.mesh, selectedEdges)
+        : findEdgeRingFromVertices(activeObject.mesh, selectedVerts);
+    if (ringEdges.length === 0) {
+      showToast(
+        selectionMode === 'edge'
+          ? 'Pilih edge pada mesh quad terlebih dahulu'
+          : 'Pilih minimal satu vertex pada face quad terlebih dahulu'
+      );
+      return;
+    }
+    setSelectionMode('edge');
+    setSelectedVerts([]);
+    setSelectedFaces([]);
+    setSelectedEdges(ringEdges);
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    showToast('Edge Ring dipilih (' + ringEdges.length + ' edge)');
+  }, [activeObject, selectionMode, selectedEdges, selectedVerts, showToast]);
+
+  const handleSelectEdgeLoop = useCallback(() => {
+    edgeLoopSelectionRef.current = false;
+    if (!activeObject || selectionMode !== 'edge') return;
+    const loopEdges = findEdgeLoopFromEdges(activeObject.mesh, selectedEdges);
+    if (loopEdges.length === 0) {
+      showToast('Pilih minimal satu edge untuk membuat edge loop');
+      return;
+    }
+    setSelectionMode('edge');
+    setSelectedVerts([]);
+    setSelectedFaces([]);
+    setSelectedEdges(loopEdges);
+    edgeLoopSelectionRef.current = true;
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    showToast('Edge Loop dipilih (' + loopEdges.length + ' edge)');
+  }, [activeObject, selectionMode, selectedEdges, showToast]);
+
+  const handleChangeSelectionMode = useCallback(
+    (mode: SelectionMode) => {
+      setBridgeSession(null);
+      setLoopCutSession(null);
+      setDeleteBrushMode(false);
+      setOpenToolSettings(null);
+      setPendingTransformMode(null);
+      setLoopCutPickMode(false);
+      setEditMirrorPlane(false);
+      setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+      if (mode === 'object') {
+        setTransformMode((current) =>
+          current === 'extrude' || current === 'smear' ? 'translate' : current
+        );
+      } else if (
+        autoSelectBeforeTransform &&
+        (transformMode === 'translate' ||
+          transformMode === 'rotate' ||
+          transformMode === 'scale')
+      ) {
+        setTransformMode('select');
+      }
+      setSelectionMode(mode);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+    },
+    [autoSelectBeforeTransform, transformMode]
+  );
+
+  const handleChangeTransformMode = useCallback(
+    (mode: TransformMode) => {
+      setDeleteBrushMode(false);
+      setSelectionToolMode('single');
+      const hasComponentSelection =
+        selectionMode === 'vertex'
+          ? selectedVerts.length > 0
+          : selectionMode === 'edge'
+          ? selectedEdges.length > 0
+          : selectionMode === 'face'
+          ? selectedFaces.length > 0
+          : true;
+      if (
+        autoSelectBeforeTransform &&
+        selectionMode !== 'object' &&
+        !hasComponentSelection &&
+        (mode === 'translate' || mode === 'rotate' || mode === 'scale')
+      ) {
+        setTransformMode('select');
+        setPendingTransformMode(mode);
+        return;
+      }
+      setPendingTransformMode(null);
+      setLoopCutPickMode(false);
+      setEditMirrorPlane(false);
+      setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+      setTransformMode(mode);
+      if (mode === 'extrude') {
+        if (selectionMode === 'object' || selectionMode === 'vertex') {
+          setSelectionMode('face');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+          showToast('Pilih face lalu seret panah gizmo untuk extrude');
+        } else if (
+          (selectionMode === 'face' && selectedFaces.length === 0) ||
+          (selectionMode === 'edge' && selectedEdges.length === 0)
+        ) {
+          showToast('Ketuk face/edge lalu seret panah gizmo untuk extrude');
+        }
+      } else if (mode === 'smear') {
+        if (selectionMode === 'object') {
+          setSelectionMode('vertex');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        }
+        showToast('Smear aktif · Tahan lama tombol Smear untuk pengaturan');
+      }
+    },
+    [
+      autoSelectBeforeTransform,
+      selectionMode,
+      selectedVerts.length,
+      selectedEdges.length,
+      selectedFaces.length,
+      showToast,
+    ]
+  );
+
+  const handleLiveMeshChange = useCallback(
+    (objectId: string, newMesh: MeshData, newOrigin?: Vec3) => {
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === objectId
+            ? {
+                ...o,
+                mesh: newMesh,
+                origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
+              }
+            : o
+        )
+      );
+    },
+    []
+  );
+
+  const handleCommitMeshTransform = useCallback(
+    (
+      objectId: string,
+      _beforeMesh: MeshData,
+      afterMesh: MeshData,
+      _beforeOrigin?: Vec3,
+      afterOrigin?: Vec3
+    ) => {
+      if (bridgeSession) setBridgeSession(null);
+      const next = objects.map((o) =>
+        o.id === objectId
+          ? {
+              ...o,
+              mesh: cloneMeshData(afterMesh),
+              origin: afterOrigin ? ([...afterOrigin] as Vec3) : getObjectOrigin(o),
+            }
+          : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory, bridgeSession]
+  );
+
+  const handleCycleShading = useCallback(() => {
+    setShadingMode((prev) => {
+      const next = prev === 'solid' ? 'wireframe' : prev === 'wireframe' ? 'xray' : 'solid';
+      showToast(`Shading: ${next.toUpperCase()}`);
+      return next;
+    });
+  }, [showToast]);
+
+  // Bridge Edge Loop Tool (direct apply on tap; long-press opens live settings)
+  const handleStartBridge = useCallback(() => {
+    if (!activeObject) return;
+    setOpenToolSettings(null);
+    if (bridgeSession) {
+      pushHistory(objects);
+      setBridgeSession(null);
+      showToast('Bridge Edge Loop diterapkan');
+      return;
+    }
+    if (selectionMode !== 'edge' && selectionMode !== 'face') {
+      showToast('Pilih 2 edge loop atau 2 face terlebih dahulu');
+      return;
+    }
+    const res = startBridgeSession(
+      activeObject.id,
+      activeObject.mesh,
+      selectionMode,
+      selectedEdges,
+      selectedFaces
+    );
+    if ('error' in res) {
+      showToast(res.error);
+      return;
+    }
+    const customRes = performBridgeEdgeLoops(
+      res.session.baseMesh,
+      res.session.loopAEdgeKeys,
+      res.session.loopBEdgeKeys,
+      bridgeSettings.segments,
+      bridgeSettings.twist,
+      bridgeSettings.bulge
+    );
+    const finalMesh = 'error' in customRes ? res.mesh : customRes.mesh;
+    const finalFaces =
+      'error' in customRes ? res.createdFaceIds : customRes.createdFaceIds;
+    const next = objects.map((o) =>
+      o.id === activeObject.id ? { ...o, mesh: finalMesh } : o
+    );
+    pushHistory(next);
+    if (selectionMode === 'face') {
+      setSelectedFaces(finalFaces);
+    }
+    showToast('Bridge Edge Loop diterapkan · Tahan tombol Bridge untuk ubah opsi');
+  }, [
+    activeObject,
+    bridgeSession,
+    bridgeSettings,
+    objects,
+    pushHistory,
+    selectionMode,
+    selectedEdges,
+    selectedFaces,
+    showToast,
+  ]);
+
+  const handleUpdateBridge = useCallback(
+    (segments: number, twist: number, bulge: number) => {
+      if (!bridgeSession) return;
+      const res = performBridgeEdgeLoops(
+        bridgeSession.baseMesh,
+        bridgeSession.loopAEdgeKeys,
+        bridgeSession.loopBEdgeKeys,
+        segments,
+        twist,
+        bulge
+      );
+      if ('error' in res) return;
+      setBridgeSession({ ...bridgeSession, segments, twist, bulge });
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === bridgeSession.objectId ? { ...o, mesh: res.mesh } : o
+        )
+      );
+    },
+    [bridgeSession]
+  );
+
+  const handleCommitBridge = useCallback(() => {
+    if (!bridgeSession) return;
+    pushHistory(objects);
+    setBridgeSession(null);
+    showToast('Bridge Edge Loop selesai');
+  }, [bridgeSession, objects, pushHistory, showToast]);
+
+  const handleCancelBridge = useCallback(() => {
+    if (!bridgeSession) return;
+    setObjects((prev) =>
+      prev.map((o) =>
+        o.id === bridgeSession.objectId
+          ? { ...o, mesh: cloneMeshData(bridgeSession.baseMesh) }
+          : o
+      )
+    );
+    setBridgeSession(null);
+  }, [bridgeSession]);
+
+  // Loop Cut Tool (direct commit on tap; long-press opens settings)
+  const commitLoopCutOnEdge = useCallback(
+    (objectId: string, mesh: MeshData, edgeKey: EdgeKey): boolean => {
+      const res = insertLoopCut(
+        cloneMeshData(mesh),
+        edgeKey,
+        loopCutSettings.slide,
+        loopCutSettings.cuts
+      );
+      if ('error' in res) {
+        showToast(res.error);
+        return false;
+      }
+      const next = objects.map((o) =>
+        o.id === objectId ? { ...o, mesh: res.mesh } : o
+      );
+      pushHistory(next);
+      setSelectionMode('edge');
+      setSelectedVerts([]);
+      setSelectedFaces([]);
+      setSelectedEdges(res.newLoopEdgeKeys);
+      showToast('Loop Cut diterapkan · Tahan tombol Loop Cut untuk ubah opsi');
+      return true;
+    },
+    [loopCutSettings, objects, pushHistory, showToast]
+  );
+
+  const handleStartLoopCut = useCallback(() => {
+    if (!activeObject) return;
+    setBridgeSession(null);
+    setOpenToolSettings(null);
+    setEditMirrorPlane(false);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+
+    if (loopCutSession) {
+      pushHistory(objects);
+      setLoopCutSession(null);
+      setLoopCutPickMode(false);
+      return;
+    }
+
+    if (loopCutPickMode) {
+      setLoopCutPickMode(false);
+      return;
+    }
+
+    if (selectionMode === 'edge' && selectedEdges.length > 0) {
+      const ok = commitLoopCutOnEdge(activeObject.id, activeObject.mesh, selectedEdges[0]);
+      if (ok) return;
+    }
+
+    setSelectionMode('edge');
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setLoopCutPickMode(true);
+    showToast('Ketuk sebuah edge pada model untuk memotong Loop Cut');
+  }, [
+    activeObject,
+    loopCutSession,
+    loopCutPickMode,
+    selectionMode,
+    selectedEdges,
+    commitLoopCutOnEdge,
+    pushHistory,
+    objects,
+    showToast,
+  ]);
+
+  const handlePickLoopCutEdge = useCallback(
+    (edgeKey: EdgeKey) => {
+      setLoopCutPickMode(false);
+      if (!activeObject) return;
+      commitLoopCutOnEdge(activeObject.id, activeObject.mesh, edgeKey);
+    },
+    [activeObject, commitLoopCutOnEdge]
+  );
+
+  const handleUpdateLoopCut = useCallback(
+    (slide: number, cuts: number) => {
+      if (!loopCutSession) return;
+      const res = insertLoopCut(
+        loopCutSession.baseMesh,
+        loopCutSession.edgeKey,
+        slide,
+        cuts
+      );
+      if ('error' in res) return;
+      setLoopCutSession({ ...loopCutSession, slide, cuts });
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === loopCutSession.objectId ? { ...o, mesh: res.mesh } : o
+        )
+      );
+      setSelectedEdges(res.newLoopEdgeKeys);
+    },
+    [loopCutSession]
+  );
+
+  const handleCommitLoopCut = useCallback(() => {
+    if (!loopCutSession) return;
+    pushHistory(objects);
+    setLoopCutSession(null);
+    showToast('Loop Cut diterapkan');
+  }, [loopCutSession, objects, pushHistory, showToast]);
+
+  const handleCancelLoopCut = useCallback(() => {
+    if (!loopCutSession) return;
+    setObjects((prev) =>
+      prev.map((o) =>
+        o.id === loopCutSession.objectId
+          ? { ...o, mesh: cloneMeshData(loopCutSession.baseMesh) }
+          : o
+      )
+    );
+    setLoopCutSession(null);
+    setSelectedEdges([]);
+  }, [loopCutSession]);
+
+  // Subdivide & Delete
+  const handleSubdivide = useCallback(() => {
+    if (!activeObject) return;
+    setOpenToolSettings(null);
+    let curTargets =
+      selectionMode === 'face' && selectedFaces.length > 0 ? selectedFaces : undefined;
+    let curMesh = activeObject.mesh;
+    for (let i = 0; i < subdivSettings.levels; i++) {
+      const prevNextFaceId = curMesh.nextFaceId;
+      curMesh = subdivideMesh(curMesh, curTargets);
+      if (curTargets) {
+        curTargets = curMesh.faces
+          .filter((f) => f.id >= prevNextFaceId)
+          .map((f) => f.id);
+      }
+    }
+    const next = objects.map((o) =>
+      o.id === activeObject.id ? { ...o, mesh: curMesh } : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast(
+      subdivSettings.levels > 1
+        ? `Mesh di-subdivide (${subdivSettings.levels}x)`
+        : 'Mesh di-subdivide'
+    );
+  }, [
+    activeObject,
+    selectionMode,
+    selectedFaces,
+    subdivSettings.levels,
+    objects,
+    pushHistory,
+    showToast,
+  ]);
+
+  const handleBevel = useCallback(() => {
+    if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) { showToast('Pilih edge terlebih dahulu untuk Bevel'); return; }
+    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmount);
+    pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
+    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Bevel diterapkan');
+  }, [activeObject, selectionMode, selectedEdges, bevelAmount, objects, pushHistory, showToast]);
+
+  const handleInset = useCallback(() => {
+    if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) { showToast('Pilih face terlebih dahulu untuk Inset'); return; }
+    const mesh = insetFacesFromMesh(activeObject.mesh, selectedFaces, insetAmount);
+    pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
+    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Inset diterapkan');
+  }, [activeObject, selectionMode, selectedFaces, insetAmount, objects, pushHistory, showToast]);
+
+  // Long-press tool settings handler
+  const handleOpenToolSettings = useCallback(
+    (tab: ToolSettingsTab | null) => {
+      if (tab === null) {
+        setOpenToolSettings(null);
+        return;
+      }
+
+      setActiveDrawer(null);
+      setEditMirrorPlane(false);
+      setLoopCutPickMode(false);
+      setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+
+      if (tab === 'select') {
+        setTransformMode('select');
+        setOpenToolSettings('select');
+        return;
+      }
+
+      if (tab === 'smear') {
+        setTransformMode('smear');
+        if (selectionMode === 'object') {
+          setSelectionMode('vertex');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        }
+        setOpenToolSettings('smear');
+        return;
+      }
+
+      if (tab === 'bridge') {
+        if (!bridgeSession && activeObject && (selectionMode === 'edge' || selectionMode === 'face')) {
+          const res = startBridgeSession(
+            activeObject.id,
+            activeObject.mesh,
+            selectionMode,
+            selectedEdges,
+            selectedFaces
+          );
+          if (!('error' in res)) {
+            const customRes = performBridgeEdgeLoops(
+              res.session.baseMesh,
+              res.session.loopAEdgeKeys,
+              res.session.loopBEdgeKeys,
+              bridgeSettings.segments,
+              bridgeSettings.twist,
+              bridgeSettings.bulge
+            );
+            const finalMesh = 'error' in customRes ? res.mesh : customRes.mesh;
+            const finalFaces =
+              'error' in customRes ? res.createdFaceIds : customRes.createdFaceIds;
+            setBridgeSession({
+              ...res.session,
+              segments: bridgeSettings.segments,
+              twist: bridgeSettings.twist,
+              bulge: bridgeSettings.bulge,
+            });
+            setObjects((prev) =>
+              prev.map((o) =>
+                o.id === activeObject.id ? { ...o, mesh: finalMesh } : o
+              )
+            );
+            if (selectionMode === 'face') {
+              setSelectedFaces(finalFaces);
+            }
+          }
+        }
+        setOpenToolSettings('bridge');
+        return;
+      }
+
+      if (tab === 'loopCut') {
+        if (
+          !loopCutSession &&
+          activeObject &&
+          selectionMode === 'edge' &&
+          selectedEdges.length > 0
+        ) {
+          const baseMesh = cloneMeshData(activeObject.mesh);
+          const res = insertLoopCut(
+            baseMesh,
+            selectedEdges[0],
+            loopCutSettings.slide,
+            loopCutSettings.cuts
+          );
+          if (!('error' in res)) {
+            setLoopCutSession({
+              objectId: activeObject.id,
+              baseMesh,
+              edgeKey: selectedEdges[0],
+              slide: loopCutSettings.slide,
+              cuts: loopCutSettings.cuts,
+            });
+            setObjects((prev) =>
+              prev.map((o) =>
+                o.id === activeObject.id ? { ...o, mesh: res.mesh } : o
+              )
+            );
+            setSelectedEdges(res.newLoopEdgeKeys);
+          }
+        }
+        setOpenToolSettings('loopCut');
+        return;
+      }
+
+      if (tab === 'vertex') {
+        if (selectionMode !== 'vertex') {
+          setSelectionMode('vertex');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        }
+        setOpenToolSettings('vertex');
+        return;
+      }
+
+      if (tab === 'delete') {
+        setOpenToolSettings('delete');
+        return;
+      }
+
+      if (tab === 'subdivide') {
+        setOpenToolSettings('subdivide');
+      }
+    },
+    [
+      activeObject,
+      bridgeSession,
+      bridgeSettings,
+      loopCutSession,
+      loopCutSettings,
+      selectionMode,
+      selectedEdges,
+      selectedFaces,
+    ]
+  );
+
+  const applyMeshDeletion = useCallback((nextMesh: MeshData, message: string) => {
+    if (!activeObject) return;
+    const next = objects.map((o) => o.id === activeObject.id ? { ...o, mesh: nextMesh } : o);
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast(message);
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleDissolveVertices = useCallback(() => {
+    if (!activeObject || selectionMode !== 'vertex' || selectedVerts.length === 0) return;
+    applyMeshDeletion(dissolveVerticesFromMesh(activeObject.mesh, selectedVerts), 'Vertex berhasil di-dissolve');
+  }, [activeObject, selectionMode, selectedVerts, applyMeshDeletion]);
+
+  const handleDissolveEdges = useCallback(() => {
+    if (!activeObject || selectionMode !== 'edge' || selectedEdges.length === 0) return;
+    const dissolveLoopCrossings = edgeLoopSelectionRef.current;
+    edgeLoopSelectionRef.current = false;
+    const nextMesh = dissolveEdgesFromMesh(
+      activeObject.mesh,
+      selectedEdges,
+      dissolveLoopCrossings
+    );
+    applyMeshDeletion(
+      nextMesh,
+      dissolveLoopCrossings
+        ? 'Edge Loop di-dissolve dan edge silang disambungkan'
+        : 'Edge berhasil di-dissolve'
+    );
+  }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
+
+  const handleStartDeleteBrush = useCallback(() => {
+    setDeleteBrushMode(true);
+    setSelectionToolMode('brush');
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Delete Brush aktif · sapukan pada mesh untuk menghapus');
+  }, [showToast]);
+
+  const handleStopDeleteBrush = useCallback(() => {
+    setDeleteBrushMode(false);
+    setSelectionToolMode('single');
+    setOpenToolSettings(null);
+    showToast('Delete Brush dinonaktifkan');
+  }, [showToast]);
+
+  const handleBrushDelete = useCallback((verts: number[], edges: EdgeKey[], faces: number[]) => {
+    if (!activeObject || !deleteBrushMode) return;
+    const nextMesh = deleteSelectionFromMesh(activeObject.mesh, selectionMode, verts, edges, faces);
+    applyMeshDeletion(nextMesh, 'Elemen pada sapuan brush dihapus');
+  }, [activeObject, deleteBrushMode, selectionMode, applyMeshDeletion]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!activeObject) return;
+    const hasDeletableSelection = selectionMode === 'vertex'
+      ? selectedVerts.length > 0
+      : selectionMode === 'edge'
+      ? selectedEdges.length > 0
+      : selectionMode === 'face' && selectedFaces.length > 0;
+    if (!hasDeletableSelection) return;
+    setDeleteBrushMode(false);
+    const nextMesh = deleteSelectionFromMesh(
+      activeObject.mesh,
+      selectionMode,
+      selectedVerts,
+      selectedEdges,
+      selectedFaces
+    );
+    const next = objects.map((o) =>
+      o.id === activeObject.id ? { ...o, mesh: nextMesh } : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Elemen dihapus');
+  }, [
+    activeObject,
+    selectionMode,
+    selectedVerts,
+    selectedEdges,
+    selectedFaces,
+    objects,
+    pushHistory,
+    showToast,
+  ]);
+
+  // Primitives
+  const handleAddPrimitive = useCallback(
+    (type: PrimitiveType) => {
+      const primMesh = createPrimitiveMesh(type);
+      const labels: Record<PrimitiveType, string> = {
+        cube: 'Cube',
+        cylinder: 'Cylinder',
+        sphere: 'Sphere',
+        torus: 'Torus',
+        plane: 'Plane',
+        archDemo: 'Twin Tubes',
+      };
+
+      if (addIntoActiveMesh && activeObject) {
+        const merged = mergeMeshesIntoOne(activeObject.mesh, primMesh);
+        const next = objects.map((o) =>
+          o.id === activeObject.id ? { ...o, mesh: merged } : o
+        );
+        pushHistory(next);
+        showToast(`${labels[type]} digabung ke ${activeObject.name}`);
+      } else {
+        const id = `obj-${Date.now().toString(36)}`;
+        const newObj: SceneObject = {
+          id,
+          name: `${labels[type]} ${objects.length + 1}`,
+          mesh: primMesh,
+          origin: computeMeshOrigin(primMesh),
+          color: '#cbd5e1',
+          roughness: 0.45,
+          metalness: 0.1,
+          mirror: createDefaultMirror(),
+          subdivide: createDefaultSubdivide(),
+          smoothMod: createDefaultSmoothModifier(),
+          shrinkwrap: createDefaultShrinkwrap(),
+          smoothShading: type === 'sphere' || type === 'torus',
+          visible: true,
+        };
+        const next = [...objects, newObj];
+        pushHistory(next);
+        setActiveObjectId(id);
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+        if (type === 'archDemo') {
+          setSelectionMode('edge');
+          setLoopSelect(true);
+          showToast('Twin Tubes ditambahkan! Ketuk 2 ujung atas lalu tekan Bridge.');
+        } else {
+          showToast(`${labels[type]} ditambahkan`);
+        }
+      }
+      setActiveDrawer(null);
+    },
+    [addIntoActiveMesh, activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleDrawObject = useCallback(
+    (
+      start: Vec3,
+      end: Vec3,
+      normal: Vec3,
+      axisX: Vec3,
+      axisZ: Vec3
+    ) => {
+      const delta: Vec3 = [
+        end[0] - start[0],
+        end[1] - start[1],
+        end[2] - start[2],
+      ];
+      const width = Math.max(
+        0.12,
+        Math.abs(delta[0] * axisX[0] + delta[1] * axisX[1] + delta[2] * axisX[2])
+      );
+      const depth = Math.max(
+        0.12,
+        Math.abs(delta[0] * axisZ[0] + delta[1] * axisZ[1] + delta[2] * axisZ[2])
+      );
+      const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+      const center: Vec3 = [
+        (start[0] + end[0]) / 2 + normal[0] * height / 2,
+        (start[1] + end[1]) / 2 + normal[1] * height / 2,
+        (start[2] + end[2]) / 2 + normal[2] * height / 2,
+      ];
+      const mesh = createBoxMesh(
+        width,
+        height,
+        depth,
+        center,
+        axisX,
+        normal,
+        axisZ
+      );
+      const id = `obj-${Date.now().toString(36)}`;
+      const newObj: SceneObject = {
+        id,
+        name: `Objek Gambar ${objects.length + 1}`,
+        mesh,
+        origin: computeMeshOrigin(mesh),
+        color: '#cbd5e1',
+        roughness: 0.45,
+        metalness: 0.1,
+        mirror: createDefaultMirror(),
+        subdivide: createDefaultSubdivide(),
+        smoothMod: createDefaultSmoothModifier(),
+        shrinkwrap: createDefaultShrinkwrap(),
+        smoothShading: false,
+        visible: true,
+      };
+      pushHistory([...objects, newObj]);
+      setActiveObjectId(id);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      setDrawMode(false);
+      showToast('Objek hasil gambar ditambahkan');
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  // Mirror Modifier
+  const handleUpdateMirror = useCallback(
+    (patch: Partial<MirrorConfig>) => {
+      if (!activeObject) return;
+      if (patch.enabled === false) {
+        setEditMirrorPlane(false);
+      }
+      const next = objects.map((o) =>
+        o.id === activeObject.id ? { ...o, mirror: { ...o.mirror, ...patch } } : o
+      );
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory]
+  );
+
+  const handleUpdateMirrorLive = useCallback(
+    (patch: Partial<MirrorConfig>) => {
+      if (!activeObject) return;
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === activeObject.id ? { ...o, mirror: { ...o.mirror, ...patch } } : o
+        )
+      );
+    },
+    [activeObject]
+  );
+
+  const handleToggleEditMirrorPlane = useCallback(() => {
+    if (!activeObject || !activeObject.mirror.enabled) return;
+    setLoopCutPickMode(false);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+    setEditMirrorPlane((prev) => {
+      const next = !prev;
+      if (next) showToast('Seret panah gizmo untuk menggeser bidang Mirror');
+      return next;
+    });
+  }, [activeObject, showToast]);
+
+  const handleLiveMirrorOffset = useCallback(
+    (objectId: string, offset: [number, number, number]) => {
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === objectId
+            ? {
+                ...o,
+                mirror: {
+                  ...o.mirror,
+                  offsetX: offset[0],
+                  offsetY: offset[1],
+                  offsetZ: offset[2],
+                },
+              }
+            : o
+        )
+      );
+    },
+    []
+  );
+
+  const handleCommitMirrorOffset = useCallback(
+    (
+      objectId: string,
+      _beforeMirror: MirrorConfig,
+      afterOffset: [number, number, number]
+    ) => {
+      const next = objects.map((o) =>
+        o.id === objectId
+          ? {
+              ...o,
+              mirror: {
+                ...o.mirror,
+                offsetX: afterOffset[0],
+                offsetY: afterOffset[1],
+                offsetZ: afterOffset[2],
+              },
+            }
+          : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleApplyMirror = useCallback(() => {
+    if (!activeObject) return;
+    const baked = applyMirrorModifier(
+      activeObject.mesh,
+      activeObject.mirror,
+      getObjectOrigin(activeObject)
+    );
+    setEditMirrorPlane(false);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: baked,
+            mirror: {
+              ...o.mirror,
+              enabled: false,
+              offsetX: 0,
+              offsetY: 0,
+              offsetZ: 0,
+            },
+          }
+        : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Mirror Modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  // Subdivide Modifier
+  const handleUpdateSubdivide = useCallback(
+    (patch: Partial<SubdivideModifierConfig>) => {
+      if (!activeObject) return;
+      const curr = getSubdivideConfig(activeObject);
+      const next = objects.map((o) =>
+        o.id === activeObject.id ? { ...o, subdivide: { ...curr, ...patch } } : o
+      );
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory]
+  );
+
+  const handleUpdateSubdivideLive = useCallback(
+    (patch: Partial<SubdivideModifierConfig>) => {
+      if (!activeObject) return;
+      setObjects((prev) =>
+        prev.map((o) => {
+          if (o.id !== activeObject.id) return o;
+          const curr = getSubdivideConfig(o);
+          return { ...o, subdivide: { ...curr, ...patch } };
+        })
+      );
+    },
+    [activeObject]
+  );
+
+  const handleApplySubdivide = useCallback(() => {
+    if (!activeObject) return;
+    const subCfg = getSubdivideConfig(activeObject);
+    if (!subCfg.enabled) return;
+    const baked = applySubdivideModifier(activeObject.mesh, subCfg);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: baked,
+            subdivide: { ...subCfg, enabled: false },
+          }
+        : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Subdivide Modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  // Smooth Modifier
+  const handleUpdateSmoothMod = useCallback(
+    (patch: Partial<SmoothModifierConfig>) => {
+      if (!activeObject) return;
+      const curr = getSmoothModifierConfig(activeObject);
+      const next = objects.map((o) =>
+        o.id === activeObject.id ? { ...o, smoothMod: { ...curr, ...patch } } : o
+      );
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory]
+  );
+
+  const handleUpdateSmoothModLive = useCallback(
+    (patch: Partial<SmoothModifierConfig>) => {
+      if (!activeObject) return;
+      setObjects((prev) =>
+        prev.map((o) => {
+          if (o.id !== activeObject.id) return o;
+          const curr = getSmoothModifierConfig(o);
+          return { ...o, smoothMod: { ...curr, ...patch } };
+        })
+      );
+    },
+    [activeObject]
+  );
+
+  const handleApplySmoothMod = useCallback(() => {
+    if (!activeObject) return;
+    const subCfg = getSubdivideConfig(activeObject);
+    const smoothCfg = getSmoothModifierConfig(activeObject);
+    if (!smoothCfg.enabled) return;
+    const baseInput = subCfg.enabled
+      ? applySubdivideModifier(activeObject.mesh, subCfg)
+      : activeObject.mesh;
+    const baked = applySmoothModifier(baseInput, smoothCfg);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: baked,
+            subdivide: subCfg.enabled ? { ...subCfg, enabled: false } : o.subdivide,
+            smoothMod: { ...smoothCfg, enabled: false },
+          }
+        : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Smooth Modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  // Shrinkwrap Modifier
+  const handleUpdateShrinkwrap = useCallback(
+    (patch: Partial<ShrinkwrapModifierConfig>) => {
+      if (!activeObject) return;
+      const curr = getShrinkwrapConfig(activeObject);
+      const next = objects.map((o) =>
+        o.id === activeObject.id ? { ...o, shrinkwrap: { ...curr, ...patch } } : o
+      );
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory]
+  );
+
+  const handleUpdateShrinkwrapLive = useCallback(
+    (patch: Partial<ShrinkwrapModifierConfig>) => {
+      if (!activeObject) return;
+      setObjects((prev) =>
+        prev.map((o) => {
+          if (o.id !== activeObject.id) return o;
+          const curr = getShrinkwrapConfig(o);
+          return { ...o, shrinkwrap: { ...curr, ...patch } };
+        })
+      );
+    },
+    [activeObject]
+  );
+
+  const handleApplyShrinkwrap = useCallback(() => {
+    if (!activeObject) return;
+    const shrinkCfg = getShrinkwrapConfig(activeObject);
+    if (!shrinkCfg.enabled || !shrinkCfg.targetObjectId) return;
+    const targetObj = objects.find((o) => o.id === shrinkCfg.targetObjectId);
+    if (!targetObj || targetObj.id === activeObject.id) return;
+
+    const targetEval = evaluateObjectModifiers(targetObj, objects);
+    const baked = applyShrinkwrapModifier(
+      activeObject.mesh,
+      targetEval.mesh,
+      shrinkCfg
+    );
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: baked,
+            shrinkwrap: { ...shrinkCfg, enabled: false },
+          }
+        : o
+    );
+    pushHistory(next);
+    showToast('Shrinkwrap Modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleApplyAllModifiers = useCallback(() => {
+    if (!activeObject) return;
+    const evaluated = evaluateObjectModifiers(activeObject, objects).mesh;
+    setEditMirrorPlane(false);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: evaluated,
+            mirror: {
+              ...o.mirror,
+              enabled: false,
+              offsetX: 0,
+              offsetY: 0,
+              offsetZ: 0,
+            },
+            subdivide: { ...getSubdivideConfig(o), enabled: false },
+            smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
+            shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
+          }
+        : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Semua modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  // Reference Images
+  const handleImportReferenceFile = useCallback(
+    (file: File, plane: ReferencePlaneType) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (!dataUrl) return;
+        const img = new Image();
+        img.onload = () => {
+          const aspect = img.width > 0 && img.height > 0 ? img.width / img.height : 1;
+          const newRef: ReferenceImage = {
+            id: `ref-${Date.now().toString(36)}`,
+            name: file.name,
+            dataUrl,
+            plane,
+            displayMode: 'plane',
+            view: plane === 'side' ? 'right' : plane,
+            overlayLayer: 'behind',
+            opacity: 0.65,
+            scale: 2.6,
+            offsetX: 0,
+            offsetY: 1.3,
+            offsetZ: plane === 'front' ? -1.4 : 0,
+            flipX: false,
+            visible: true,
+            locked: false,
+            aspect,
+          };
+          setReferenceImages((prev) => [...prev, newRef]);
+          showToast(`Referensi "${file.name}" dimuat di bidang ${plane}`);
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    },
+    [showToast]
+  );
+
+  const handleAddSampleBlueprint = useCallback(() => {
+    const { dataUrl, aspect } = generateSampleBlueprintDataUrl();
+    if (!dataUrl) return;
+    const newRef: ReferenceImage = {
+      id: `ref-${Date.now().toString(36)}`,
+      name: 'Blueprint_Symmetry.png',
+      dataUrl,
+      plane: 'front',
+      displayMode: 'plane',
+      view: 'front',
+      overlayLayer: 'behind',
+      opacity: 0.7,
+      scale: 2.8,
+      offsetX: 0,
+      offsetY: 1.4,
+      offsetZ: -1.4,
+      flipX: false,
+      visible: true,
+      locked: false,
+      aspect,
+    };
+    setReferenceImages((prev) => [...prev, newRef]);
+    showToast('Contoh blueprint referensi ditambahkan');
+  }, [showToast]);
+
+  const handleUpdateReference = useCallback(
+    (id: string, patch: Partial<ReferenceImage>) => {
+      setReferenceImages((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, ...patch } : r))
+      );
+    },
+    []
+  );
+
+  const handleRemoveReference = useCallback((id: string) => {
+    setReferenceImages((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  // Scene & Export
+  const handleUpdateObject = useCallback(
+    (id: string, patch: Partial<SceneObject>) => {
+      const next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleDeleteObject = useCallback(
+    (id: string) => {
+      if (objects.length <= 1) return;
+      const next = objects
+        .filter((o) => o.id !== id)
+        .map((o) => {
+          const sw = getShrinkwrapConfig(o);
+          if (sw.targetObjectId === id) {
+            return { ...o, shrinkwrap: { ...sw, targetObjectId: null } };
+          }
+          return o;
+        });
+      pushHistory(next);
+      if (activeObjectId === id) {
+        setActiveObjectId(next[0].id);
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+      }
+    },
+    [objects, activeObjectId, pushHistory]
+  );
+
+  const handleAutoUnwrap = useCallback(() => {
+    if (!activeObject) return;
+    const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh);
+    const next = objects.map((o) =>
+      o.id === activeObject.id ? { ...o, mesh: unwrapped } : o
+    );
+    pushHistory(next);
+    showToast(`Auto UV Unwrap selesai (${islandCount} UV island)`);
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleCommitTexture = useCallback(
+    (objectId: string, dataUrl: string) => {
+      const next = objects.map((o) =>
+        o.id === objectId ? { ...o, textureDataUrl: dataUrl } : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleResetTexture = useCallback(
+    (objectId: string) => {
+      const next = objects.map((o) =>
+        o.id === objectId ? { ...o, textureDataUrl: undefined } : o
+      );
+      pushHistory(next);
+      showToast('Texture di-reset ke warna dasar');
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleDownloadTexture = useCallback(() => {
+    if (!activeObject) return;
+    let url = activeObject.textureDataUrl;
+    if (!url) {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = activeObject.color;
+        ctx.fillRect(0, 0, 512, 512);
+      }
+      url = c.toDataURL('image/png');
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeObject.name.toLowerCase().replace(/\s+/g, '-')}-texture.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    showToast('Texture PNG berhasil diunduh');
+  }, [activeObject, showToast]);
+
+  const handleToggleDrawer = useCallback(
+    (tab: DrawerTab) => {
+      const nextTab = activeDrawer === tab ? null : tab;
+      setActiveDrawer(nextTab);
+      if (nextTab) {
+        setOpenToolSettings(null);
+      }
+      if (nextTab === 'paint' && activeObject) {
+        setEditMirrorPlane(false);
+        if (!hasValidUVs(activeObject.mesh)) {
+          const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh);
+          const nextObjs = objects.map((o) =>
+            o.id === activeObject.id ? { ...o, mesh: unwrapped } : o
+          );
+          pushHistory(nextObjs);
+          showToast(`Auto UV (${islandCount} island) & Paint 3D aktif`);
+        }
+        setPaintSettings((ps) => ({ ...ps, enabled: true }));
+      } else {
+        setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+      }
+      if (nextTab !== 'modifiers') {
+        setEditMirrorPlane(false);
+      }
+    },
+    [activeDrawer, activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleResetScene = useCallback(() => {
+    const init = createInitialObjects();
+    setBridgeSession(null);
+    setLoopCutSession(null);
+    setLoopCutPickMode(false);
+    setEditMirrorPlane(false);
+    setPaintSettings((ps) => ({ ...ps, enabled: false }));
+    pushHistory(init);
+    setActiveObjectId(init[0].id);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([3]);
+    setReferenceImages([]);
+    showToast('Scene di-reset');
+  }, [pushHistory, showToast]);
+
+  const handleExportObj = useCallback(() => {
+    const exportList = objects
+      .filter((o) => o.visible)
+      .map((o) => ({
+        name: o.name,
+        mesh: evaluateObjectModifiers(o, objects).mesh,
+      }));
+    const objContent = exportMeshesToOBJ(exportList);
+    const blob = new Blob([objContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'forma3d-model.obj';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('File OBJ berhasil diunduh');
+  }, [objects, showToast]);
+
+  const activeModifierCount = useMemo(() => {
+    if (!activeObject) return 0;
+    return (
+      (activeObject.mirror.enabled ? 1 : 0) +
+      (getSubdivideConfig(activeObject).enabled ? 1 : 0) +
+      (getSmoothModifierConfig(activeObject).enabled ? 1 : 0) +
+      (getShrinkwrapConfig(activeObject).enabled ? 1 : 0)
+    );
+  }, [activeObject]);
+
+  const hasSelection = useMemo(() => {
+    if (selectionMode === 'object') return Boolean(activeObject);
+    if (selectionMode === 'vertex') return selectedVerts.length > 0;
+    if (selectionMode === 'edge') return selectedEdges.length > 0;
+    return selectedFaces.length > 0;
+  }, [selectionMode, activeObject, selectedVerts, selectedEdges, selectedFaces]);
+
+  const selectionSummary = useMemo(() => {
+    if (!activeObject) return '';
+    if (selectionMode === 'object') {
+      return `${activeObject.name} · ${activeObject.mesh.vertices.length}v ${activeObject.mesh.faces.length}f`;
+    }
+    if (selectionMode === 'vertex') return `${selectedVerts.length} Vert dipilih`;
+    if (selectionMode === 'edge') return `${selectedEdges.length} Edge dipilih`;
+    return `${selectedFaces.length} Face dipilih`;
+  }, [activeObject, selectionMode, selectedVerts, selectedEdges, selectedFaces]);
+
+  const handleCameraPreset = (preset: CameraPreset) => {
+    viewportRef.current?.setCameraPreset(preset);
+  };
+
+  return (
+    <div className="w-full h-full flex flex-col bg-[#111318] text-slate-100 overflow-hidden">
+      <TopBar
+        selectionMode={selectionMode}
+        shadingMode={shadingMode}
+        canUndo={historyIndex > 0}
+        canRedo={historyIndex < history.length - 1}
+        onChangeSelectionMode={handleChangeSelectionMode}
+        onOpenVertexSettings={() => handleOpenToolSettings('vertex')}
+        onCycleShading={handleCycleShading}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onExportObj={handleExportObj}
+      />
+
+      {/* Central Unobstructed 3D Viewport */}
+      <main className="relative flex-1 min-h-0 w-full">
+        <Viewport3D
+          ref={viewportRef}
+          objects={objects}
+          activeObjectId={activeObject?.id ?? ''}
+          selectionMode={selectionMode}
+          selectionToolMode={selectionToolMode}
+          selectionOnlyVisible={selectionOnlyVisible}
+          deleteBrushMode={deleteBrushMode}
+          transformMode={transformMode}
+          shadingMode={shadingMode}
+          cameraProjection={cameraProjection}
+          orbitLocked={orbitLocked}
+          navigationOnly={navigationOnly}
+          loopCutPickMode={loopCutPickMode}
+          editMirrorPlane={editMirrorPlane}
+          selectedVerts={selectedVerts}
+          selectedEdges={selectedEdges}
+          selectedFaces={selectedFaces}
+          multiSelect={multiSelect}
+          loopSelect={loopSelect}
+          paintSettings={paintSettings}
+          drawMode={drawMode}
+          smearSettings={smearSettings}
+          vertexDisplay={vertexDisplay}
+          referenceImages={referenceImages}
+          onSelectObject={(id) => {
+            setActiveObjectId(id);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+          }}
+          onUpdateSelection={handleUpdateSelection}
+          onBrushDelete={handleBrushDelete}
+          onPickLoopCutEdge={handlePickLoopCutEdge}
+          onLiveMeshChange={handleLiveMeshChange}
+          onCommitMeshTransform={handleCommitMeshTransform}
+          onLiveMirrorOffset={handleLiveMirrorOffset}
+          onCommitMirrorOffset={handleCommitMirrorOffset}
+          onCommitTexture={handleCommitTexture}
+          onDrawObject={handleDrawObject}
+        />
+
+        {drawMode && (
+          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
+            <span className="text-xs font-medium text-amber-100">
+              Seret di permukaan objek atau ruang kosong untuk menggambar balok
+            </span>
+            <button
+              type="button"
+              onClick={() => setDrawMode(false)}
+              className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold bg-white/10 hover:bg-white/20 text-slate-100"
+            >
+              Batal
+            </button>
+          </div>
+        )}
+
+        {/* Quiet top-left selection readout */}
+        {selectionSummary && (
+          <div className="pointer-events-none absolute top-2.5 left-3 z-10 text-xs font-medium text-slate-300 font-mono-num">
+            {editMirrorPlane
+              ? 'Geser Bidang Mirror · Seret panah gizmo 3D'
+              : loopCutPickMode
+              ? 'Loop Cut · Ketuk Edge yang ingin dipotong'
+              : paintSettings.enabled
+              ? `Paint 3D Aktif · ${activeObject?.name ?? ''}`
+              : transformMode === 'smear'
+              ? `Smear Aktif · ${activeObject?.name ?? ''} · ${smearSettings.radius}px`
+              : selectionSummary}
+          </div>
+        )}
+
+        {/* Top-Right Compact Touch Camera Presets & Projection Toggle */}
+        <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-0.5 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-lg p-0">
+          {(
+            [
+              { id: 'persp', label: 'Perspektif' },
+              { id: 'front', label: 'Depan' },
+              { id: 'back', label: 'Belakang' },
+              { id: 'left', label: 'Kiri' },
+              { id: 'right', label: 'Kanan' },
+              { id: 'top', label: 'Atas' },
+              { id: 'bottom', label: 'Bawah' },
+            ] as { id: CameraPreset; label: string }[]
+          ).map((cam) => (
+            <button
+              key={cam.id}
+              type="button"
+              onClick={() => handleCameraPreset(cam.id)}
+              title={cam.label}
+              aria-label={`View ${cam.label}`}
+              className="w-6 h-6 min-h-0 p-0 m-0 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors shrink-0"
+            >
+              <ViewportIcon pos={cam.id === 'persp' ? 'viewport' : cam.id} size={24} />
+            </button>
+          ))}
+          <div className="w-px h-4 bg-white/10 mx-0" />
+          <button
+            type="button"
+            onClick={() => {
+              const nextProj: CameraProjection =
+                cameraProjection === 'perspective' ? 'orthographic' : 'perspective';
+              setCameraProjection(nextProj);
+              showToast(
+                nextProj === 'orthographic'
+                  ? 'Kamera: Orthogonal (Ortho)'
+                  : 'Kamera: Perspektif (Persp)'
+              );
+            }}
+            title="Ubah Perspektif / Orthogonal"
+            className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              cameraProjection === 'orthographic'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-[#222630] text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            {cameraProjection === 'orthographic' ? 'Ortho' : 'Persp'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOrbitLocked((locked) => !locked);
+              showToast(orbitLocked ? 'Orbit kamera dibuka' : 'Orbit kamera dikunci');
+            }}
+            title={orbitLocked ? 'Buka kunci orbit kamera' : 'Kunci orbit kamera'}
+            aria-label={orbitLocked ? 'Buka kunci orbit kamera' : 'Kunci orbit kamera'}
+            aria-pressed={orbitLocked}
+            className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+              orbitLocked
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            {orbitLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => viewportRef.current?.focusActiveObject()}
+            title="Fokus Objek"
+            aria-label="Fokus Objek"
+            className="min-w-[34px] min-h-[34px] rounded-lg text-slate-200 hover:bg-white/10 flex items-center justify-center"
+          >
+            <Focus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setNavigationOnly((enabled) => !enabled);
+            showToast(
+              navigationOnly
+                ? 'Interaksi tool viewport aktif'
+                : 'Mode navigasi viewport · tool dinonaktifkan'
+            );
+          }}
+          title={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
+          aria-label={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
+          aria-pressed={navigationOnly}
+          className={`absolute bottom-3 left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
+            navigationOnly
+              ? 'bg-amber-500 text-slate-950 border-amber-300'
+              : 'bg-[#161920]/90 text-slate-200 border-white/15 hover:bg-[#222630]'
+          }`}
+        >
+          <MousePointer2 className="w-4 h-4" />
+          {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
+        </button>
+
+        {/* Non-blocking Toast Banner */}
+        {toast && (
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-xl bg-[#1c212b] border border-amber-500/40 text-xs font-medium text-slate-100 shadow-lg max-w-[90vw] text-center">
+            {toast}
+          </div>
+        )}
+      </main>
+
+      <BottomDock
+        selectionMode={selectionMode}
+        pendingTransformMode={pendingTransformMode}
+        selectionToolMode={selectionToolMode}
+        selectionOnlyVisible={selectionOnlyVisible}
+        autoSelectBeforeTransform={autoSelectBeforeTransform}
+        transformMode={transformMode}
+        multiSelect={multiSelect}
+        loopSelect={loopSelect}
+        activeDrawer={activeDrawer}
+        activeModifierCount={activeModifierCount}
+        paintEnabled={paintSettings.enabled}
+        refCount={referenceImages.length}
+        hasSelection={hasSelection}
+        deleteBrushMode={deleteBrushMode}
+        canDeleteObject={objects.length > 1 && Boolean(activeObject)}
+        openToolSettings={openToolSettings}
+        bridgeSession={bridgeSession}
+        bridgeSettings={bridgeSettings}
+        loopCutPickMode={loopCutPickMode}
+        loopCutSession={loopCutSession}
+        loopCutSettings={loopCutSettings}
+        subdivSettings={subdivSettings}
+        bevelAmount={bevelAmount}
+        insetAmount={insetAmount}
+        onUpdateBevelAmount={setBevelAmount}
+        onUpdateInsetAmount={setInsetAmount}
+        onBevel={handleBevel}
+        onInset={handleInset}
+        smearSettings={smearSettings}
+        vertexDisplay={vertexDisplay}
+        vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
+        selectedVertexCount={selectedVerts.length}
+        onCreateVertexGroup={(name) => {
+          if (!activeObject) return;
+          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: [...selectedVerts], hidden: false };
+          const nextGroups = [...groups.filter((g) => !g.isDefault).map((g) => ({ ...g, vertexIds: g.vertexIds.filter((id) => !selectedVerts.includes(id)) })), group, { id: 'default', name: 'Default', vertexIds: [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, isDefault: true }];
+          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
+          showToast('Vertex Group "' + name + '" dibuat');
+        }}
+        onToggleVertexGroupVisibility={(groupId) => {
+          if (!activeObject) return;
+          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, hidden: !g.hidden } : g) } : obj));
+          setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
+        }}
+        onAssignSelectedToGroup={(groupId) => {
+          if (!activeObject || selectedVerts.length === 0) return;
+          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          const nextGroups = groups.map((g) => g.isDefault ? g : ({ ...g, vertexIds: g.id === groupId ? [...new Set([...g.vertexIds, ...selectedVerts])] : g.vertexIds.filter((id) => !selectedVerts.includes(id)) }));
+          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
+          showToast('Vertex dipindahkan ke group');
+        }}
+        onChangeTransformMode={handleChangeTransformMode}
+        onChangeSelectionToolMode={(mode) => {
+          const nextMode = mode === selectionToolMode && mode !== 'single' ? 'single' : mode;
+          setSelectionToolMode(nextMode);
+          if (nextMode !== 'brush') setDeleteBrushMode(false);
+        }}
+        onToggleAutoSelectBeforeTransform={() =>
+          setAutoSelectBeforeTransform((enabled) => !enabled)
+        }
+        onToggleSelectionOnlyVisible={() =>
+          setSelectionOnlyVisible((enabled) => !enabled)
+        }
+        onOpenToolSettings={handleOpenToolSettings}
+        onUpdateSmearSettings={(patch) =>
+          setSmearSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onUpdateVertexDisplay={(patch) =>
+          setVertexDisplay((prev) => ({ ...prev, ...patch }))
+        }
+        onUpdateBridgeSettings={(patch) =>
+          setBridgeSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onUpdateLoopCutSettings={(patch) =>
+          setLoopCutSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onUpdateSubdivSettings={(patch) =>
+          setSubdivSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onToggleMultiSelect={() => setMultiSelect((v) => !v)}
+        onToggleLoopSelect={() => setLoopSelect((v) => !v)}
+        onSelectEdgeRing={handleSelectEdgeRingFromVertices}
+        onSelectEdgeLoop={handleSelectEdgeLoop}
+        onStartBridge={handleStartBridge}
+        onStartLoopCut={handleStartLoopCut}
+        onSubdivide={handleSubdivide}
+        onDeleteSelected={handleDeleteSelected}
+        onDissolveVertices={handleDissolveVertices}
+        onDissolveEdges={handleDissolveEdges}
+        onStartDeleteBrush={handleStartDeleteBrush}
+        onStopDeleteBrush={handleStopDeleteBrush}
+        onDeleteObject={() => {
+          if (activeObject) handleDeleteObject(activeObject.id);
+        }}
+        onToggleDrawer={handleToggleDrawer}
+        onCloseDrawer={() => {
+          setActiveDrawer(null);
+          setEditMirrorPlane(false);
+          setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+        }}
+        onUpdateBridge={handleUpdateBridge}
+        onCommitBridge={handleCommitBridge}
+        onCancelBridge={handleCancelBridge}
+        onUpdateLoopCut={handleUpdateLoopCut}
+        onCommitLoopCut={handleCommitLoopCut}
+        onCancelLoopCut={handleCancelLoopCut}
+      >
+        {activeDrawer && (
+          <DrawerPanels
+            activeTab={activeDrawer}
+            activeObject={activeObject}
+            objects={objects}
+            referenceImages={referenceImages}
+            paintSettings={paintSettings}
+            addIntoActiveMesh={addIntoActiveMesh}
+            editMirrorPlane={editMirrorPlane}
+            onToggleAddIntoActiveMesh={() => setAddIntoActiveMesh((v) => !v)}
+            onAddPrimitive={handleAddPrimitive}
+            onStartDraw={() => {
+              setDrawMode(true);
+              setActiveDrawer(null);
+              setPaintSettings((settings) =>
+                settings.enabled ? { ...settings, enabled: false } : settings
+              );
+              setEditMirrorPlane(false);
+            }}
+            onUpdateMirror={handleUpdateMirror}
+            onUpdateMirrorLive={handleUpdateMirrorLive}
+            onToggleEditMirrorPlane={handleToggleEditMirrorPlane}
+            onApplyMirror={handleApplyMirror}
+            onUpdateSubdivide={handleUpdateSubdivide}
+            onUpdateSubdivideLive={handleUpdateSubdivideLive}
+            onApplySubdivide={handleApplySubdivide}
+            onUpdateSmoothMod={handleUpdateSmoothMod}
+            onUpdateSmoothModLive={handleUpdateSmoothModLive}
+            onApplySmoothMod={handleApplySmoothMod}
+            onUpdateShrinkwrap={handleUpdateShrinkwrap}
+            onUpdateShrinkwrapLive={handleUpdateShrinkwrapLive}
+            onApplyShrinkwrap={handleApplyShrinkwrap}
+            onApplyAllModifiers={handleApplyAllModifiers}
+            onImportReferenceFile={handleImportReferenceFile}
+            onAddSampleBlueprint={handleAddSampleBlueprint}
+            onUpdateReference={handleUpdateReference}
+            onRemoveReference={handleRemoveReference}
+            onUpdatePaintSettings={(patch) =>
+              setPaintSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onAutoUnwrap={handleAutoUnwrap}
+            onCommitTexture={handleCommitTexture}
+            onResetTexture={handleResetTexture}
+            onDownloadTexture={handleDownloadTexture}
+            onSelectObject={(id) => {
+              setActiveObjectId(id);
+              setSelectedVerts([]);
+              setSelectedEdges([]);
+              setSelectedFaces([]);
+            }}
+            onUpdateObject={handleUpdateObject}
+            onDeleteObject={handleDeleteObject}
+            onResetScene={handleResetScene}
+            vertexDisplay={vertexDisplay}
+            onUpdateVertexDisplay={(patch) =>
+              setVertexDisplay((prev) => ({ ...prev, ...patch }))
+            }
+          />
+        )}
+      </BottomDock>
+    </div>
+  );
 }
