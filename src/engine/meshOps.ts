@@ -972,7 +972,7 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
   if (aForward >= 0 && bForward >= 0) {
     first = faceA; second = faceB; from = a; to = b;
   } else if (aReverse >= 0 && bReverse >= 0) {
-    first = faceB; second = faceA; from = b; to = a;
+    first = faceB; second = faceA; from = a; to = b;
   } else return false;
 
   const pathFrom = (face: MeshFace, startVertex: number) => {
@@ -1016,7 +1016,7 @@ export function dissolveVerticesFromMesh(mesh: MeshData, vertexIds: number[]): M
   const next = cloneMeshData(mesh);
   for (const vertexId of vertexIds) {
     const incident = next.faces.filter((face) => face.vertIds.includes(vertexId));
-    if (incident.length < 2) continue;
+    if (incident.length === 0) continue;
     const edgeCounts = new Map<EdgeKey, { a: number; b: number; count: number }>();
     for (const face of incident) {
       for (let i = 0; i < face.vertIds.length; i++) {

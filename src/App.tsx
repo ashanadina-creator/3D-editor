@@ -481,6 +481,7 @@ export default function App() {
     (mode: SelectionMode) => {
       setBridgeSession(null);
       setLoopCutSession(null);
+      setDeleteBrushMode(false);
       setOpenToolSettings(null);
       setPendingTransformMode(null);
       setLoopCutPickMode(false);
@@ -1032,7 +1033,6 @@ export default function App() {
     if (!activeObject || !deleteBrushMode) return;
     const nextMesh = deleteSelectionFromMesh(activeObject.mesh, selectionMode, verts, edges, faces);
     applyMeshDeletion(nextMesh, 'Elemen pada sapuan brush dihapus');
-    setDeleteBrushMode(false);
   }, [activeObject, deleteBrushMode, selectionMode, applyMeshDeletion]);
 
   const handleDeleteSelected = useCallback(() => {
@@ -1951,7 +1951,10 @@ export default function App() {
         smearSettings={smearSettings}
         vertexDisplay={vertexDisplay}
         onChangeTransformMode={handleChangeTransformMode}
-        onChangeSelectionToolMode={setSelectionToolMode}
+        onChangeSelectionToolMode={(mode) => {
+          setSelectionToolMode(mode);
+          if (mode !== 'brush') setDeleteBrushMode(false);
+        }}
         onToggleAutoSelectBeforeTransform={() =>
           setAutoSelectBeforeTransform((enabled) => !enabled)
         }
