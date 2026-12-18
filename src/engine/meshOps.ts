@@ -1051,7 +1051,8 @@ export function dissolveVerticesFromMesh(mesh: MeshData, vertexIds: number[]): M
     }
     const isClosed = ordered.length >= 3 &&
       (adjacency.get(ordered[0]) ?? []).includes(ordered[ordered.length - 1]);
-    if (isClosed && ordered.length === boundary.length) {
+    const boundaryLoop = ordered.filter((id) => id !== vertexId);
+    if (isClosed && ordered.length === boundary.length && boundaryLoop.length >= 3) {
       const uvByVertex = new Map<number, [number, number]>();
       for (const face of incident) {
         if (face.uvs && face.uvs.length === face.vertIds.length) {
@@ -1062,9 +1063,9 @@ export function dissolveVerticesFromMesh(mesh: MeshData, vertexIds: number[]): M
       }
       const merged: MeshFace = {
         id: incident[0].id,
-        vertIds: ordered,
-        uvs: ordered.every((id) => uvByVertex.has(id))
-          ? ordered.map((id) => uvByVertex.get(id)!)
+        vertIds: boundaryLoop,
+        uvs: boundaryLoop.every((id) => uvByVertex.has(id))
+          ? boundaryLoop.map((id) => uvByVertex.get(id)!)
           : undefined,
       };
       const incidentIds = new Set(incident.map((face) => face.id));
