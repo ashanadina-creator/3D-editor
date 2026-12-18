@@ -29,6 +29,36 @@ export function getFaceMap(mesh: MeshData): Map<number, MeshFace> {
   return map;
 }
 
+export function findEdgeRingFromEdges(mesh: MeshData, edgeKeys: EdgeKey[]): EdgeKey[] {
+  const edgeMap = getEdgeMap(mesh);
+  const faceMap = getFaceMap(mesh);
+  const ring = new Set<EdgeKey>(edgeKeys.filter((key) => edgeMap.has(key)));
+  const queue = Array.from(ring);
+
+  // Walk through quad faces by repeatedly taking the edge opposite the
+  // current edge. This produces an edge ring, not an edge loop.
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const current = edgeMap.get(queue[cursor]);
+    if (!current) continue;
+    for (const faceId of current.faceIds) {
+      const face = faceMap.get(faceId);
+      if (!face || face.vertIds.length !== 4) continue;
+      for (let i = 0; i < 4; i++) {
+        const a = face.vertIds[i];
+        const b = face.vertIds[(i + 1) % 4];
+        if (makeEdgeKey(a, b) !== current.key) continue;
+        const opposite = makeEdgeKey(face.vertIds[(i + 2) % 4], face.vertIds[(i + 3) % 4]);
+        if (edgeMap.has(opposite) && !ring.has(opposite)) {
+          ring.add(opposite);
+          queue.push(opposite);
+        }
+        break;
+      }
+    }
+  }
+  return Array.from(ring);
+}
+
 export function findEdgeRingFromVertices(mesh: MeshData, vertexIds: number[]): EdgeKey[] {
   const selected = new Set<EdgeKey>();
   const edgeMap = getEdgeMap(mesh);
