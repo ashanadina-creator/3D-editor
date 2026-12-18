@@ -113,13 +113,22 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const existing = objects.filter(object => !!object.textureDataUrl);
     if (!existing.length) return;
     setImageBlocks(current => {
+      let changed = false;
       const next = [...current];
       existing.forEach(object => {
-        if (!next.some(block => block.dataUrl === object.textureDataUrl)) {
-          next.push({ id: 'image-' + object.id, name: object.name + ' Image', dataUrl: object.textureDataUrl!, width: 1024, height: 1024 });
+        const id = 'image-' + object.id;
+        const byId = next.findIndex(block => block.id === id);
+        if (byId >= 0) {
+          if (next[byId].dataUrl !== object.textureDataUrl) {
+            next[byId] = { ...next[byId], dataUrl: object.textureDataUrl! };
+            changed = true;
+          }
+        } else if (!next.some(block => block.dataUrl === object.textureDataUrl)) {
+          next.push({ id, name: object.name + ' Image', dataUrl: object.textureDataUrl!, width: 1024, height: 1024 });
+          changed = true;
         }
       });
-      return next;
+      return changed ? next : current;
     });
   }, [objects]);
 
@@ -283,16 +292,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const saveActiveLayer = () => {
     const canvas = paintCanvasRef.current;
-    if (!canvas || !selectedLayerId) return;
+    if (!canvas || !selectedLayerId || !activeObject) return;
     const dataUrl = canvas.toDataURL('image/png');
     setLayers(current => {
       const next = current.map(item => item.id === selectedLayerId ? { ...item, dataUrl } : item);
-      try {
-        if (activeObject) localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(next));
-      } catch { /* storage quota */ }
+      try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(next)); } catch { /* storage quota */ }
       return next;
     });
-    if (activeObject) onCommitTexture(activeObject.id, dataUrl);
+    const blockId = selectedImageBlockId || 'image-' + activeObject.id;
+    setImageBlocks(current => {
+      const existing = current.find(block => block.id === blockId);
+      const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
+      return existing
+        ? current.map(block => block.id === blockId ? record : block)
+        : [...current, record];
+    });
+    setSelectedImageBlockId(blockId);
+    onCommitTexture(activeObject.id, dataUrl);
   };
 
   // Draw UV wireframe overlay on separate non-exported canvas
@@ -804,6 +820,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
                     <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
                     <span className="min-w-0 flex-1"><span className="block truncate text-slate-100">{block.name}</span><span className="text-[10px] text-slate-500">{block.width} × {block.height}</span></span>
+                    <span role="button" aria-label={'Hapus ' + block.name} title="Hapus datablock" onClick={event => { event.stopPropagation(); if (!window.confirm('Hapus image datablock ini?')) return; setImageBlocks(current => current.filter(item => item.id !== block.id)); if (selectedImageBlockId === block.id) setSelectedImageBlockId(null); }} className="p-2 rounded-md text-red-300 hover:bg-red-500/15"><Trash2 className="w-4 h-4"/></span>
                   </button>)}
                   {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
                 </div>
