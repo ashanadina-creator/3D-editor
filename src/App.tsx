@@ -49,6 +49,7 @@ import {
   ReferencePlaneType,
   SceneObject,
   SelectionMode,
+  SelectionToolMode,
   ShadingMode,
   ShrinkwrapModifierConfig,
   SmearSettings,
@@ -63,6 +64,7 @@ import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
+const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
 
 function createDefaultMirror(): MirrorConfig {
   return {
@@ -137,6 +139,38 @@ export default function App() {
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? 'obj-1');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  const [selectionToolMode, setSelectionToolMode] = useState<SelectionToolMode>(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { selectionToolMode?: SelectionToolMode };
+        if (
+          parsed.selectionToolMode === 'single' ||
+          parsed.selectionToolMode === 'rectangle' ||
+          parsed.selectionToolMode === 'brush'
+        ) {
+          return parsed.selectionToolMode;
+        }
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return 'single';
+  });
+  const [autoSelectBeforeTransform, setAutoSelectBeforeTransform] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { autoSelectBeforeTransform?: boolean };
+        if (typeof parsed.autoSelectBeforeTransform === 'boolean') {
+          return parsed.autoSelectBeforeTransform;
+        }
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return true;
+  });
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
 
@@ -235,6 +269,17 @@ export default function App() {
     }
   }, [vertexDisplay]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SELECTION_SETTINGS_STORAGE_KEY,
+        JSON.stringify({ selectionToolMode, autoSelectBeforeTransform })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [selectionToolMode, autoSelectBeforeTransform]);
+
   const activeObject = useMemo(
     () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
     [objects, activeObjectId]
@@ -303,26 +348,54 @@ export default function App() {
     [bridgeSession, loopCutSession, objects, pushHistory]
   );
 
-  const handleChangeSelectionMode = useCallback((mode: SelectionMode) => {
-    setBridgeSession(null);
-    setLoopCutSession(null);
-    setOpenToolSettings(null);
-    setLoopCutPickMode(false);
-    setEditMirrorPlane(false);
-    setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
-    if (mode === 'object') {
-      setTransformMode((current) =>
-        current === 'extrude' || current === 'smear' ? 'translate' : current
-      );
-    }
-    setSelectionMode(mode);
-    setSelectedVerts([]);
-    setSelectedEdges([]);
-    setSelectedFaces([]);
-  }, []);
+  const handleChangeSelectionMode = useCallback(
+    (mode: SelectionMode) => {
+      setBridgeSession(null);
+      setLoopCutSession(null);
+      setOpenToolSettings(null);
+      setLoopCutPickMode(false);
+      setEditMirrorPlane(false);
+      setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+      if (mode === 'object') {
+        setTransformMode((current) =>
+          current === 'extrude' || current === 'smear' ? 'translate' : current
+        );
+      } else if (
+        autoSelectBeforeTransform &&
+        (transformMode === 'translate' ||
+          transformMode === 'rotate' ||
+          transformMode === 'scale')
+      ) {
+        setTransformMode('select');
+      }
+      setSelectionMode(mode);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+    },
+    [autoSelectBeforeTransform, transformMode]
+  );
 
   const handleChangeTransformMode = useCallback(
     (mode: TransformMode) => {
+      const hasComponentSelection =
+        selectionMode === 'vertex'
+          ? selectedVerts.length > 0
+          : selectionMode === 'edge'
+          ? selectedEdges.length > 0
+          : selectionMode === 'face'
+          ? selectedFaces.length > 0
+          : true;
+      if (
+        autoSelectBeforeTransform &&
+        selectionMode !== 'object' &&
+        !hasComponentSelection &&
+        (mode === 'translate' || mode === 'rotate' || mode === 'scale')
+      ) {
+        setTransformMode('select');
+        showToast('Pilih vertex, edge, atau face terlebih dahulu');
+        return;
+      }
       setLoopCutPickMode(false);
       setEditMirrorPlane(false);
       setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
@@ -350,7 +423,14 @@ export default function App() {
         showToast('Smear aktif · Tahan lama tombol Smear untuk pengaturan');
       }
     },
-    [selectionMode, selectedFaces.length, selectedEdges.length, showToast]
+    [
+      autoSelectBeforeTransform,
+      selectionMode,
+      selectedVerts.length,
+      selectedEdges.length,
+      selectedFaces.length,
+      showToast,
+    ]
   );
 
   const handleLiveMeshChange = useCallback(
@@ -667,6 +747,12 @@ export default function App() {
       setEditMirrorPlane(false);
       setLoopCutPickMode(false);
       setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+
+      if (tab === 'select') {
+        setTransformMode('select');
+        setOpenToolSettings('select');
+        return;
+      }
 
       if (tab === 'smear') {
         setTransformMode('smear');
@@ -1496,6 +1582,7 @@ export default function App() {
           objects={objects}
           activeObjectId={activeObject?.id ?? ''}
           selectionMode={selectionMode}
+          selectionToolMode={selectionToolMode}
           transformMode={transformMode}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
@@ -1619,6 +1706,8 @@ export default function App() {
 
       <BottomDock
         selectionMode={selectionMode}
+        selectionToolMode={selectionToolMode}
+        autoSelectBeforeTransform={autoSelectBeforeTransform}
         transformMode={transformMode}
         multiSelect={multiSelect}
         loopSelect={loopSelect}
@@ -1638,6 +1727,10 @@ export default function App() {
         smearSettings={smearSettings}
         vertexDisplay={vertexDisplay}
         onChangeTransformMode={handleChangeTransformMode}
+        onChangeSelectionToolMode={setSelectionToolMode}
+        onToggleAutoSelectBeforeTransform={() =>
+          setAutoSelectBeforeTransform((enabled) => !enabled)
+        }
         onOpenToolSettings={handleOpenToolSettings}
         onUpdateSmearSettings={(patch) =>
           setSmearSettings((prev) => ({ ...prev, ...patch }))

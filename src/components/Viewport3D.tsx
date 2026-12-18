@@ -34,6 +34,7 @@ import {
   ReferenceImage,
   SceneObject,
   SelectionMode,
+  SelectionToolMode,
   ShadingMode,
   SmearSettings,
   TransformMode,
@@ -53,6 +54,7 @@ interface Viewport3DProps {
   objects: SceneObject[];
   activeObjectId: string;
   selectionMode: SelectionMode;
+  selectionToolMode: SelectionToolMode;
   transformMode: TransformMode;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
@@ -185,6 +187,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
   function Viewport3D(props, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const smearRingRef = useRef<HTMLDivElement | null>(null);
+    const selectionRectRef = useRef<HTMLDivElement | null>(null);
+    const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
@@ -1034,6 +1038,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let downTime = 0;
       let activePointers = 0;
       let multiTouchOccurred = false;
+      let selectionGesture: {
+        pointerId: number;
+        mode: Exclude<SelectionToolMode, 'single'>;
+        startX: number;
+        startY: number;
+        previousOrbitEnabled: boolean;
+        didApply: boolean;
+        verts: Set<number>;
+        edges: Set<EdgeKey>;
+        faces: Set<number>;
+      } | null = null;
       const raycaster = new THREE.Raycaster();
       const pointerNdc = new THREE.Vector2();
       const drawPlane = new THREE.Plane();
@@ -1147,6 +1162,192 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             cloneMeshData(workingMesh)
           );
         }
+      };
+
+      const collectSelectionArea = (
+        px: number,
+        py: number,
+        radius: number,
+        bounds?: { left: number; top: number; right: number; bottom: number }
+      ) => {
+        const p = propsRef.current;
+        const result = {
+          verts: new Set<number>(),
+          edges: new Set<EdgeKey>(),
+          faces: new Set<number>(),
+          objectIds: new Set<string>(),
+        };
+        const isInside = (x: number, y: number) =>
+          bounds
+            ? x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom
+            : Math.hypot(x - px, y - py) <= radius;
+        const project = (pos: Vec3) => {
+          const projected = new THREE.Vector3(pos[0], pos[1], pos[2]).project(
+            runtime.activeCamera
+          );
+          if (projected.z < -1 || projected.z > 1) return null;
+          return {
+            x: ((projected.x + 1) / 2) * rectWidth,
+            y: ((-projected.y + 1) / 2) * rectHeight,
+          };
+        };
+        const canvasRect = renderer.domElement.getBoundingClientRect();
+        const rectWidth = canvasRect.width;
+        const rectHeight = canvasRect.height;
+
+        if (p.selectionMode === 'object') {
+          for (const obj of p.objects) {
+            if (!obj.visible) continue;
+            const projectedVerts = obj.mesh.vertices
+              .map((vertex) => project(vertex.pos))
+              .filter((point): point is { x: number; y: number } => point !== null);
+            let intersectsBounds = false;
+            if (bounds && projectedVerts.length > 0) {
+              let minX = Infinity;
+              let minY = Infinity;
+              let maxX = -Infinity;
+              let maxY = -Infinity;
+              for (const point of projectedVerts) {
+                minX = Math.min(minX, point.x);
+                minY = Math.min(minY, point.y);
+                maxX = Math.max(maxX, point.x);
+                maxY = Math.max(maxY, point.y);
+              }
+              intersectsBounds =
+                maxX >= bounds.left &&
+                minX <= bounds.right &&
+                maxY >= bounds.top &&
+                minY <= bounds.bottom;
+            }
+            if (
+              projectedVerts.some((point) => isInside(point.x, point.y)) ||
+              intersectsBounds
+            ) {
+              result.objectIds.add(obj.id);
+            }
+          }
+          return result;
+        }
+
+        const activeObj = p.objects.find((obj) => obj.id === p.activeObjectId);
+        if (!activeObj?.visible) return result;
+        const mirrorEval = runtime.mirrorEvalByObj.get(activeObj.id);
+        const hasMirror = Boolean(
+          mirrorEval &&
+            activeObj.mirror.enabled &&
+            (activeObj.mirror.axisX || activeObj.mirror.axisY || activeObj.mirror.axisZ)
+        );
+        const candidateMesh: MeshData =
+          hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh;
+        const originalEdges = getEdgeMap(activeObj.mesh);
+
+        if (p.selectionMode === 'vertex') {
+          for (const vertex of candidateMesh.vertices) {
+            const point = project(vertex.pos);
+            if (!point || !isInside(point.x, point.y)) continue;
+            let originalId = vertex.id;
+            if (hasMirror && mirrorEval) {
+              const origin = mirrorEval.vertOrigins.get(vertex.id);
+              if (!origin || origin.origVertId === null) continue;
+              originalId = origin.origVertId;
+            }
+            result.verts.add(originalId);
+          }
+        } else if (p.selectionMode === 'edge') {
+          const vertices = getVertMap(candidateMesh);
+          for (const edge of getEdgeMap(candidateMesh).values()) {
+            const a = vertices.get(edge.a);
+            const b = vertices.get(edge.b);
+            if (!a || !b) continue;
+            const pointA = project(a.pos);
+            const pointB = project(b.pos);
+            if (!pointA || !pointB) continue;
+            const matches = bounds
+              ? isInside((pointA.x + pointB.x) / 2, (pointA.y + pointB.y) / 2)
+              : distPointToSegment2D(
+                  px,
+                  py,
+                  pointA.x,
+                  pointA.y,
+                  pointB.x,
+                  pointB.y
+                ) <= radius;
+            if (!matches) continue;
+            let originalKey = edge.key;
+            if (hasMirror && mirrorEval) {
+              const originA = mirrorEval.vertOrigins.get(edge.a);
+              const originB = mirrorEval.vertOrigins.get(edge.b);
+              if (
+                !originA ||
+                !originB ||
+                originA.origVertId === null ||
+                originB.origVertId === null
+              ) {
+                continue;
+              }
+              originalKey = makeEdgeKey(originA.origVertId, originB.origVertId);
+            }
+            if (originalEdges.has(originalKey)) {
+              result.edges.add(originalKey);
+            }
+          }
+        } else {
+          const vertices = getVertMap(candidateMesh);
+          for (const face of candidateMesh.faces) {
+            const points: Vec3[] = [];
+            for (const id of face.vertIds) {
+              const vertex = vertices.get(id);
+              if (vertex) points.push(vertex.pos);
+            }
+            if (points.length === 0) continue;
+            const center: Vec3 = [
+              points.reduce((sum: number, point: Vec3) => sum + point[0], 0) / points.length,
+              points.reduce((sum: number, point: Vec3) => sum + point[1], 0) / points.length,
+              points.reduce((sum: number, point: Vec3) => sum + point[2], 0) / points.length,
+            ];
+            const screenPoint = project(center);
+            if (!screenPoint || !isInside(screenPoint.x, screenPoint.y)) continue;
+            const origin = hasMirror && mirrorEval
+              ? mirrorEval.faceOrigins.get(face.id)
+              : undefined;
+            result.faces.add(origin?.origFaceId ?? face.id);
+          }
+        }
+        return result;
+      };
+
+      const mergeSelectionArea = (
+        gesture: NonNullable<typeof selectionGesture>,
+        px: number,
+        py: number,
+        radius: number,
+        bounds?: { left: number; top: number; right: number; bottom: number }
+      ) => {
+        const p = propsRef.current;
+        const result = collectSelectionArea(px, py, radius, bounds);
+        if (p.selectionMode === 'object') {
+          const objectId = Array.from(result.objectIds).at(-1);
+          if (objectId) p.onSelectObject(objectId);
+          return;
+        }
+        let changed = !gesture.didApply;
+        gesture.didApply = true;
+        const addIfMissing = <T,>(set: Set<T>, values: Set<T>) => {
+          values.forEach((value) => {
+            if (set.has(value)) return;
+            set.add(value);
+            changed = true;
+          });
+        };
+        addIfMissing(gesture.verts, result.verts);
+        addIfMissing(gesture.edges, result.edges);
+        addIfMissing(gesture.faces, result.faces);
+        if (!changed) return;
+        p.onUpdateSelection(
+          Array.from(gesture.verts),
+          Array.from(gesture.edges),
+          Array.from(gesture.faces)
+        );
       };
 
       const onPointerDown = (e: PointerEvent) => {
@@ -1319,6 +1520,57 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             updateSmearRing(true, px, py);
           }
         }
+
+        const selectProps = propsRef.current;
+        const selectRect = renderer.domElement.getBoundingClientRect();
+        const selectX = e.clientX - selectRect.left;
+        const selectY = e.clientY - selectRect.top;
+        if (
+          e.isPrimary &&
+          selectProps.transformMode === 'select' &&
+          selectProps.selectionToolMode !== 'single' &&
+          !selectProps.drawMode &&
+          !selectProps.paintSettings.enabled &&
+          !selectProps.editMirrorPlane &&
+          !selectProps.loopCutPickMode &&
+          !transform.dragging &&
+          activePointers === 1 &&
+          (e.pointerType !== 'mouse' || e.button === 0)
+        ) {
+          const gesture = {
+            pointerId: e.pointerId,
+            mode: selectProps.selectionToolMode,
+            startX: selectX,
+            startY: selectY,
+            previousOrbitEnabled: orbit.enabled,
+            didApply: false,
+            verts: new Set(selectProps.multiSelect || e.shiftKey ? selectProps.selectedVerts : []),
+            edges: new Set(selectProps.multiSelect || e.shiftKey ? selectProps.selectedEdges : []),
+            faces: new Set(selectProps.multiSelect || e.shiftKey ? selectProps.selectedFaces : []),
+          };
+          selectionGesture = gesture;
+          orbit.enabled = false;
+          renderer.domElement.setPointerCapture(e.pointerId);
+          if (selectProps.selectionToolMode === 'rectangle' && selectionRectRef.current) {
+            const rectOverlay = selectionRectRef.current;
+            rectOverlay.style.left = `${selectX}px`;
+            rectOverlay.style.top = `${selectY}px`;
+            rectOverlay.style.width = '0px';
+            rectOverlay.style.height = '0px';
+            rectOverlay.style.opacity = '1';
+          }
+          if (selectProps.selectionToolMode === 'brush') {
+            const radius = 28;
+            if (brushSelectRingRef.current) {
+              brushSelectRingRef.current.style.left = `${selectX - radius}px`;
+              brushSelectRingRef.current.style.top = `${selectY - radius}px`;
+              brushSelectRingRef.current.style.opacity = '1';
+            }
+            mergeSelectionArea(gesture, selectX, selectY, radius);
+          }
+          e.preventDefault();
+          return;
+        }
       };
 
       const onPointerMove = (e: PointerEvent) => {
@@ -1326,6 +1578,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const rect = renderer.domElement.getBoundingClientRect();
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
+
+        if (p.selectionToolMode === 'brush' && p.transformMode === 'select') {
+          const radius = 28;
+          if (brushSelectRingRef.current && !selectionGesture) {
+            brushSelectRingRef.current.style.left = `${px - radius}px`;
+            brushSelectRingRef.current.style.top = `${py - radius}px`;
+            brushSelectRingRef.current.style.opacity = '1';
+          }
+        } else if (brushSelectRingRef.current && !selectionGesture) {
+          brushSelectRingRef.current.style.opacity = '0';
+        }
 
         if (drawPointerId === e.pointerId && drawStart) {
           pointerNdc.x = (px / rect.width) * 2 - 1;
@@ -1335,6 +1598,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (point) {
             updateDrawPreview(point);
             requestRender();
+          }
+          return;
+        }
+
+        if (selectionGesture?.pointerId === e.pointerId) {
+          const gesture = selectionGesture;
+          const dx = px - gesture.startX;
+          const dy = py - gesture.startY;
+          if (gesture.mode === 'rectangle') {
+            const overlay = selectionRectRef.current;
+            if (overlay) {
+              overlay.style.left = `${Math.min(gesture.startX, px)}px`;
+              overlay.style.top = `${Math.min(gesture.startY, py)}px`;
+              overlay.style.width = `${Math.abs(dx)}px`;
+              overlay.style.height = `${Math.abs(dy)}px`;
+            }
+          } else {
+            const radius = 28;
+            if (brushSelectRingRef.current) {
+              brushSelectRingRef.current.style.left = `${px - radius}px`;
+              brushSelectRingRef.current.style.top = `${py - radius}px`;
+              brushSelectRingRef.current.style.opacity = '1';
+            }
+            mergeSelectionArea(selectionGesture, px, py, radius);
           }
           return;
         }
@@ -1557,6 +1844,26 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           drawPreview.visible = false;
           requestRender();
           return;
+        }
+        if (selectionGesture?.pointerId === e.pointerId) {
+          const gesture = selectionGesture;
+          selectionGesture = null;
+          orbit.enabled = gesture.previousOrbitEnabled;
+          const canvasRect = renderer.domElement.getBoundingClientRect();
+          const endX = e.clientX - canvasRect.left;
+          const endY = e.clientY - canvasRect.top;
+          const moveDist = Math.hypot(endX - gesture.startX, endY - gesture.startY);
+          if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
+          if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
+          if (gesture.mode === 'brush') return;
+          if (moveDist > 6) {
+            const left = Math.min(gesture.startX, endX);
+            const top = Math.min(gesture.startY, endY);
+            const right = Math.max(gesture.startX, endX);
+            const bottom = Math.max(gesture.startY, endY);
+            mergeSelectionArea(gesture, left, top, 0, { left, top, right, bottom });
+            return;
+          }
         }
         if (propsRef.current.drawMode) return;
         if (runtime.smearState.active) {
@@ -1819,6 +2126,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerCancel = () => {
         activePointers = 0;
+        if (selectionGesture) {
+          orbit.enabled = selectionGesture.previousOrbitEnabled;
+          selectionGesture = null;
+        }
+        if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
+        if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
         drawStart = null;
         drawPointerId = null;
         drawPreview.visible = false;
@@ -2549,6 +2862,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">
         <div ref={containerRef} className="w-full h-full" />
+        <div
+          ref={selectionRectRef}
+          className="pointer-events-none absolute z-10 border border-sky-300 bg-sky-400/15 opacity-0"
+        />
+        <div
+          ref={brushSelectRingRef}
+          className="pointer-events-none absolute z-10 w-14 h-14 rounded-full border-2 border-sky-300 bg-sky-400/10 opacity-0"
+        />
         <div
           ref={smearRingRef}
           className="pointer-events-none absolute top-0 left-0 z-10 rounded-full border-2 border-cyan-400/80 bg-cyan-400/10 opacity-0 transition-opacity duration-75"

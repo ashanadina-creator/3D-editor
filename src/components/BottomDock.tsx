@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCw,
   Scissors,
+  SquareDashedMousePointer,
   SlidersHorizontal,
   Spline,
   SplitSquareVertical,
@@ -27,6 +28,7 @@ import {
   BridgeSettings,
   LoopCutSettings,
   SelectionMode,
+  SelectionToolMode,
   SmearSettings,
   SubdivideToolSettings,
   TransformMode,
@@ -34,13 +36,15 @@ import {
 } from '../engine/types';
 import { DrawerTab } from './DrawerPanels';
 
-export type ToolSettingsTab = 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex';
+export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
 
 interface BottomDockProps {
   selectionMode: SelectionMode;
+  selectionToolMode: SelectionToolMode;
+  autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
   multiSelect: boolean;
   loopSelect: boolean;
@@ -60,6 +64,8 @@ interface BottomDockProps {
   smearSettings: SmearSettings;
   vertexDisplay: VertexDisplaySettings;
   onChangeTransformMode: (m: TransformMode) => void;
+  onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
+  onToggleAutoSelectBeforeTransform: () => void;
   onOpenToolSettings: (tab: ToolSettingsTab | null) => void;
   onUpdateSmearSettings: (patch: Partial<SmearSettings>) => void;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
@@ -86,6 +92,8 @@ interface BottomDockProps {
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   selectionMode,
+  selectionToolMode,
+  autoSelectBeforeTransform,
   transformMode,
   multiSelect,
   loopSelect,
@@ -105,6 +113,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   smearSettings,
   vertexDisplay,
   onChangeTransformMode,
+  onChangeSelectionToolMode,
+  onToggleAutoSelectBeforeTransform,
   onOpenToolSettings,
   onUpdateSmearSettings,
   onUpdateVertexDisplay,
@@ -221,6 +231,67 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   return (
     <div className="w-full z-30 shrink-0 flex flex-col">
+      {openToolSettings === 'select' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-sky-300">
+                Mode Seleksi
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenToolSettings(null)}
+                aria-label="Tutup pengaturan seleksi"
+                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                { id: 'single', label: 'Satu-satu', icon: <MousePointer className="w-4 h-4" /> },
+                { id: 'rectangle', label: 'Rectangle', icon: <SquareDashedMousePointer className="w-4 h-4" /> },
+                { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+              ] as { id: SelectionToolMode; label: string; icon: React.ReactNode }[]).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  aria-pressed={selectionToolMode === mode.id}
+                  onClick={() => onChangeSelectionToolMode(mode.id)}
+                  className={`min-h-[44px] px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    selectionToolMode === mode.id
+                      ? 'bg-sky-500 text-slate-950 border-sky-400'
+                      : 'bg-[#262b38] text-slate-300 border-white/10'
+                  }`}
+                >
+                  {mode.icon}
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoSelectBeforeTransform}
+              onClick={onToggleAutoSelectBeforeTransform}
+              className="w-full min-h-[38px] px-2 flex items-center justify-between text-xs text-slate-200"
+            >
+              <span>Otomatis ke Select sebelum Move/Rotate/Scale</span>
+              <span
+                className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+                  autoSelectBeforeTransform ? 'bg-sky-500' : 'bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                    autoSelectBeforeTransform ? 'translate-x-4' : ''
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
       {/* Bridge Tool Settings Panel (shown ONLY on long-press hold) */}
       {openToolSettings === 'bridge' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
@@ -675,7 +746,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 : 'bg-sky-500 text-slate-950 font-semibold';
             const holdHandlers = makeHoldHandlers(
               () => onChangeTransformMode(tool.id),
-              tool.id === 'smear' ? () => onOpenToolSettings('smear') : undefined
+              tool.id === 'smear'
+                ? () => onOpenToolSettings('smear')
+                : tool.id === 'select'
+                ? () => onOpenToolSettings('select')
+                : undefined
             );
             return (
               <button
@@ -684,6 +759,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 title={
                   tool.id === 'smear'
                     ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
+                    : tool.id === 'select'
+                    ? 'Ketuk untuk Select · Tahan lama untuk mode seleksi'
                     : undefined
                 }
                 {...holdHandlers}
