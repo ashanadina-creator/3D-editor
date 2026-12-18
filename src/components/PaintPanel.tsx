@@ -72,6 +72,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [selectedLayerId, setSelectedLayerId] = useState('base');
   const [layersObjectId, setLayersObjectId] = useState<string | null>(null);
   const [imageBlocks, setImageBlocks] = useState<{id:string;name:string;dataUrl:string;width:number;height:number}[]>([]);
+  const [imageBlocksLoaded, setImageBlocksLoaded] = useState(false);
   const [clipboardImage, setClipboardImage] = useState<string | null>(null);
   const [selectedImageBlockId, setSelectedImageBlockId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -96,11 +97,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
       if (Array.isArray(stored)) setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
     } catch { setImageBlocks([]); }
+    setImageBlocksLoaded(true);
   }, []);
 
   useEffect(() => {
+    if (!imageBlocksLoaded) return;
     try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
-  }, [imageBlocks]);
+  }, [imageBlocks, imageBlocksLoaded]);
 
   useEffect(() => {
     const existing = objects.filter(object => !!object.textureDataUrl);
