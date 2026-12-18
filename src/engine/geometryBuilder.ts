@@ -127,49 +127,31 @@ export function buildThreeGeometries(
   solidGeo.computeBoundingSphere();
 
   const wirePositions: number[] = [];
+  const wireColors: number[] = [];
   const selEdgeSet = new Set(selectedEdgeKeys);
-  const selEdgePositions: number[] = [];
 
   for (const edge of edgeMap.values()) {
     const vA = vertMap.get(edge.a);
     const vB = vertMap.get(edge.b);
     if (!vA || !vB) continue;
     wirePositions.push(
-      vA.pos[0],
-      vA.pos[1],
-      vA.pos[2],
-      vB.pos[0],
-      vB.pos[1],
-      vB.pos[2]
+      vA.pos[0], vA.pos[1], vA.pos[2],
+      vB.pos[0], vB.pos[1], vB.pos[2]
     );
-    if (selEdgeSet.has(edge.key)) {
-      // Lift selected edges slightly along their adjacent surface normal.
-      // This avoids depth-buffer fighting with the solid mesh so the highlight
-      // remains visible in the viewport.
-      const adjacentFaces = edge.faceIds
-        .map((faceId) => mesh.faces.find((face) => face.id === faceId))
-        .filter((face): face is MeshData['faces'][number] => Boolean(face));
-      const normal = new THREE.Vector3();
-      for (const face of adjacentFaces) {
-        const faceNormal = computeFaceNormal(face, vertMap);
-        normal.add(new THREE.Vector3(faceNormal[0], faceNormal[1], faceNormal[2]));
-      }
-      if (normal.lengthSq() > 1e-8) normal.normalize();
-      else normal.set(0, 1, 0);
-      const offset = 0.012;
-      selEdgePositions.push(
-        vA.pos[0] + normal.x * offset,
-        vA.pos[1] + normal.y * offset,
-        vA.pos[2] + normal.z * offset,
-        vB.pos[0] + normal.x * offset,
-        vB.pos[1] + normal.y * offset,
-        vB.pos[2] + normal.z * offset
-      );
-    }
+    // Store selection color on the existing edge vertices; no duplicate
+    // highlight geometry or offset copy is needed.
+    const edgeColor = selEdgeSet.has(edge.key)
+      ? new THREE.Color(0xffc247)
+      : new THREE.Color(0x1e293b);
+    wireColors.push(
+      edgeColor.r, edgeColor.g, edgeColor.b,
+      edgeColor.r, edgeColor.g, edgeColor.b
+    );
   }
 
   const wireGeo = new THREE.BufferGeometry();
   wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wirePositions, 3));
+  wireGeo.setAttribute('color', new THREE.Float32BufferAttribute(wireColors, 3));
 
   const selectedFaceGeo = new THREE.BufferGeometry();
   selectedFaceGeo.setAttribute(
@@ -178,10 +160,7 @@ export function buildThreeGeometries(
   );
 
   const selectedEdgeGeo = new THREE.BufferGeometry();
-  selectedEdgeGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(selEdgePositions, 3)
-  );
+  selectedEdgeGeo.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
 
   return {
     solidGeo,
