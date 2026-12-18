@@ -261,6 +261,12 @@ export default function App() {
   const [orbitLocked, setOrbitLocked] = useState(false);
   const [navigationOnly, setNavigationOnly] = useState(false);
   const [deleteBrushMode, setDeleteBrushMode] = useState(false);
+  const selectionToolModeBeforeDeleteBrushRef = useRef<SelectionToolMode | null>(null);
+  const restoreSelectionToolModeAfterDeleteBrush = useCallback(() => {
+    const previousMode = selectionToolModeBeforeDeleteBrushRef.current;
+    if (previousMode) setSelectionToolMode(previousMode);
+    selectionToolModeBeforeDeleteBrushRef.current = null;
+  }, []);
 
   const [selectedVerts, setSelectedVerts] = useState<number[]>([]);
   const [selectedEdges, setSelectedEdges] = useState<EdgeKey[]>([]);
@@ -544,6 +550,7 @@ export default function App() {
     (mode: SelectionMode) => {
       setBridgeSession(null);
       setLoopCutSession(null);
+      if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
       setOpenToolSettings(null);
       setPendingTransformMode(null);
@@ -567,13 +574,13 @@ export default function App() {
       setSelectedEdges([]);
       setSelectedFaces([]);
     },
-    [autoSelectBeforeTransform, transformMode]
+    [autoSelectBeforeTransform, transformMode, deleteBrushMode, restoreSelectionToolModeAfterDeleteBrush]
   );
 
   const handleChangeTransformMode = useCallback(
     (mode: TransformMode) => {
+      if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
-      setSelectionToolMode('single');
       const hasComponentSelection =
         selectionMode === 'vertex'
           ? selectedVerts.length > 0
@@ -627,6 +634,8 @@ export default function App() {
       selectedEdges.length,
       selectedFaces.length,
       showToast,
+      deleteBrushMode,
+      restoreSelectionToolModeAfterDeleteBrush,
     ]
   );
 
@@ -1117,6 +1126,7 @@ export default function App() {
   }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
 
   const handleStartDeleteBrush = useCallback(() => {
+    if (!deleteBrushMode) selectionToolModeBeforeDeleteBrushRef.current = selectionToolMode;
     setDeleteBrushMode(true);
     setSelectionToolMode('brush');
     setTransformMode('select');
@@ -1125,14 +1135,14 @@ export default function App() {
     setSelectedEdges([]);
     setSelectedFaces([]);
     showToast('Delete Brush aktif · sapukan pada mesh untuk menghapus');
-  }, [showToast]);
+  }, [showToast, deleteBrushMode, selectionToolMode]);
 
   const handleStopDeleteBrush = useCallback(() => {
+    restoreSelectionToolModeAfterDeleteBrush();
     setDeleteBrushMode(false);
-    setSelectionToolMode('single');
     setOpenToolSettings(null);
     showToast('Delete Brush dinonaktifkan');
-  }, [showToast]);
+  }, [showToast, restoreSelectionToolModeAfterDeleteBrush]);
 
   const handleBrushDelete = useCallback((verts: number[], edges: EdgeKey[], faces: number[]) => {
     if (!activeObject || !deleteBrushMode) return;
@@ -1148,6 +1158,7 @@ export default function App() {
       ? selectedEdges.length > 0
       : selectionMode === 'face' && selectedFaces.length > 0;
     if (!hasDeletableSelection) return;
+    if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
     setDeleteBrushMode(false);
     const nextMesh = deleteSelectionFromMesh(
       activeObject.mesh,
@@ -1173,6 +1184,8 @@ export default function App() {
     objects,
     pushHistory,
     showToast,
+    deleteBrushMode,
+    restoreSelectionToolModeAfterDeleteBrush,
   ]);
 
   // Primitives
@@ -2120,8 +2133,11 @@ export default function App() {
         onChangeTransformMode={handleChangeTransformMode}
         onChangeSelectionToolMode={(mode) => {
           const nextMode = mode === selectionToolMode && mode !== 'single' ? 'single' : mode;
+          if (deleteBrushMode && nextMode !== 'brush') {
+            restoreSelectionToolModeAfterDeleteBrush();
+            setDeleteBrushMode(false);
+          }
           setSelectionToolMode(nextMode);
-          if (nextMode !== 'brush') setDeleteBrushMode(false);
         }}
         onToggleAutoSelectBeforeTransform={() =>
           setAutoSelectBeforeTransform((enabled) => !enabled)
