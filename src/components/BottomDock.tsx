@@ -38,7 +38,7 @@ import {
 } from '../engine/types';
 import { DrawerTab } from './DrawerPanels';
 
-export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex' | 'delete';
+export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'vertex' | 'delete';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -66,6 +66,8 @@ interface BottomDockProps {
   loopCutSession: ActiveLoopCutSession | null;
   loopCutSettings: LoopCutSettings;
   subdivSettings: SubdivideToolSettings;
+  bevelAmount: number;
+  insetAmount: number;
   smearSettings: SmearSettings;
   vertexDisplay: VertexDisplaySettings;
   onChangeTransformMode: (m: TransformMode) => void;
@@ -78,6 +80,10 @@ interface BottomDockProps {
   onUpdateBridgeSettings: (patch: Partial<BridgeSettings>) => void;
   onUpdateLoopCutSettings: (patch: Partial<LoopCutSettings>) => void;
   onUpdateSubdivSettings: (patch: Partial<SubdivideToolSettings>) => void;
+  onUpdateBevelAmount: (value: number) => void;
+  onUpdateInsetAmount: (value: number) => void;
+  onBevel: () => void;
+  onInset: () => void;
   onToggleMultiSelect: () => void;
   onToggleLoopSelect: () => void;
   onSelectEdgeRing: () => void;
@@ -125,6 +131,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   loopCutSession,
   loopCutSettings,
   subdivSettings,
+  bevelAmount,
+  insetAmount,
+  onUpdateBevelAmount,
+  onUpdateInsetAmount,
+  onBevel,
+  onInset,
   smearSettings,
   vertexDisplay,
   onChangeTransformMode,
@@ -794,6 +806,21 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
       )}
 
+      {openToolSettings === 'bevel' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-orange-500/40"><div className="max-w-3xl mx-auto space-y-2">
+          <div className="flex items-center justify-between"><span className="text-xs font-semibold text-orange-300">Bevel · Edge Chamfer</span><button type="button" onClick={() => onOpenToolSettings(null)} className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"><X className="w-4 h-4" /></button></div>
+          <label className="flex items-center gap-2 text-xs text-slate-200"><span className="w-16">Width</span><input type="range" min={0.02} max={0.4} step={0.01} value={bevelAmount} onChange={e => onUpdateBevelAmount(parseFloat(e.target.value))} className="touch-slider flex-1" /><span className="w-12 text-right font-mono-num">{bevelAmount.toFixed(2)}</span></label>
+          <button type="button" onClick={onBevel} className="w-full min-h-[40px] rounded-lg bg-orange-500 text-slate-950 text-xs font-bold">Apply Bevel</button>
+        </div></div>
+      )}
+      {openToolSettings === 'inset' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-violet-500/40"><div className="max-w-3xl mx-auto space-y-2">
+          <div className="flex items-center justify-between"><span className="text-xs font-semibold text-violet-300">Inset · Face Border</span><button type="button" onClick={() => onOpenToolSettings(null)} className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"><X className="w-4 h-4" /></button></div>
+          <label className="flex items-center gap-2 text-xs text-slate-200"><span className="w-16">Amount</span><input type="range" min={0.02} max={0.7} step={0.01} value={insetAmount} onChange={e => onUpdateInsetAmount(parseFloat(e.target.value))} className="touch-slider flex-1" /><span className="w-12 text-right font-mono-num">{Math.round(insetAmount*100)}%</span></label>
+          <button type="button" onClick={onInset} className="w-full min-h-[40px] rounded-lg bg-violet-500 text-white text-xs font-bold">Apply Inset</button>
+        </div></div>
+      )}
+
       {/* Vertex Display Settings Panel (shown on long-press hold on Vert tab) */}
       {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
@@ -998,6 +1025,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <SplitSquareVertical className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
               </button>
+
+              <button type="button" title="Ketuk untuk Bevel · Tahan untuk mengatur lebar" {...makeHoldHandlers(onBevel, () => onOpenToolSettings('bevel'))} disabled={selectionMode !== 'edge' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'bevel' ? 'bg-orange-500 text-slate-950' : 'bg-[#222630] text-orange-200'}`}><Scissors className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span></button>
+              <button type="button" title="Ketuk untuk Inset · Tahan untuk mengatur jumlah" {...makeHoldHandlers(onInset, () => onOpenToolSettings('inset'))} disabled={selectionMode !== 'face' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'inset' ? 'bg-violet-500 text-white' : 'bg-[#222630] text-violet-200'}`}><SplitSquareVertical className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Inset</span></button>
 
               {/* Tap to delete · long-press for dissolve/brush tools */}
               <button
