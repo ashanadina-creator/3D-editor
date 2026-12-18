@@ -293,6 +293,7 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const edgeLoopSelectionRef = useRef(false);
 
   // Undo / Redo History
   const [history, setHistory] = useState<SceneObject[][]>(() => [cloneSceneObjects(objects)]);
@@ -393,6 +394,7 @@ export default function App() {
 
   const handleUpdateSelection = useCallback(
     (verts: number[], edges: EdgeKey[], faces: number[]) => {
+      edgeLoopSelectionRef.current = false;
       if (bridgeSession) {
         pushHistory(objects);
         setBridgeSession(null);
@@ -439,6 +441,7 @@ export default function App() {
   );
 
   const handleSelectEdgeRingFromVertices = useCallback(() => {
+    edgeLoopSelectionRef.current = false;
     if (!activeObject) return;
     const ringEdges =
       selectionMode === 'edge'
@@ -462,6 +465,7 @@ export default function App() {
   }, [activeObject, selectionMode, selectedEdges, selectedVerts, showToast]);
 
   const handleSelectEdgeLoop = useCallback(() => {
+    edgeLoopSelectionRef.current = false;
     if (!activeObject || selectionMode !== 'edge') return;
     const loopEdges = findEdgeLoopFromEdges(activeObject.mesh, selectedEdges);
     if (loopEdges.length === 0) {
@@ -472,6 +476,7 @@ export default function App() {
     setSelectedVerts([]);
     setSelectedFaces([]);
     setSelectedEdges(loopEdges);
+    edgeLoopSelectionRef.current = true;
     setTransformMode('select');
     setPendingTransformMode(null);
     showToast('Edge Loop dipilih (' + loopEdges.length + ' edge)');
@@ -1024,7 +1029,19 @@ export default function App() {
 
   const handleDissolveEdges = useCallback(() => {
     if (!activeObject || selectionMode !== 'edge' || selectedEdges.length === 0) return;
-    applyMeshDeletion(dissolveEdgesFromMesh(activeObject.mesh, selectedEdges), 'Edge berhasil di-dissolve');
+    const dissolveLoopCrossings = edgeLoopSelectionRef.current;
+    edgeLoopSelectionRef.current = false;
+    const nextMesh = dissolveEdgesFromMesh(
+      activeObject.mesh,
+      selectedEdges,
+      dissolveLoopCrossings
+    );
+    applyMeshDeletion(
+      nextMesh,
+      dissolveLoopCrossings
+        ? 'Edge Loop di-dissolve dan edge silang disambungkan'
+        : 'Edge berhasil di-dissolve'
+    );
   }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
 
   const handleStartDeleteBrush = useCallback(() => {
