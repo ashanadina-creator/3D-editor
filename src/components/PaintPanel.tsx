@@ -65,6 +65,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const warpDragRef = useRef<number|null>(null);
   const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState('base');
+  const [layersObjectId, setLayersObjectId] = useState<string | null>(null);
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number; lastCenterX: number; lastCenterY: number } | null>(null);
   const spacePressedRef = useRef(false);
@@ -114,10 +115,22 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const x = c.getContext('2d'); if (x) { x.fillStyle = activeObject.color; x.fillRect(0, 0, 1024, 1024); }
       return c.toDataURL('image/png');
     })();
-    setLayers([{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }]);
-    setSelectedLayerId('base'); setSelection([]);
+    let stored: typeof layers = [];
+    try {
+      const raw = localStorage.getItem('uv-editor-layers-' + activeObject.id);
+      if (raw) stored = JSON.parse(raw);
+    } catch { stored = []; }
+    const valid = stored.length > 0 && stored.every(item => typeof item.id === 'string' && typeof item.dataUrl === 'string');
+    const initialLayers = valid ? stored : [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }];
+    setLayers(initialLayers); setLayersObjectId(activeObject.id);
+    setSelectedLayerId(initialLayers[0].id); setSelection([]);
     setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
   }, [activeObject?.id, editorOpen]);
+
+  useEffect(() => {
+    if (!activeObject || layersObjectId !== activeObject.id || layers.length === 0) return;
+    try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(layers)); } catch { /* storage quota */ }
+  }, [layers, layersObjectId, activeObject?.id]);
 
   useEffect(() => {
     const canvas = paintCanvasRef.current;
