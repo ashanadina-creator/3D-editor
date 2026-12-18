@@ -12,6 +12,8 @@ import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewpor
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
+  dissolveEdgesFromMesh,
+  dissolveVerticesFromMesh,
   findEdgeRingFromVertices,
   findEdgeRingFromEdges,
   findEdgeLoopFromEdges,
@@ -230,6 +232,7 @@ export default function App() {
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
   const [orbitLocked, setOrbitLocked] = useState(false);
   const [navigationOnly, setNavigationOnly] = useState(false);
+  const [deleteBrushMode, setDeleteBrushMode] = useState(false);
 
   const [selectedVerts, setSelectedVerts] = useState<number[]>([]);
   const [selectedEdges, setSelectedEdges] = useState<EdgeKey[]>([]);
@@ -994,8 +997,47 @@ export default function App() {
     ]
   );
 
+  const applyMeshDeletion = useCallback((nextMesh: MeshData, message: string) => {
+    if (!activeObject) return;
+    const next = objects.map((o) => o.id === activeObject.id ? { ...o, mesh: nextMesh } : o);
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast(message);
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleDissolveVertices = useCallback(() => {
+    if (!activeObject || selectionMode !== 'vertex' || selectedVerts.length === 0) return;
+    applyMeshDeletion(dissolveVerticesFromMesh(activeObject.mesh, selectedVerts), 'Vertex berhasil di-dissolve');
+  }, [activeObject, selectionMode, selectedVerts, applyMeshDeletion]);
+
+  const handleDissolveEdges = useCallback(() => {
+    if (!activeObject || selectionMode !== 'edge' || selectedEdges.length === 0) return;
+    applyMeshDeletion(dissolveEdgesFromMesh(activeObject.mesh, selectedEdges), 'Edge berhasil di-dissolve');
+  }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
+
+  const handleStartDeleteBrush = useCallback(() => {
+    setDeleteBrushMode(true);
+    setSelectionToolMode('brush');
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Delete Brush aktif · sapukan pada mesh untuk menghapus');
+  }, [showToast]);
+
+  const handleBrushDelete = useCallback((verts: number[], edges: EdgeKey[], faces: number[]) => {
+    if (!activeObject || !deleteBrushMode) return;
+    const nextMesh = deleteSelectionFromMesh(activeObject.mesh, selectionMode, verts, edges, faces);
+    applyMeshDeletion(nextMesh, 'Elemen pada sapuan brush dihapus');
+    setDeleteBrushMode(false);
+  }, [activeObject, deleteBrushMode, selectionMode, applyMeshDeletion]);
+
   const handleDeleteSelected = useCallback(() => {
     if (!activeObject) return;
+    setDeleteBrushMode(false);
     const nextMesh = deleteSelectionFromMesh(
       activeObject.mesh,
       selectionMode,
@@ -1717,6 +1759,7 @@ export default function App() {
           activeObjectId={activeObject?.id ?? ''}
           selectionMode={selectionMode}
           selectionToolMode={selectionToolMode}
+          deleteBrushMode={deleteBrushMode}
           transformMode={transformMode}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
@@ -1741,6 +1784,7 @@ export default function App() {
             setSelectedFaces([]);
           }}
           onUpdateSelection={handleUpdateSelection}
+          onBrushDelete={handleBrushDelete}
           onPickLoopCutEdge={handlePickLoopCutEdge}
           onLiveMeshChange={handleLiveMeshChange}
           onCommitMeshTransform={handleCommitMeshTransform}
@@ -1935,6 +1979,9 @@ export default function App() {
         onStartLoopCut={handleStartLoopCut}
         onSubdivide={handleSubdivide}
         onDeleteSelected={handleDeleteSelected}
+        onDissolveVertices={handleDissolveVertices}
+        onDissolveEdges={handleDissolveEdges}
+        onStartDeleteBrush={handleStartDeleteBrush}
         onDeleteObject={() => {
           if (activeObject) handleDeleteObject(activeObject.id);
         }}

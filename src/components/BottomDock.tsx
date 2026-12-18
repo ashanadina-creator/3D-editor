@@ -19,6 +19,7 @@ import {
   Spline,
   SplitSquareVertical,
   Trash2,
+  Eraser,
   Waves,
   X,
 } from 'lucide-react';
@@ -36,7 +37,7 @@ import {
 } from '../engine/types';
 import { DrawerTab } from './DrawerPanels';
 
-export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex';
+export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'vertex' | 'delete';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -81,6 +82,9 @@ interface BottomDockProps {
   onStartLoopCut: () => void;
   onSubdivide: () => void;
   onDeleteSelected: () => void;
+  onDissolveVertices: () => void;
+  onDissolveEdges: () => void;
+  onStartDeleteBrush: () => void;
   onDeleteObject: () => void;
   onToggleDrawer: (tab: DrawerTab) => void;
   onCloseDrawer: () => void;
@@ -133,6 +137,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onStartLoopCut,
   onSubdivide,
   onDeleteSelected,
+  onDissolveVertices,
+  onDissolveEdges,
+  onStartDeleteBrush,
   onDeleteObject,
   onToggleDrawer,
   onCloseDrawer,
@@ -318,6 +325,31 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </div>
         </div>
       )}
+      {openToolSettings === 'delete' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-red-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-red-300">Delete Tools</span>
+              <button type="button" onClick={() => onOpenToolSettings(null)} aria-label="Tutup Delete Tools" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button type="button" disabled={selectionMode !== 'vertex' || !hasSelection} onClick={() => { onOpenToolSettings(null); onDissolveVertices(); }} className="min-h-[44px] px-2 rounded-lg border border-red-500/30 bg-red-500/10 text-red-200 disabled:opacity-35 text-xs font-semibold flex items-center justify-center gap-2">
+                <Eraser className="w-4 h-4" /> Dissolve Vertices
+              </button>
+              <button type="button" disabled={selectionMode !== 'edge' || !hasSelection} onClick={() => { onOpenToolSettings(null); onDissolveEdges(); }} className="min-h-[44px] px-2 rounded-lg border border-red-500/30 bg-red-500/10 text-red-200 disabled:opacity-35 text-xs font-semibold flex items-center justify-center gap-2">
+                <Eraser className="w-4 h-4" /> Dissolve Edges
+              </button>
+              <button type="button" onClick={() => { onOpenToolSettings(null); onStartDeleteBrush(); }} className="min-h-[44px] px-2 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-200 text-xs font-semibold flex items-center justify-center gap-2">
+                <Brush className="w-4 h-4" /> Delete in Brush Mode
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-400">Dissolve mempertahankan permukaan mesh; Brush menghapus elemen yang tersapu.</p>
+          </div>
+        </div>
+      )}
+
       {/* Bridge Tool Settings Panel (shown ONLY on long-press hold) */}
       {openToolSettings === 'bridge' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
@@ -891,15 +923,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
               </button>
 
-              {/* Delete Selection */}
+              {/* Tap to delete · long-press for dissolve/brush tools */}
               <button
                 type="button"
-                onClick={() => {
-                  onOpenToolSettings(null);
-                  onDeleteSelected();
-                }}
-                disabled={!hasSelection}
-                className="select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+                title="Ketuk untuk menghapus · Tahan lama untuk Delete Tools"
+                {...makeHoldHandlers(onDeleteSelected, () => onOpenToolSettings('delete'))}
+                disabled={!hasSelection && selectionMode === 'object'}
+                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  openToolSettings === 'delete' ? 'bg-red-500 text-white' : 'bg-[#222630] hover:bg-red-500/20 text-red-300'
+                }`}
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>

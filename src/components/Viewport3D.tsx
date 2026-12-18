@@ -60,6 +60,7 @@ interface Viewport3DProps {
   activeObjectId: string;
   selectionMode: SelectionMode;
   selectionToolMode: SelectionToolMode;
+  deleteBrushMode: boolean;
   transformMode: TransformMode;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
@@ -79,6 +80,7 @@ interface Viewport3DProps {
   referenceImages: ReferenceImage[];
   onSelectObject: (id: string) => void;
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
+  onBrushDelete: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
   onPickLoopCutEdge: (edgeKey: EdgeKey) => void;
   onLiveMeshChange: (objectId: string, newMesh: MeshData, newOrigin?: Vec3) => void;
   onCommitMeshTransform: (
@@ -1917,7 +1919,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const moveDist = Math.hypot(endX - gesture.startX, endY - gesture.startY);
           if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
           if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
-          if (gesture.mode === 'brush') return;
+          if (gesture.mode === 'brush') {
+            const currentProps = propsRef.current;
+            if (currentProps.deleteBrushMode) {
+              currentProps.onBrushDelete(Array.from(gesture.verts), Array.from(gesture.edges), Array.from(gesture.faces));
+            }
+            return;
+          }
           if (moveDist > 6) {
             const left = Math.min(gesture.startX, endX);
             const top = Math.min(gesture.startY, endY);

@@ -948,6 +948,147 @@ export function startBridgeSession(
   };
 }
 
+function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
+  const edgeInfo = getEdgeMap(mesh).get(edgeKey);
+  if (!edgeInfo || edgeInfo.faceIds.length !== 2) return false;
+  const faceA = mesh.faces.find((face) => face.id === edgeInfo.faceIds[0]);
+  const faceB = mesh.faces.find((face) => face.id === edgeInfo.faceIds[1]);
+  if (!faceA || !faceB) return false;
+  const [a, b] = parseEdgeKey(edgeKey);
+  const directedEdge = (face: MeshFace, from: number, to: number) => {
+    for (let i = 0; i < face.vertIds.length; i++) {
+      if (face.vertIds[i] === from && face.vertIds[(i + 1) % face.vertIds.length] === to) return i;
+    }
+    return -1;
+  };
+  const aForward = directedEdge(faceA, a, b);
+  const bForward = directedEdge(faceB, b, a);
+  const aReverse = directedEdge(faceA, b, a);
+  const bReverse = directedEdge(faceB, a, b);
+  let first: MeshFace;
+  let second: MeshFace;
+  let from: number;
+  let to: number;
+  if (aForward >= 0 && bForward >= 0) {
+    first = faceA; second = faceB; from = a; to = b;
+  } else if (aReverse >= 0 && bReverse >= 0) {
+    first = faceB; second = faceA; from = b; to = a;
+  } else return false;
+
+  const pathFrom = (face: MeshFace, startVertex: number) => {
+    const start = face.vertIds.indexOf(startVertex);
+    return face.vertIds.map((_, index) => face.vertIds[(start + index) % face.vertIds.length]);
+  };
+  const firstPath = pathFrom(first, to);
+  const secondPath = pathFrom(second, from);
+  const mergedVerts = [...secondPath.slice(0, -1), ...firstPath.slice(0, -1)];
+  if (mergedVerts.length < 3 || new Set(mergedVerts).size !== mergedVerts.length) return false;
+
+  const uvByVertex = new Map<number, [number, number]>();
+  for (const face of [first, second]) {
+    if (face.uvs && face.uvs.length === face.vertIds.length) {
+      face.vertIds.forEach((id, index) => {
+        if (!uvByVertex.has(id)) uvByVertex.set(id, face.uvs![index]);
+      });
+    }
+  }
+  const mergedFace: MeshFace = {
+    id: first.id,
+    vertIds: mergedVerts,
+    uvs: mergedVerts.every((id) => uvByVertex.has(id))
+      ? mergedVerts.map((id) => uvByVertex.get(id)!)
+      : undefined,
+  };
+  mesh.faces = mesh.faces.filter((face) => face.id !== first.id && face.id !== second.id);
+  mesh.faces.push(mergedFace);
+  return true;
+}
+
+/** Dissolves selected manifold edges by joining their adjacent faces into ngons. */
+export function dissolveEdgesFromMesh(mesh: MeshData, edgeKeys: EdgeKey[]): MeshData {
+  const next = cloneMeshData(mesh);
+  for (const key of edgeKeys) mergeFacesAcrossEdge(next, key);
+  return purgeOrphanVertices(next);
+}
+
+/** Dissolves selected interior vertices by replacing each incident face fan with its boundary ngon. */
+export function dissolveVerticesFromMesh(mesh: MeshData, vertexIds: number[]): MeshData {
+  const next = cloneMeshData(mesh);
+  for (const vertexId of vertexIds) {
+    const incident = next.faces.filter((face) => face.vertIds.includes(vertexId));
+    if (incident.length < 2) continue;
+    const edgeCounts = new Map<EdgeKey, { a: number; b: number; count: number }>();
+    for (const face of incident) {
+      for (let i = 0; i < face.vertIds.length; i++) {
+        const a = face.vertIds[i];
+        const b = face.vertIds[(i + 1) % face.vertIds.length];
+        const key = makeEdgeKey(a, b);
+        const entry = edgeCounts.get(key);
+        if (entry) entry.count++;
+        else edgeCounts.set(key, { a, b, count: 1 });
+      }
+    }
+    const boundary = Array.from(edgeCounts.values()).filter((edge) => edge.count === 1);
+    const adjacency = new Map<number, number[]>();
+    for (const edge of boundary) {
+      if (!adjacency.has(edge.a)) adjacency.set(edge.a, []);
+      if (!adjacency.has(edge.b)) adjacency.set(edge.b, []);
+      adjacency.get(edge.a)!.push(edge.b);
+      adjacency.get(edge.b)!.push(edge.a);
+    }
+    const endpoints = Array.from(adjacency.entries()).filter(([, links]) => links.length === 1);
+    const start = endpoints[0]?.[0] ?? adjacency.keys().next().value;
+    const ordered: number[] = [];
+    if (start !== undefined) {
+      let previous: number | null = null;
+      let current: number | undefined = start;
+      while (current !== undefined && !ordered.includes(current)) {
+        ordered.push(current);
+        const nextVertex = (adjacency.get(current) ?? []).find((id) => id !== previous && !ordered.includes(id));
+        previous = current;
+        current = nextVertex;
+      }
+    }
+    const isClosed = ordered.length >= 3 &&
+      (adjacency.get(ordered[0]) ?? []).includes(ordered[ordered.length - 1]);
+    if (isClosed && ordered.length === boundary.length) {
+      const uvByVertex = new Map<number, [number, number]>();
+      for (const face of incident) {
+        if (face.uvs && face.uvs.length === face.vertIds.length) {
+          face.vertIds.forEach((id, index) => {
+            if (!uvByVertex.has(id)) uvByVertex.set(id, face.uvs![index]);
+          });
+        }
+      }
+      const merged: MeshFace = {
+        id: incident[0].id,
+        vertIds: ordered,
+        uvs: ordered.every((id) => uvByVertex.has(id))
+          ? ordered.map((id) => uvByVertex.get(id)!)
+          : undefined,
+      };
+      const incidentIds = new Set(incident.map((face) => face.id));
+      next.faces = next.faces.filter((face) => !incidentIds.has(face.id));
+      next.faces.push(merged);
+    } else {
+      // Boundary/non-manifold fallback: remove the vertex from each affected polygon.
+      next.faces = next.faces.flatMap((face) => {
+        if (!face.vertIds.includes(vertexId)) return [face];
+        const kept = face.vertIds.map((id, index) => ({ id, uv: face.uvs?.[index] }))
+          .filter((item) => item.id !== vertexId);
+        if (kept.length < 3) return [];
+        return [{
+          ...face,
+          vertIds: kept.map((item) => item.id),
+          uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
+        }];
+      });
+    }
+  }
+  next.vertices = next.vertices.filter((vertex) => !vertexIds.includes(vertex.id));
+  return purgeOrphanVertices(next);
+}
+
 export function deleteSelectionFromMesh(
   mesh: MeshData,
   mode: SelectionMode,
