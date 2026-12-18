@@ -59,6 +59,7 @@ interface Viewport3DProps {
   transformMode: TransformMode;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
+  orbitLocked: boolean;
   loopCutPickMode: boolean;
   editMirrorPlane: boolean;
   smearSettings: SmearSettings;
@@ -2862,12 +2863,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         !props.paintSettings.enabled &&
         !props.editMirrorPlane &&
         !props.loopCutPickMode;
-      rt.orbit.enableRotate = !smearActive;
+      rt.orbit.enableRotate = !props.orbitLocked && !smearActive;
       if (!smearActive && smearRingRef.current) {
         smearRingRef.current.style.opacity = '0';
       }
     }, [
       props.transformMode,
+      props.orbitLocked,
       props.paintSettings.enabled,
       props.editMirrorPlane,
       props.loopCutPickMode,

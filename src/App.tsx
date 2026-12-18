@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Focus } from 'lucide-react';
+import { Focus, Lock, Unlock } from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
@@ -173,6 +173,7 @@ export default function App() {
   });
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
+  const [orbitLocked, setOrbitLocked] = useState(false);
 
   const [selectedVerts, setSelectedVerts] = useState<number[]>([]);
   const [selectedEdges, setSelectedEdges] = useState<EdgeKey[]>([]);
@@ -1588,6 +1589,7 @@ export default function App() {
           transformMode={transformMode}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
+          orbitLocked={orbitLocked}
           loopCutPickMode={loopCutPickMode}
           editMirrorPlane={editMirrorPlane}
           selectedVerts={selectedVerts}
@@ -1687,6 +1689,23 @@ export default function App() {
             }`}
           >
             {cameraProjection === 'orthographic' ? 'Ortho' : 'Persp'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOrbitLocked((locked) => !locked);
+              showToast(orbitLocked ? 'Orbit kamera dibuka' : 'Orbit kamera dikunci');
+            }}
+            title={orbitLocked ? 'Buka kunci orbit kamera' : 'Kunci orbit kamera'}
+            aria-label={orbitLocked ? 'Buka kunci orbit kamera' : 'Kunci orbit kamera'}
+            aria-pressed={orbitLocked}
+            className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+              orbitLocked
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            {orbitLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
           </button>
           <button
             type="button"
