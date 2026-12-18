@@ -157,6 +157,7 @@ function createInitialObjects(): SceneObject[] {
       color: '#cbd5e1',
       roughness: 0.45,
       metalness: 0.1,
+      opacity: 1,
       mirror: createDefaultMirror(),
       subdivide: createDefaultSubdivide(),
       smoothMod: createDefaultSmoothModifier(),
@@ -190,6 +191,7 @@ export default function App() {
         if (parsed.objects && parsed.objects.length > 0) {
           return parsed.objects.map((o) => ({
             ...o,
+            opacity: typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : 1,
             origin: o.origin ?? computeMeshOrigin(o.mesh),
           }));
         }
