@@ -2007,7 +2007,7 @@ export default function App() {
         onDissolveEdges={handleDissolveEdges}
         onStartDeleteBrush={handleStartDeleteBrush}
         onStopDeleteBrush={handleStopDeleteBrush}
-        onDeleteObject={() => {}
+        onDeleteObject={() => {
           if (activeObject) handleDeleteObject(activeObject.id);
         }}
         onToggleDrawer={handleToggleDrawer}
