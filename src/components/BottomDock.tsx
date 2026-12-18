@@ -46,6 +46,7 @@ interface BottomDockProps {
   selectionMode: SelectionMode;
   pendingTransformMode: 'translate' | 'rotate' | 'scale' | null;
   selectionToolMode: SelectionToolMode;
+  selectionOnlyVisible: boolean;
   autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
   multiSelect: boolean;
@@ -69,6 +70,7 @@ interface BottomDockProps {
   onChangeTransformMode: (m: TransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
   onToggleAutoSelectBeforeTransform: () => void;
+  onToggleSelectionOnlyVisible: () => void;
   onOpenToolSettings: (tab: ToolSettingsTab | null) => void;
   onUpdateSmearSettings: (patch: Partial<SmearSettings>) => void;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
@@ -103,6 +105,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   selectionMode,
   pendingTransformMode,
   selectionToolMode,
+  selectionOnlyVisible,
   autoSelectBeforeTransform,
   transformMode,
   multiSelect,
@@ -126,6 +129,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onChangeTransformMode,
   onChangeSelectionToolMode,
   onToggleAutoSelectBeforeTransform,
+  onToggleSelectionOnlyVisible,
   onOpenToolSettings,
   onUpdateSmearSettings,
   onUpdateVertexDisplay,
@@ -347,6 +351,26 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 )}
               </div>
             )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={selectionOnlyVisible}
+              onClick={onToggleSelectionOnlyVisible}
+              className="w-full min-h-[38px] px-2 flex items-center justify-between text-xs text-slate-200"
+            >
+              <span>Hanya pilih bagian yang terlihat</span>
+              <span
+                className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+                  selectionOnlyVisible ? 'bg-sky-500' : 'bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                    selectionOnlyVisible ? 'translate-x-4' : ''
+                  }`}
+                />
+              </span>
+            </button>
             <button
               type="button"
               role="switch"
