@@ -4,7 +4,10 @@ import {
   Download,
   Eraser,
   Grid,
+  ImagePlus,
+  Info,
   Maximize2,
+  Move,
   PaintBucket,
   RotateCcw,
   Sparkles,
@@ -17,6 +20,7 @@ import { hasValidUVs } from '../engine/uvUnwrap';
 
 interface PaintPanelProps {
   activeObject: SceneObject | undefined;
+  objects: SceneObject[];
   paintSettings: PaintSettings;
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
   onAutoUnwrap: () => void;
@@ -37,6 +41,7 @@ const PAINT_SWATCHES = [
 
 export const PaintPanel: React.FC<PaintPanelProps> = ({
   activeObject,
+  objects,
   paintSettings,
   onUpdatePaintSettings,
   onAutoUnwrap,
@@ -46,6 +51,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset'>('brush');
+  const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number } | null>(null);
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
@@ -163,7 +171,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
     ctx.save();
     ctx.globalAlpha = paintSettings.opacity;
-    ctx.globalCompositeOperation = paintSettings.tool === 'eraser' ? 'destination-out' : 'source-over';
+    ctx.globalCompositeOperation = activeTool === 'eraser' ? 'destination-out' : 'source-over';
     ctx.fillStyle = paintSettings.color;
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
@@ -176,7 +184,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
-    if (spacePressedRef.current || e.button === 1) return;
+    if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
 
@@ -185,7 +193,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
 
     const pt = getCanvasPoint(e);
-    if (paintSettings.tool === 'fill') {
+    if (activeTool === 'fill') {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.save();
@@ -204,7 +212,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current.active) return;
+    if (!drawingRef.current.active || activeTool === 'pan') return;
     const pt = getCanvasPoint(e);
     draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y);
     drawingRef.current.lastX = pt.x;
@@ -238,6 +246,31 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchPointsRef.current.size >= 2) {
+        const points = [...touchPointsRef.current.values()].slice(0, 2);
+        const centerX = (points[0].x + points[1].x) / 2;
+        const centerY = (points[0].y + points[1].y) / 2;
+        pinchRef.current = {
+          distance: Math.max(1, Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y)),
+          scale: view.scale,
+          centerX, centerY,
+        };
+        drawingRef.current.active = false;
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (activeTool === 'pan') {
+        e.preventDefault();
+        e.stopPropagation();
+        panRef.current = { active: true, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     const shouldPan = e.button === 1 || (e.button === 0 && spacePressedRef.current);
     if (!shouldPan) return;
     e.preventDefault();
@@ -247,6 +280,35 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'touch' && pinchRef.current && touchPointsRef.current.has(e.pointerId)) {
+      touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const points = [...touchPointsRef.current.values()].slice(0, 2);
+      if (points.length === 2) {
+        const distance = Math.max(1, Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y));
+        const centerX = (points[0].x + points[1].x) / 2;
+        const centerY = (points[0].y + points[1].y) / 2;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const anchorX = pinchRef.current.centerX - rect.left - rect.width / 2;
+        const anchorY = pinchRef.current.centerY - rect.top - rect.height / 2;
+        const scale = Math.min(8, Math.max(0.2, pinchRef.current.scale * distance / pinchRef.current.distance));
+        setView((current) => {
+          const ratio = scale / current.scale;
+          return { scale, x: anchorX - (anchorX - current.x) * ratio + centerX - pinchRef.current!.centerX,
+            y: anchorY - (anchorY - current.y) * ratio + centerY - pinchRef.current!.centerY };
+        });
+      }
+      e.preventDefault();
+      return;
+    }
+    if (e.pointerType === 'touch' && panRef.current.active && panRef.current.pointerId === e.pointerId) {
+      const dx = e.clientX - panRef.current.lastX;
+      const dy = e.clientY - panRef.current.lastY;
+      panRef.current.lastX = e.clientX;
+      panRef.current.lastY = e.clientY;
+      setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
+      e.preventDefault();
+      return;
+    }
     if (!panRef.current.active || panRef.current.pointerId !== e.pointerId) return;
     const dx = e.clientX - panRef.current.lastX;
     const dy = e.clientY - panRef.current.lastY;
@@ -256,9 +318,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerUp = (e: React.PointerEvent<HTMLElement>) => {
-    if (panRef.current.pointerId !== e.pointerId) return;
-    panRef.current.active = false;
-    panRef.current.pointerId = -1;
+    if (e.pointerType === 'touch') {
+      touchPointsRef.current.delete(e.pointerId);
+      if (touchPointsRef.current.size < 2) pinchRef.current = null;
+    }
+    if (panRef.current.pointerId === e.pointerId) {
+      panRef.current.active = false;
+      panRef.current.pointerId = -1;
+    }
   };
 
   const zoomBy = (factor: number) => {
@@ -308,14 +375,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           </header>
 
           <main
-            className={`flex-1 min-h-0 relative overflow-hidden ${panRef.current.active ? 'cursor-grabbing' : 'cursor-crosshair'}`}
+            className={`flex-1 min-h-0 relative overflow-hidden ${activeTool === 'pan' || panRef.current.active ? 'cursor-grab' : 'cursor-crosshair'}`}
             onWheel={handleViewportWheel}
             onPointerDownCapture={handleViewportPointerDownCapture}
             onPointerMove={handleViewportPointerMove}
             onPointerUp={handleViewportPointerUp}
             onPointerCancel={handleViewportPointerUp}
             onAuxClick={(e) => e.preventDefault()}
-            style={{
+            style={{ touchAction: 'none',
               backgroundColor: '#0b0e14',
               backgroundImage: 'linear-gradient(45deg, #111722 25%, transparent 25%), linear-gradient(-45deg, #111722 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #111722 75%), linear-gradient(-45deg, transparent 75%, #111722 75%)',
               backgroundSize: '28px 28px',
@@ -343,59 +410,102 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               <button type="button" onClick={() => zoomBy(1.25)} title="Zoom in" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomIn className="w-4 h-4" /></button>
             </div>
             <div className="absolute left-3 bottom-3 sm:left-5 sm:bottom-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">
-              Scroll: Zoom · Space + Drag / Middle Mouse: Pan
+              Scroll: Zoom · 2 jari: Zoom + Pan · Tool Pan: Geser
             </div>
           </main>
 
-          <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 py-2.5 sm:py-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                {([
-                  { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
-                  { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
-                  { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
-                ] as { id: PaintBrushTool; label: string; icon: React.ReactNode }[]).map((tool) => (
-                  <button key={tool.id} type="button" onClick={() => onUpdatePaintSettings({ tool: tool.id })}
-                    aria-pressed={paintSettings.tool === tool.id}
-                    className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${paintSettings.tool === tool.id ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
-                    {tool.icon}<span>{tool.label}</span>
-                  </button>
-                ))}
-                <button type="button" onClick={onAutoUnwrap}
-                  className="h-9 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4" /><span className="hidden sm:inline">Auto Unwrap</span><span className="sm:hidden">Unwrap</span>
+          <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
+              {([
+                { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
+                { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
+                { id: 'pan', label: 'Pan', icon: <Move className="w-4 h-4" /> },
+                { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
+                { id: 'info', label: 'Info', icon: <Info className="w-4 h-4" /> },
+                { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
+                { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
+              ] as { id: typeof activeTool; label: string; icon: React.ReactNode }[]).map((tool) => (
+                <button key={tool.id} type="button"
+                  onClick={() => {
+                    setActiveTool(tool.id);
+                    if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
+                    if (tool.id === 'unwrap') onAutoUnwrap();
+                    if (tool.id === 'reset' && window.confirm('Reset texture objek ini?')) onResetTexture(activeObject.id);
+                  }}
+                  aria-pressed={activeTool === tool.id}
+                  className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${activeTool === tool.id ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
+                  {tool.icon}<span>{tool.label}</span>
                 </button>
-                <button type="button" onClick={() => onResetTexture(activeObject.id)} title="Reset texture"
-                  className="w-9 h-9 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:text-red-300 flex items-center justify-center"><RotateCcw className="w-4 h-4" /></button>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {PAINT_SWATCHES.map((hex) => (
-                  <button key={hex} type="button"
-                    onClick={() => onUpdatePaintSettings({ color: hex, tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool })}
-                    aria-label={`Warna ${hex}`} aria-pressed={paintSettings.color.toLowerCase() === hex}
-                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded-md border ${paintSettings.color.toLowerCase() === hex ? 'border-white ring-1 ring-white/50' : 'border-white/20'}`}
-                    style={{ backgroundColor: hex }} />
-                ))}
-                <label title="Warna kustom" className="w-7 h-7 rounded-md border border-white/20 overflow-hidden cursor-pointer">
-                  <input type="color" value={paintSettings.color}
-                    onChange={(e) => onUpdatePaintSettings({ color: e.target.value, tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool })}
-                    className="w-9 h-9 -m-1 cursor-pointer border-0 bg-transparent p-0" />
-                </label>
-              </div>
+              ))}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1.5 max-w-4xl">
-              <label className="flex items-center gap-3 text-xs text-slate-300">
-                <span className="w-14 shrink-0">Size</span>
-                <input type="range" min={4} max={64} step={2} value={paintSettings.size}
-                  onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1" />
-                <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
-              </label>
-              <label className="flex items-center gap-3 text-xs text-slate-300">
-                <span className="w-14 shrink-0">Opacity</span>
-                <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
-                  onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1" />
-                <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
-              </label>
+            <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
+              {(activeTool === 'brush' || activeTool === 'eraser') && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {PAINT_SWATCHES.map((hex) => (
+                      <button key={hex} type="button"
+                        onClick={() => onUpdatePaintSettings({ color: hex })}
+                        aria-label={`Warna ${hex}`} aria-pressed={paintSettings.color.toLowerCase() === hex}
+                        className={`w-7 h-7 shrink-0 rounded-md border ${paintSettings.color.toLowerCase() === hex ? 'border-white ring-1 ring-white/50' : 'border-white/20'}`}
+                        style={{ backgroundColor: hex }} />
+                    ))}
+                    <label title="Warna kustom" className="w-7 h-7 shrink-0 rounded-md border border-white/20 overflow-hidden cursor-pointer">
+                      <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })}
+                        className="w-9 h-9 -m-1 cursor-pointer border-0 bg-transparent p-0" />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
+                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Size</span>
+                      <input type="range" min={4} max={64} step={2} value={paintSettings.size}
+                        onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
+                    </label>
+                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Opacity</span>
+                      <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
+                        onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+              {activeTool === 'fill' && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                <span>Fill seluruh texture dengan warna terpilih.</span>
+                <button type="button" onClick={() => {
+                  const canvas = paintCanvasRef.current;
+                  const ctx = canvas?.getContext('2d');
+                  if (!canvas || !ctx) return;
+                  ctx.save(); ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
+                  ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
+                  onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
+                }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
+                <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })} aria-label="Fill color" />
+              </div>}
+              {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
+              {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
+                <button type="button" onClick={() => {
+                  if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
+                  const canvas = document.createElement('canvas');
+                  canvas.width = 1024; canvas.height = 1024;
+                  onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
+                  setActiveTool('brush');
+                }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
+              </div>}
+              {activeTool === 'info' && <div className="space-y-1.5 text-xs text-slate-300">
+                <p className="font-semibold text-slate-100">Texture digunakan oleh</p>
+                {activeObject.textureDataUrl ? (
+                  objects.filter((object) => object.textureDataUrl === activeObject.textureDataUrl).map((object) => (
+                    <div key={object.id} className="flex items-center justify-between gap-2">
+                      <span>{object.name}</span><span className="text-emerald-300">{object.id === activeObject.id ? 'Objek aktif' : 'Menggunakan texture yang sama'}</span>
+                    </div>
+                  ))
+                ) : <p>Objek ini belum memiliki texture gambar tersimpan.</p>}
+              </div>}
+              {activeTool === 'unwrap' && <p className="text-xs text-slate-300">UV map objek aktif dibuat ulang menggunakan Auto Unwrap. Aktifkan UV Lines di header untuk melihat hasilnya.</p>}
+              {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
             </div>
           </footer>
         </div>
