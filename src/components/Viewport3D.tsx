@@ -2541,11 +2541,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const selEdgeLines = new THREE.LineSegments(
               cageBuilt.selectedEdgeGeo,
               new THREE.LineBasicMaterial({
-                color: 0xf59e0b,
+                color: 0xffc247,
+                transparent: true,
+                opacity: 1,
                 depthTest: props.shadingMode !== 'xray',
+                depthWrite: false,
               })
             );
-            selEdgeLines.renderOrder = 5;
+            selEdgeLines.renderOrder = 20;
             rt.overlayGroup.add(selEdgeLines);
           } else {
             cageBuilt.selectedEdgeGeo.dispose();
