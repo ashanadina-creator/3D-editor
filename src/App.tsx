@@ -76,6 +76,59 @@ const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
 
+const REFERENCE_IMAGES_DB = 'forma3d_reference_images';
+const REFERENCE_IMAGES_STORE = 'references';
+
+function openReferenceImagesDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(REFERENCE_IMAGES_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(REFERENCE_IMAGES_STORE)) {
+        db.createObjectStore(REFERENCE_IMAGES_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function loadSavedReferenceImages(): Promise<ReferenceImage[]> {
+  const db = await openReferenceImagesDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(REFERENCE_IMAGES_STORE, 'readonly')
+      .objectStore(REFERENCE_IMAGES_STORE).get('all');
+    request.onsuccess = () => {
+      db.close();
+      resolve(Array.isArray(request.result) ? request.result as ReferenceImage[] : []);
+    };
+    request.onerror = () => {
+      db.close();
+      reject(request.error);
+    };
+  });
+}
+
+async function saveReferenceImages(images: ReferenceImage[]): Promise<void> {
+  const db = await openReferenceImagesDb();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(REFERENCE_IMAGES_STORE, 'readwrite');
+    transaction.objectStore(REFERENCE_IMAGES_STORE).put(images, 'all');
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      db.close();
+      reject(transaction.error);
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(transaction.error);
+    };
+  });
+}
+
 const CameraViewIcon: React.FC<{ preset: CameraPreset }> = ({ preset }) => {
   const common = {
     fill: 'none',
@@ -244,6 +297,7 @@ export default function App() {
   const [drawMode, setDrawMode] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
+  const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
   const [paintSettings, setPaintSettings] = useState<PaintSettings>({
     enabled: false,
     tool: 'brush',
@@ -306,6 +360,33 @@ export default function App() {
       setToast(null);
     }, 2800);
   }, []);
+
+  // Restore reference images from IndexedDB (supports images larger than localStorage limits).
+  useEffect(() => {
+    let cancelled = false;
+    loadSavedReferenceImages()
+      .then((saved) => {
+        if (!cancelled) setReferenceImages(saved);
+      })
+      .catch((error) => {
+        console.warn('Could not restore reference images:', error);
+      })
+      .finally(() => {
+        if (!cancelled) setReferenceImagesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist reference images, including their source data and placement settings.
+  useEffect(() => {
+    if (!referenceImagesLoaded) return;
+    saveReferenceImages(referenceImages).catch((error) => {
+      console.warn('Could not save reference images:', error);
+      showToast('Gambar referensi gagal disimpan. Periksa ruang penyimpanan browser.');
+    });
+  }, [referenceImages, referenceImagesLoaded, showToast]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
