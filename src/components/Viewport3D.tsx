@@ -2478,15 +2478,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
+        const textureLoader = new THREE.TextureLoader();
+        const alphaMaskTexture = obj.alphaMaskDataUrl ? textureLoader.load(obj.alphaMaskDataUrl) : null;
+        const bumpMapTexture = obj.bumpMapDataUrl ? textureLoader.load(obj.bumpMapDataUrl) : null;
+        if (alphaMaskTexture) {
+          alphaMaskTexture.colorSpace = THREE.NoColorSpace;
+          alphaMaskTexture.wrapS = THREE.RepeatWrapping;
+          alphaMaskTexture.wrapT = THREE.RepeatWrapping;
+        }
+        if (bumpMapTexture) {
+          bumpMapTexture.colorSpace = THREE.NoColorSpace;
+          bumpMapTexture.wrapS = THREE.RepeatWrapping;
+          bumpMapTexture.wrapT = THREE.RepeatWrapping;
+        }
         const solidMat = new THREE.MeshStandardMaterial({
           color: new THREE.Color(useMap ? '#ffffff' : obj.color),
           map: useMap && paintEntry ? paintEntry.tex : null,
+          alphaMap: alphaMaskTexture,
+          alphaTest: alphaMaskTexture ? 0.001 : 0,
+          bumpMap: bumpMapTexture,
+          bumpScale: obj.bumpScale ?? 0.08,
           roughness: obj.roughness,
           metalness: obj.metalness,
           side: THREE.DoubleSide,
-          transparent: props.shadingMode === 'xray' || (obj.opacity ?? 1) < 1,
+          transparent: props.shadingMode === 'xray' || (obj.opacity ?? 1) < 1 || Boolean(alphaMaskTexture),
           opacity: (props.shadingMode === 'xray' ? 0.42 : 1.0) * (obj.opacity ?? 1),
-          depthWrite: props.shadingMode !== 'xray' && (obj.opacity ?? 1) >= 1,
+          depthWrite: props.shadingMode !== 'xray' && (obj.opacity ?? 1) >= 1 && !alphaMaskTexture,
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
@@ -2512,6 +2529,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             triToFaceId: displayBuilt.triToFaceId,
           });
           solidMat.dispose();
+          alphaMaskTexture?.dispose();
+          bumpMapTexture?.dispose();
         }
 
         // Wireframe edges (evaluated surface + control cage overlay when modifiers active)
