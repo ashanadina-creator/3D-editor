@@ -170,6 +170,42 @@ function createInitialObjects(): SceneObject[] {
   ];
 }
 
+
+function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject): SceneObject {
+  if (!previous || !previous.vertexGroups?.length) return next;
+  const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
+  const added = next.mesh.vertices.filter((vertex) => !previousIds.has(vertex.id));
+  if (added.length === 0) return next;
+  const groups = (next.vertexGroups ?? previous.vertexGroups).map((group) => ({ ...group, vertexIds: [...group.vertexIds] }));
+  const previousGroups = previous.vertexGroups.filter((group) => !group.isDefault && !group.locked && group.vertexIds.length > 0);
+  if (previousGroups.length === 0) return next;
+  const vertexById = new Map(previous.mesh.vertices.map((vertex) => [vertex.id, vertex]));
+  const edgeLengths: number[] = [];
+  previous.mesh.faces.forEach((face) => face.vertIds.forEach((id, index) => {
+    const a = vertexById.get(id);
+    const b = vertexById.get(face.vertIds[(index + 1) % face.vertIds.length]);
+    if (a && b) edgeLengths.push(Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2]));
+  }));
+  const averageEdge = edgeLengths.length ? edgeLengths.reduce((sum, value) => sum + value, 0) / edgeLengths.length : 0;
+  const threshold = Math.max(averageEdge * 1.75, 0.0001);
+  const defaultGroup = groups.find((group) => group.isDefault);
+  added.forEach((vertex) => {
+    let bestGroupId: string | null = null;
+    let bestDistance = Infinity;
+    previousGroups.forEach((group) => group.vertexIds.forEach((id) => {
+      const member = vertexById.get(id);
+      if (!member) return;
+      const distance = Math.hypot(vertex.pos[0] - member.pos[0], vertex.pos[1] - member.pos[1], vertex.pos[2] - member.pos[2]);
+      if (distance < bestDistance) { bestDistance = distance; bestGroupId = group.id; }
+    }));
+    if (bestGroupId && bestDistance <= threshold) {
+      const target = groups.find((group) => group.id === bestGroupId);
+      if (target) target.vertexIds.push(vertex.id);
+    } else if (defaultGroup) defaultGroup.vertexIds.push(vertex.id);
+  });
+  return { ...next, vertexGroups: groups };
+}
+
 function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
   return objs.map((o) => ({
     ...o,
@@ -412,7 +448,8 @@ export default function App() {
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
-      const snap = cloneSceneObjects(nextObjects);
+      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next));
+      const snap = cloneSceneObjects(normalizedObjects);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
         const updated = [...sliced, snap];
@@ -422,7 +459,7 @@ export default function App() {
       });
       setObjects(snap);
     },
-    [historyIndex]
+    [historyIndex, objects]
   );
 
   const handleUndo = useCallback(() => {
@@ -2087,7 +2124,7 @@ export default function App() {
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
         selectedVertexCount={selectedVerts.length}
-        onCreateVertexGroup={(name) => {
+        onCreateVertexGroup={(name, parentGroupId) => {
           if (!activeObject) return;
           const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
           const lockedMemberIds = new Set(groups.filter((g) => g.locked).flatMap((g) => g.vertexIds));
@@ -2096,7 +2133,7 @@ export default function App() {
             showToast('Vertex berada di group terkunci');
             return;
           }
-          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false };
+          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false, parentGroupId: parentGroupId || undefined };
           const nextGroups = [...groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.vertexIds.filter((id) => !assignableIds.includes(id)) })).filter((g) => !g.isDefault), group, { id: 'default', name: 'Default', vertexIds: groups.find((g) => g.isDefault)?.vertexIds ?? [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, locked: groups.find((g) => g.isDefault)?.locked ?? false, isDefault: true }];
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
           showToast('Vertex Group "' + name + '" dibuat');
