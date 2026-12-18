@@ -192,6 +192,7 @@ export default function App() {
           return parsed.objects.map((o) => ({
             ...o,
             opacity: typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : 1,
+            bumpScale: typeof o.bumpScale === 'number' ? Math.max(0, Math.min(1, o.bumpScale)) : 0.08,
             origin: o.origin ?? computeMeshOrigin(o.mesh),
           }));
         }
