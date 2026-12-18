@@ -20,6 +20,7 @@ import {
   Spline,
   SplitSquareVertical,
   Trash2,
+  Users,
   Eraser,
   Waves,
   X,
@@ -986,6 +987,25 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             );
           })}
+
+          {/* Direct access to Vertex Groups panel */}
+          <button
+            type="button"
+            title="Buka Vertex Groups untuk mengelola dan menyembunyikan vertex"
+            aria-pressed={openToolSettings === 'vertex'}
+            onClick={() => {
+              onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
+              onCloseDrawer();
+            }}
+            className={`select-none min-w-[58px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              openToolSettings === 'vertex'
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : 'bg-[#222630] text-amber-200 hover:bg-amber-500/15'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Groups</span>
+          </button>
 
           {selectionMode !== 'object' ? (
             <>
