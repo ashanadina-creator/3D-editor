@@ -60,7 +60,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit'>('brush');
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
