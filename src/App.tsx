@@ -13,6 +13,7 @@ import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
   findEdgeRingFromVertices,
+  findEdgeRingFromEdges,
   exportMeshesToOBJ,
   insertLoopCut,
   performBridgeEdgeLoops,
@@ -434,13 +435,17 @@ export default function App() {
   );
 
   const handleSelectEdgeRingFromVertices = useCallback(() => {
-    if (!activeObject || selectedVerts.length === 0) {
-      showToast('Pilih minimal satu vertex terlebih dahulu');
-      return;
-    }
-    const ringEdges = findEdgeRingFromVertices(activeObject.mesh, selectedVerts);
+    if (!activeObject) return;
+    const ringEdges =
+      selectionMode === 'edge'
+        ? findEdgeRingFromEdges(activeObject.mesh, selectedEdges)
+        : findEdgeRingFromVertices(activeObject.mesh, selectedVerts);
     if (ringEdges.length === 0) {
-      showToast('Edge Ring membutuhkan face quad yang terhubung ke vertex terpilih');
+      showToast(
+        selectionMode === 'edge'
+          ? 'Pilih edge pada mesh quad terlebih dahulu'
+          : 'Pilih minimal satu vertex pada face quad terlebih dahulu'
+      );
       return;
     }
     setSelectionMode('edge');
@@ -450,7 +455,7 @@ export default function App() {
     setTransformMode('select');
     setPendingTransformMode(null);
     showToast('Edge Ring dipilih (' + ringEdges.length + ' edge)');
-  }, [activeObject, selectedVerts, showToast]);
+  }, [activeObject, selectionMode, selectedEdges, selectedVerts, showToast]);
 
   const handleChangeSelectionMode = useCallback(
     (mode: SelectionMode) => {
