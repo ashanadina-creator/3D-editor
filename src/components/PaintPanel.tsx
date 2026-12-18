@@ -174,9 +174,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   useEffect(() => {
     const canvas = paintCanvasRef.current;
     const layer = layers.find(item => item.id === selectedLayerId);
-    if (!canvas || !layer) return;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
     ctx.clearRect(0, 0, 1024, 1024);
+    if (!layer || !layer.visible) return;
     const img = new Image();
     img.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(img,0,0,1024,1024); };
     img.src = layer.dataUrl;
@@ -700,7 +701,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   const canvas = paintCanvasRef.current;
                   const ctx = canvas?.getContext('2d');
                   if (!canvas || !ctx) return;
-                  ctx.save(); ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
+                  ctx.save(); if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();} ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
                   ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
                   saveActiveLayer();
                 }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
