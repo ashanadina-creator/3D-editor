@@ -21,6 +21,8 @@ import {
   SplitSquareVertical,
   Trash2,
   Users,
+  Lock,
+  Unlock,
   Eraser,
   Waves,
   X,
@@ -76,6 +78,7 @@ interface BottomDockProps {
   selectedVertexCount: number;
   onCreateVertexGroup: (name: string) => void;
   onToggleVertexGroupVisibility: (groupId: string) => void;
+  onToggleVertexGroupLock: (groupId: string) => void;
   onAssignSelectedToGroup: (groupId: string) => void;
   onChangeTransformMode: (m: TransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
@@ -150,6 +153,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   selectedVertexCount,
   onCreateVertexGroup,
   onToggleVertexGroupVisibility,
+  onToggleVertexGroupLock,
   onAssignSelectedToGroup,
   onChangeTransformMode,
   onChangeSelectionToolMode,
@@ -906,11 +910,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
                   <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
                   {!group.isDefault && <span className="text-[10px] text-slate-500">{group.vertexIds.length} vtx</span>}
+                  <button type="button" onClick={() => onToggleVertexGroupLock(group.id)} aria-label={group.locked ? 'Buka kunci ' + group.name : 'Kunci ' + group.name} aria-pressed={Boolean(group.locked)} title={group.locked ? 'Buka kunci group' : 'Kunci group agar anggotanya tidak berubah'} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.locked ? 'bg-orange-500/20 text-orange-300' : 'bg-white/5 text-slate-500'}`}>{group.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}</button>
                 </div>)}
               </div>
               <div className="flex gap-2">
                 <select value={assignGroupId} onChange={(e) => setAssignGroupId(e.target.value)} className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200">{vertexGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
-                <button type="button" disabled={selectedVertexCount === 0} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
+                <button type="button" disabled={selectedVertexCount === 0 || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
               </div>
               <p className="text-[10px] text-slate-500">Vertex yang belum dimasukkan ke group lain otomatis menjadi anggota Default.</p>
             </div>
@@ -987,25 +992,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             );
           })}
-
-          {/* Direct access to Vertex Groups panel */}
-          <button
-            type="button"
-            title="Buka Vertex Groups untuk mengelola dan menyembunyikan vertex"
-            aria-pressed={openToolSettings === 'vertex'}
-            onClick={() => {
-              onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
-              onCloseDrawer();
-            }}
-            className={`select-none min-w-[58px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-              openToolSettings === 'vertex'
-                ? 'bg-amber-500 text-slate-950 font-semibold'
-                : 'bg-[#222630] text-amber-200 hover:bg-amber-500/15'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span className="text-[10px] leading-tight whitespace-nowrap">Groups</span>
-          </button>
 
           {selectionMode !== 'object' ? (
             <>
@@ -1168,6 +1154,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <ChevronDown className="w-4 h-4" />
             </button>
           )}
+          <button
+            type="button"
+            title="Buka Vertex Groups"
+            aria-label="Buka Vertex Groups"
+            aria-pressed={openToolSettings === 'vertex'}
+            onClick={() => {
+              onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
+              onCloseDrawer();
+            }}
+            className={`min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${openToolSettings === 'vertex' ? 'bg-amber-500 text-slate-950' : 'bg-[#222630] text-amber-200'}`}
+          >
+            <Users className="w-4 h-4" />
+          </button>
           {!activeDrawer && (
             <button
               type="button"
