@@ -2988,7 +2988,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         />
         <div
           ref={brushSelectRingRef}
-          className="pointer-events-none absolute z-30 w-14 h-14 rounded-full border-2 border-sky-300 bg-sky-400/10 opacity-0"
+          className={`pointer-events-none absolute z-30 w-14 h-14 rounded-full border-2 opacity-0 ${props.deleteBrushMode ? 'border-red-400 bg-red-400/15' : 'border-sky-300 bg-sky-400/10'}`}
         />
         <div
           ref={smearRingRef}

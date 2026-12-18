@@ -1037,6 +1037,12 @@ export default function App() {
 
   const handleDeleteSelected = useCallback(() => {
     if (!activeObject) return;
+    const hasDeletableSelection = selectionMode === 'vertex'
+      ? selectedVerts.length > 0
+      : selectionMode === 'edge'
+      ? selectedEdges.length > 0
+      : selectionMode === 'face' && selectedFaces.length > 0;
+    if (!hasDeletableSelection) return;
     setDeleteBrushMode(false);
     const nextMesh = deleteSelectionFromMesh(
       activeObject.mesh,
