@@ -62,6 +62,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
+  const [warpBounds, setWarpBounds] = useState({ x: 0, y: 0, width: 1024, height: 1024 });
+  const [warpSourceUrl, setWarpSourceUrl] = useState<string | null>(null);
+  const warpPreviewRef = useRef<HTMLCanvasElement | null>(null);
   const warpDragRef = useRef<number|null>(null);
   const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState('base');
@@ -275,28 +278,82 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     drawingRef.current.active = false; saveActiveLayer();
   };
 
-  const applyWarp = () => {
-    const canvas=paintCanvasRef.current; if(!canvas) return;
-    const source=document.createElement('canvas'); source.width=1024; source.height=1024;
-    source.getContext('2d')?.drawImage(canvas,0,0);
-    const ctx=canvas.getContext('2d'); if(!ctx) return; ctx.clearRect(0,0,1024,1024);
-    const triangle=(a:{x:number;y:number},b:{x:number;y:number},c:{x:number;y:number},A:{x:number;y:number},B:{x:number;y:number},C:{x:number;y:number})=>{
-      const den=a.x*(b.y-c.y)+b.x*(c.y-a.y)+c.x*(a.y-b.y); if(Math.abs(den)<0.001)return;
-      const aa=(A.x*(b.y-c.y)+B.x*(c.y-a.y)+C.x*(a.y-b.y))/den;
-      const cc=(A.y*(b.y-c.y)+B.y*(c.y-a.y)+C.y*(a.y-b.y))/den;
-      const bb=(A.x*(c.x-b.x)+B.x*(a.x-c.x)+C.x*(b.x-a.x))/den;
-      const dd=(A.y*(c.x-b.x)+B.y*(a.x-c.x)+C.y*(b.x-a.x))/den;
-      const ee=(A.x*(b.x*c.y-c.x*b.y)+B.x*(c.x*a.y-a.x*c.y)+C.x*(a.x*b.y-b.x*a.y))/den;
-      const ff=(A.y*(b.x*c.y-c.x*b.y)+B.y*(c.x*a.y-a.x*c.y)+C.y*(a.x*b.y-b.x*a.y))/den;
-      ctx.save();ctx.beginPath();ctx.moveTo(A.x,A.y);ctx.lineTo(B.x,B.y);ctx.lineTo(C.x,C.y);ctx.closePath();ctx.clip();
-      ctx.transform(aa,cc,bb,dd,ee,ff);ctx.drawImage(source,0,0);ctx.restore();
-    };
-    for(let y=0;y<4;y++)for(let x=0;x<4;x++){
-      const i=y*5+x;const a={x:x*256,y:y*256},b={x:(x+1)*256,y:y*256},c={x:x*256,y:(y+1)*256},d={x:(x+1)*256,y:(y+1)*256};
-      triangle(a,b,d,warpPoints[i],warpPoints[i+1],warpPoints[i+6]);
-      triangle(a,d,c,warpPoints[i],warpPoints[i+6],warpPoints[i+5]);
+  const renderWarp = (source: HTMLCanvasElement, target: HTMLCanvasElement, points: {x:number;y:number}[], bounds: {x:number;y:number;width:number;height:number}, polygon: {x:number;y:number}[]) => {
+    const ctx = target.getContext('2d'); if (!ctx) return;
+    ctx.clearRect(0, 0, 1024, 1024);
+    ctx.drawImage(source, 0, 0);
+    if (polygon.length >= 3) {
+      ctx.save();
+      ctx.beginPath(); polygon.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.closePath();
+      ctx.clip(); ctx.clearRect(0, 0, 1024, 1024);
+      const triangle = (a:{x:number;y:number}, b:{x:number;y:number}, c:{x:number;y:number}, A:{x:number;y:number}, B:{x:number;y:number}, C:{x:number;y:number}) => {
+        const den=a.x*(b.y-c.y)+b.x*(c.y-a.y)+c.x*(a.y-b.y); if(Math.abs(den)<0.001)return;
+        const aa=(A.x*(b.y-c.y)+B.x*(c.y-a.y)+C.x*(a.y-b.y))/den;
+        const cc=(A.y*(b.y-c.y)+B.y*(c.y-a.y)+C.y*(a.y-b.y))/den;
+        const bb=(A.x*(c.x-b.x)+B.x*(a.x-c.x)+C.x*(b.x-a.x))/den;
+        const dd=(A.y*(c.x-b.x)+B.y*(a.x-c.x)+C.y*(b.x-a.x))/den;
+        const ee=(A.x*(b.x*c.y-c.x*b.y)+B.x*(c.x*a.y-a.x*c.y)+C.x*(a.x*b.y-b.x*a.y))/den;
+        const ff=(A.y*(b.x*c.y-c.x*b.y)+B.y*(c.x*a.y-a.x*c.y)+C.y*(a.x*b.y-b.x*a.y))/den;
+        ctx.save(); ctx.beginPath(); ctx.moveTo(A.x,A.y); ctx.lineTo(B.x,B.y); ctx.lineTo(C.x,C.y); ctx.closePath(); ctx.clip();
+        ctx.transform(aa,cc,bb,dd,ee,ff); ctx.drawImage(source,0,0); ctx.restore();
+      };
+      for(let y=0;y<4;y++) for(let x=0;x<4;x++) {
+        const i=y*5+x;
+        const a={x:bounds.x+x*bounds.width/4,y:bounds.y+y*bounds.height/4};
+        const b={x:bounds.x+(x+1)*bounds.width/4,y:a.y};
+        const cc={x:a.x,y:bounds.y+(y+1)*bounds.height/4};
+        const d={x:b.x,y:cc.y};
+        triangle(a,b,d,points[i],points[i+1],points[i+6]);
+        triangle(a,d,cc,points[i],points[i+6],points[i+5]);
+      }
+      ctx.restore();
+    } else {
+      const warped = document.createElement('canvas'); warped.width=1024; warped.height=1024;
+      const wctx = warped.getContext('2d'); if (!wctx) return;
+      const triangle = (a:{x:number;y:number},b:{x:number;y:number},c:{x:number;y:number},A:{x:number;y:number},B:{x:number;y:number},C:{x:number;y:number}) => {
+        const den=a.x*(b.y-c.y)+b.x*(c.y-a.y)+c.x*(a.y-b.y); if(Math.abs(den)<0.001)return;
+        const aa=(A.x*(b.y-c.y)+B.x*(c.y-a.y)+C.x*(a.y-b.y))/den, cc=(A.y*(b.y-c.y)+B.y*(c.y-a.y)+C.y*(a.y-b.y))/den;
+        const bb=(A.x*(c.x-b.x)+B.x*(a.x-c.x)+C.x*(b.x-a.x))/den, dd=(A.y*(c.x-b.x)+B.y*(a.x-c.x)+C.y*(b.x-a.x))/den;
+        const ee=(A.x*(b.x*c.y-c.x*b.y)+B.x*(c.x*a.y-a.x*c.y)+C.x*(a.x*b.y-b.x*a.y))/den, ff=(A.y*(b.x*c.y-c.x*b.y)+B.y*(c.x*a.y-a.x*c.y)+C.y*(a.x*b.y-b.x*a.y))/den;
+        wctx.save();wctx.beginPath();wctx.moveTo(A.x,A.y);wctx.lineTo(B.x,B.y);wctx.lineTo(C.x,C.y);wctx.closePath();wctx.clip();wctx.transform(aa,cc,bb,dd,ee,ff);wctx.drawImage(source,0,0);wctx.restore();
+      };
+      for(let y=0;y<4;y++)for(let x=0;x<4;x++){const i=y*5+x,a={x:x*256,y:y*256},b={x:(x+1)*256,y:y*256},cc={x:x*256,y:(y+1)*256},d={x:(x+1)*256,y:(y+1)*256};triangle(a,b,d,points[i],points[i+1],points[i+6]);triangle(a,d,cc,points[i],points[i+6],points[i+5]);}
+      ctx.clearRect(0,0,1024,1024); ctx.drawImage(warped,0,0);
     }
+  };
+
+  useEffect(() => {
+    if (activeTool !== 'warp' || !warpSourceUrl) return;
+    const preview = warpPreviewRef.current; if (!preview) return;
+    const source = document.createElement('canvas'); source.width=1024; source.height=1024;
+    const img = new Image();
+    img.onload = () => {
+      source.getContext('2d')?.drawImage(img,0,0,1024,1024);
+      renderWarp(source, preview, warpPoints, warpBounds, selection);
+    };
+    img.src = warpSourceUrl;
+  }, [activeTool, warpSourceUrl, warpPoints, warpBounds, selection]);
+
+  const startWarp = () => {
+    const canvas = paintCanvasRef.current; if (!canvas) return;
+    const polygon = selection.length >= 3 ? selection : [];
+    const bounds = polygon.length ? {
+      x: Math.max(0, Math.min(...polygon.map(p=>p.x))),
+      y: Math.max(0, Math.min(...polygon.map(p=>p.y))),
+      width: Math.max(1, Math.min(1024, Math.max(...polygon.map(p=>p.x))) - Math.max(0, Math.min(...polygon.map(p=>p.x)))),
+      height: Math.max(1, Math.min(1024, Math.max(...polygon.map(p=>p.y))) - Math.max(0, Math.min(...polygon.map(p=>p.y))),
+    } : { x:0, y:0, width:1024, height:1024 };
+    setWarpBounds(bounds);
+    setWarpPoints(Array.from({length:25},(_,i)=>({x:bounds.x+(i%5)*bounds.width/4,y:bounds.y+Math.floor(i/5)*bounds.height/4})));
+    setWarpSourceUrl(canvas.toDataURL('image/png'));
+  };
+
+  const applyWarp = () => {
+    const canvas=paintCanvasRef.current, preview=warpPreviewRef.current; if(!canvas || !preview) return;
+    const ctx=canvas.getContext('2d'); if(!ctx) return;
+    ctx.clearRect(0,0,1024,1024); ctx.drawImage(preview,0,0);
     saveActiveLayer();
+    setWarpSourceUrl(null);
   };
 
   const handleViewportWheel = (e: React.WheelEvent<HTMLElement>) => {
@@ -472,6 +529,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
                   style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
                 <canvas ref={uvOverlayRef} width={1024} height={1024}
                   className="pointer-events-none absolute inset-0 w-full h-full" />
@@ -511,6 +569,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                     setActiveTool(tool.id);
                     if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
                     if (tool.id === 'unwrap') onAutoUnwrap();
+                    if (tool.id === 'warp') startWarp();
                     if (tool.id === 'reset' && window.confirm('Reset texture objek ini?')) onResetTexture(activeObject.id);
                   }}
                   aria-pressed={activeTool === tool.id}
@@ -564,7 +623,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })} aria-label="Fill color" />
               </div>}
               {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
-              {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
+              {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
               {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:c.toDataURL('image/png'),visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>setSelectedLayerId(layer.id)} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>commitLayers(layers)} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
               {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
               {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
