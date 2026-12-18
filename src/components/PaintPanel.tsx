@@ -341,7 +341,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       x: Math.max(0, Math.min(...polygon.map(p=>p.x))),
       y: Math.max(0, Math.min(...polygon.map(p=>p.y))),
       width: Math.max(1, Math.min(1024, Math.max(...polygon.map(p=>p.x))) - Math.max(0, Math.min(...polygon.map(p=>p.x)))),
-      height: Math.max(1, Math.min(1024, Math.max(...polygon.map(p=>p.y))) - Math.max(0, Math.min(...polygon.map(p=>p.y))),
+      height: Math.max(1, Math.min(1024, Math.max(...polygon.map(p=>p.y))) - Math.max(0, Math.min(...polygon.map(p=>p.y)))),
     } : { x:0, y:0, width:1024, height:1024 };
     setWarpBounds(bounds);
     setWarpPoints(Array.from({length:25},(_,i)=>({x:bounds.x+(i%5)*bounds.width/4,y:bounds.y+Math.floor(i/5)*bounds.height/4})));
