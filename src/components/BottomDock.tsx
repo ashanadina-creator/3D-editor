@@ -76,6 +76,7 @@ interface BottomDockProps {
   onToggleMultiSelect: () => void;
   onToggleLoopSelect: () => void;
   onSelectEdgeRing: () => void;
+  onSelectEdgeLoop: () => void;
   onStartBridge: () => void;
   onStartLoopCut: () => void;
   onSubdivide: () => void;
@@ -127,6 +128,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleMultiSelect,
   onToggleLoopSelect,
   onSelectEdgeRing,
+  onSelectEdgeLoop,
   onStartBridge,
   onStartLoopCut,
   onSubdivide,
@@ -282,6 +284,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             >
               <Spline className="w-4 h-4" />
               Select Edge Ring
+            </button>
+            <button
+              type="button"
+              onClick={onSelectEdgeLoop}
+              disabled={selectionMode !== 'edge'}
+              className="w-full min-h-[40px] px-3 rounded-lg border border-orange-500/40 bg-orange-500/10 text-orange-200 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center justify-center gap-2"
+              title="Pilih edge loop dari edge yang sedang dipilih"
+            >
+              <Spline className="w-4 h-4" />
+              Edge Loop Selection
             </button>
             <button
               type="button"
