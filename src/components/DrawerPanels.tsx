@@ -1040,9 +1040,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     </label>
 
                     <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">
-                        {refImg.displayMode === 'overlay' ? 'Ukuran' : 'Scale'}
-                      </span>
+                      <span className="w-14 shrink-0">Scale</span>
                       <input
                         type="range"
                         min={0.5}
@@ -1057,77 +1055,69 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         className="touch-slider flex-1"
                       />
                       <span className="w-9 text-right font-mono-num">
-                        {refImg.displayMode === 'overlay'
-                          ? `${Math.min(100, Math.round(refImg.scale * 20))}%`
-                          : refImg.scale.toFixed(1)}
+                        {refImg.scale.toFixed(1)}
                       </span>
                     </label>
 
-                    {refImg.displayMode === 'plane' && (
-                      <label className="flex items-center gap-2 text-xs text-slate-300">
-                        <span className="w-14 shrink-0">Offset X</span>
-                        <input
-                          type="range"
-                          min={-5}
-                          max={5}
-                          step={0.1}
-                          value={refImg.offsetX}
-                          onChange={(e) =>
-                            onUpdateReference(refImg.id, {
-                              offsetX: parseFloat(e.target.value),
-                            })
-                          }
-                          className="touch-slider flex-1"
-                        />
-                        <span className="w-9 text-right font-mono-num">
-                          {refImg.offsetX.toFixed(1)}
-                        </span>
-                      </label>
-                    )}
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Offset X</span>
+                      <input
+                        type="range"
+                        min={-5}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetX}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetX: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetX.toFixed(1)}
+                      </span>
+                    </label>
 
-                    {refImg.displayMode === 'plane' && (
-                      <label className="flex items-center gap-2 text-xs text-slate-300">
-                        <span className="w-14 shrink-0">Offset Y</span>
-                        <input
-                          type="range"
-                          min={-3}
-                          max={5}
-                          step={0.1}
-                          value={refImg.offsetY}
-                          onChange={(e) =>
-                            onUpdateReference(refImg.id, {
-                              offsetY: parseFloat(e.target.value),
-                            })
-                          }
-                          className="touch-slider flex-1"
-                        />
-                        <span className="w-9 text-right font-mono-num">
-                          {refImg.offsetY.toFixed(1)}
-                        </span>
-                      </label>
-                    )}
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Offset Y</span>
+                      <input
+                        type="range"
+                        min={-3}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetY}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetY: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetY.toFixed(1)}
+                      </span>
+                    </label>
 
-                    {refImg.displayMode === 'plane' && (
-                      <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
-                        <span className="w-14 shrink-0">Offset Z</span>
-                        <input
-                          type="range"
-                          min={-5}
-                          max={5}
-                          step={0.1}
-                          value={refImg.offsetZ}
-                          onChange={(e) =>
-                            onUpdateReference(refImg.id, {
-                              offsetZ: parseFloat(e.target.value),
-                            })
-                          }
-                          className="touch-slider flex-1"
-                        />
-                        <span className="w-9 text-right font-mono-num">
-                          {refImg.offsetZ.toFixed(1)}
-                        </span>
-                      </label>
-                    )}
+                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                      <span className="w-14 shrink-0">Offset Z</span>
+                      <input
+                        type="range"
+                        min={-5}
+                        max={5}
+                        step={0.1}
+                        value={refImg.offsetZ}
+                        onChange={(e) =>
+                          onUpdateReference(refImg.id, {
+                            offsetZ: parseFloat(e.target.value),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-9 text-right font-mono-num">
+                        {refImg.offsetZ.toFixed(1)}
+                      </span>
+                    </label>
                   </div>
                 </div>
               ))}

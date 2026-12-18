@@ -706,6 +706,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         syncReferenceVisibility: () => {
           const camera = runtimeRef.current?.activeCamera ?? activeCamera;
           const direction = camera.position.clone().sub(orbit.target).normalize();
+          const isOrthographic = (
+            camera as THREE.OrthographicCamera
+          ).isOrthographicCamera;
           const views: { id: ReferenceView; direction: THREE.Vector3 }[] = [
             { id: 'front', direction: new THREE.Vector3(0, 0, 1) },
             { id: 'back', direction: new THREE.Vector3(0, 0, -1) },
@@ -725,44 +728,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const referenceView = views.find(
               (candidate) => candidate.id === child.userData.referenceView
             );
-            child.visible = Boolean(activeView && activeView.id === referenceView?.id);
-            if (!referenceView) continue;
-
-            const perspective = camera as THREE.PerspectiveCamera;
-            const orthographic = camera as THREE.OrthographicCamera;
-            const isOrthographic = orthographic.isOrthographicCamera;
-            const viewHeight = isOrthographic
-              ? (orthographic.top - orthographic.bottom) /
-                Math.max(0.05, orthographic.zoom)
-              : 2 *
-                orbit.target.distanceTo(camera.position) *
-                Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2));
-            const viewWidth =
-              viewHeight *
-              (renderer.domElement.clientWidth /
-                Math.max(1, renderer.domElement.clientHeight));
-            const image = child as THREE.Mesh;
-            const aspect = Number(child.userData.aspect) || 1;
-            const width = viewWidth * Math.min(1, Number(child.userData.scale) * 0.2);
-            const height = width / aspect;
-            image.scale.set(
-              (width / aspect) * (child.userData.flipX ? -1 : 1),
-              height,
-              1
+            child.visible = Boolean(
+              isOrthographic &&
+                activeView &&
+                activeView.id === referenceView?.id
             );
-            image.rotation.set(0, 0, 0);
-            if (referenceView.id === 'back') {
-              image.rotation.y = Math.PI;
-            } else if (referenceView.id === 'right') {
-              image.rotation.y = Math.PI / 2;
-            } else if (referenceView.id === 'top') {
-              image.rotation.x = -Math.PI / 2;
-            }
-
-            const towardCamera = child.userData.overlayLayer === 'front' ? 0.02 : -0.02;
-            image.position
-              .copy(orbit.target)
-              .addScaledVector(referenceView.direction, towardCamera);
           }
         },
         updateVertexInstances,
@@ -2835,8 +2805,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rt.texCache.set(refImg.id, cached);
         }
 
-        const w = displayMode === 'overlay' ? refImg.aspect : refImg.aspect * refImg.scale;
-        const h = displayMode === 'overlay' ? 1 : refImg.scale;
+        const w = refImg.aspect * refImg.scale;
+        const h = refImg.scale;
         const geo = new THREE.PlaneGeometry(w, h);
         const mat = new THREE.MeshBasicMaterial({
           map: cached.tex,
@@ -2858,7 +2828,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         planeMesh.userData.flipX = refImg.flipX;
 
         if (displayMode === 'overlay') {
-          planeMesh.scale.set(1, 1, 1);
+          planeMesh.rotation.set(0, 0, 0);
+          if (refImg.view === 'back') {
+            planeMesh.rotation.y = Math.PI;
+          } else if (refImg.view === 'right') {
+            planeMesh.rotation.y = Math.PI / 2;
+          } else if (refImg.view === 'top') {
+            planeMesh.rotation.x = -Math.PI / 2;
+          }
         } else if (refImg.plane === 'front') {
           planeMesh.rotation.set(0, 0, 0);
         } else if (refImg.plane === 'side') {
@@ -2868,9 +2845,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
 
         planeMesh.position.set(refImg.offsetX, refImg.offsetY, refImg.offsetZ);
-        if (displayMode === 'plane') {
-          planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
-        }
+        planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
 
         // Subtle border frame so user sees reference boundary clearly
         const borderGeo = new THREE.EdgesGeometry(geo);
