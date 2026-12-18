@@ -2475,14 +2475,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const wireMat = new THREE.LineBasicMaterial({
             vertexColors: true,
             color: 0xffffff,
-            /*color:
-              props.shadingMode === 'wireframe'
-                ? isActive
-                  ? 0xe2e8f0
-                  : 0x64748b
-                : isActive
-                ? 0x1e293b
-                : 0x334155,*/
             transparent: true,
             opacity:
               props.shadingMode === 'wireframe'
@@ -2497,7 +2489,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           );
           rt.objectsGroup.add(wireLines);
 
-          if (evalStack.hasPostMirrorModifiers && isActive && props.selectionMode !== 'object') {
+          if (
+            evalStack.hasPostMirrorModifiers &&
+            isActive &&
+            props.selectionMode !== 'object' &&
+            props.selectionMode !== 'edge'
+          ) {
             const cageLines = new THREE.LineSegments(
               cageBuilt.wireGeo,
               new THREE.LineBasicMaterial({
