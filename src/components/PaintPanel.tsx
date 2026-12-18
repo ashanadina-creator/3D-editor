@@ -131,6 +131,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [layers, selectedLayerId, editorOpen]);
 
   const commitLayers = (next: typeof layers) => {
+    if (!activeObject) return;
     setLayers(next);
     const output = document.createElement('canvas'); output.width=1024; output.height=1024;
     const ctx=output.getContext('2d'); if(!ctx) return;
