@@ -35,7 +35,10 @@ export function bevelEdgesFromMesh(mesh:MeshData,edgeKeys:EdgeKey[],amount:numbe
   if(aa!==undefined&&ba!==undefined&&ab!==undefined&&bb!==undefined)source.faces.push({id:source.nextFaceId++,vertIds:[aa,ba,bb,ab]});
  }
  for(const [vertexId,raw] of vertexCaps){
-  const ids=Array.from(new Set(raw));if(ids.length<3)continue;
+  const ids=Array.from(new Set(raw));
+  const selectedDegree=valid.filter(key=>key.split(':').includes(String(vertexId))).length;
+  if(selectedDegree===1&&ids.length===2)ids.push(vertexId);
+  if(ids.length<3)continue;
   const center=originalVerts.get(vertexId)?.pos;if(!center)continue;
   const points=ids.map(id=>source.vertices.find(v=>v.id===id)).filter((v):v is MeshVertex=>Boolean(v));if(points.length<3)continue;
   const normal=normalizeVec(source.faces.filter(f=>f.vertIds.includes(vertexId)).reduce((s,f)=>{const n=computeFaceNormal(f,originalVerts);return [s[0]+n[0],s[1]+n[1],s[2]+n[2]] as Vec3;},[0,0,0] as Vec3));
