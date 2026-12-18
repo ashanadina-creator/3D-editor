@@ -310,6 +310,11 @@ export default function App() {
     setLoopCutPickMode(false);
     setEditMirrorPlane(false);
     setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+    if (mode === 'object') {
+      setTransformMode((current) =>
+        current === 'extrude' || current === 'smear' ? 'translate' : current
+      );
+    }
     setSelectionMode(mode);
     setSelectedVerts([]);
     setSelectedEdges([]);
@@ -1622,6 +1627,7 @@ export default function App() {
         paintEnabled={paintSettings.enabled}
         refCount={referenceImages.length}
         hasSelection={hasSelection}
+        canDeleteObject={objects.length > 1 && Boolean(activeObject)}
         openToolSettings={openToolSettings}
         bridgeSession={bridgeSession}
         bridgeSettings={bridgeSettings}
@@ -1654,6 +1660,9 @@ export default function App() {
         onStartLoopCut={handleStartLoopCut}
         onSubdivide={handleSubdivide}
         onDeleteSelected={handleDeleteSelected}
+        onDeleteObject={() => {
+          if (activeObject) handleDeleteObject(activeObject.id);
+        }}
         onToggleDrawer={handleToggleDrawer}
         onCloseDrawer={() => {
           setActiveDrawer(null);

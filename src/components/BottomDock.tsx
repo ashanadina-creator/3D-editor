@@ -49,6 +49,7 @@ interface BottomDockProps {
   paintEnabled: boolean;
   refCount: number;
   hasSelection: boolean;
+  canDeleteObject: boolean;
   openToolSettings: ToolSettingsTab | null;
   bridgeSession: ActiveBridgeSession | null;
   bridgeSettings: BridgeSettings;
@@ -71,6 +72,7 @@ interface BottomDockProps {
   onStartLoopCut: () => void;
   onSubdivide: () => void;
   onDeleteSelected: () => void;
+  onDeleteObject: () => void;
   onToggleDrawer: (tab: DrawerTab) => void;
   onCloseDrawer: () => void;
   onUpdateBridge: (segments: number, twist: number, bulge: number) => void;
@@ -92,6 +94,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   paintEnabled,
   refCount,
   hasSelection,
+  canDeleteObject,
   openToolSettings,
   bridgeSession,
   bridgeSettings,
@@ -114,6 +117,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onStartLoopCut,
   onSubdivide,
   onDeleteSelected,
+  onDeleteObject,
   onToggleDrawer,
   onCloseDrawer,
   onUpdateBridge,
@@ -645,7 +649,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Primary Thumb-Friendly Tool Bar */}
       <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-1.5 pb-1.5">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-5xl mx-auto">
-          {/* Transform Tools (including direct Extrude gizmo & Smear brush) */}
+          {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
               { id: 'select', label: 'Pilih', icon: <MousePointer className="w-4 h-4" /> },
@@ -656,6 +660,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               { id: 'smear', label: 'Smear', icon: <Waves className="w-4 h-4" /> },
             ] as const
           ).map((tool) => {
+            if (
+              selectionMode === 'object' &&
+              (tool.id === 'extrude' || tool.id === 'smear')
+            ) {
+              return null;
+            }
             const active = transformMode === tool.id;
             const activeStyle =
               tool.id === 'extrude'
@@ -691,101 +701,114 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             );
           })}
 
-          <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+          {selectionMode !== 'object' ? (
+            <>
+              <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
 
-          {/* Touch Multi-Select Toggle */}
-          {selectionMode !== 'object' && (
-            <button
-              type="button"
-              onClick={onToggleMultiSelect}
-              className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                multiSelect
-                  ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
-                  : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
-              }`}
-            >
-              <Plus className="w-4 h-4" />
-              <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
-            </button>
-          )}
+              {/* Touch Multi-Select Toggle */}
+              <button
+                type="button"
+                onClick={onToggleMultiSelect}
+                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  multiSelect
+                    ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
+                    : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
+              </button>
 
-          {/* Edge Loop Select Toggle */}
-          {selectionMode === 'edge' && (
-            <button
-              type="button"
-              onClick={onToggleLoopSelect}
-              className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                loopSelect
-                  ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
-                  : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
-              }`}
-            >
-              <Spline className="w-4 h-4" />
-              <span className="text-[10px] leading-tight whitespace-nowrap">Loop</span>
-            </button>
-          )}
+              {/* Edge Loop Select Toggle */}
+              {selectionMode === 'edge' && (
+                <button
+                  type="button"
+                  onClick={onToggleLoopSelect}
+                  className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                    loopSelect
+                      ? 'bg-amber-500/25 border border-amber-500 text-amber-300 font-semibold'
+                      : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
+                  }`}
+                >
+                  <Spline className="w-4 h-4" />
+                  <span className="text-[10px] leading-tight whitespace-nowrap">Loop</span>
+                </button>
+              )}
 
-          {/* Bridge Edge Loop Tool (Tap to run · Long-press for settings) */}
-          <button
-            type="button"
-            title="Ketuk untuk Bridge · Tahan lama untuk pengaturan"
-            {...makeHoldHandlers(onStartBridge, () => onOpenToolSettings('bridge'))}
-            className={`select-none min-w-[58px] min-h-[48px] px-3 rounded-xl font-semibold flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-              openToolSettings === 'bridge' || bridgeSession
-                ? 'bg-sky-500 text-slate-950'
-                : bridgeReady
-                ? 'bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200'
-                : 'bg-[#222630] text-slate-400 hover:bg-[#2a2f3b]'
-            }`}
-          >
-            <GitCompareArrows className="w-4 h-4" />
-            <span className="text-[10px] leading-tight whitespace-nowrap">Bridge</span>
-          </button>
+              {/* Bridge Edge Loop Tool (Tap to run · Long-press for settings) */}
+              <button
+                type="button"
+                title="Ketuk untuk Bridge · Tahan lama untuk pengaturan"
+                {...makeHoldHandlers(onStartBridge, () => onOpenToolSettings('bridge'))}
+                className={`select-none min-w-[58px] min-h-[48px] px-3 rounded-xl font-semibold flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  openToolSettings === 'bridge' || bridgeSession
+                    ? 'bg-sky-500 text-slate-950'
+                    : bridgeReady
+                    ? 'bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200'
+                    : 'bg-[#222630] text-slate-400 hover:bg-[#2a2f3b]'
+                }`}
+              >
+                <GitCompareArrows className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Bridge</span>
+              </button>
 
-          {/* Loop Cut Tool (Tap to run/pick · Long-press for settings) */}
-          <button
-            type="button"
-            title="Ketuk untuk Loop Cut · Tahan lama untuk pengaturan"
-            {...makeHoldHandlers(onStartLoopCut, () => onOpenToolSettings('loopCut'))}
-            className={`select-none min-w-[60px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-              loopCutPickMode || loopCutSession || openToolSettings === 'loopCut'
-                ? 'bg-emerald-500 text-slate-950 font-semibold'
-                : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold'
-            }`}
-          >
-            <Scissors className="w-4 h-4" />
-            <span className="text-[10px] leading-tight whitespace-nowrap">Loop Cut</span>
-          </button>
+              {/* Loop Cut Tool (Tap to run/pick · Long-press for settings) */}
+              <button
+                type="button"
+                title="Ketuk untuk Loop Cut · Tahan lama untuk pengaturan"
+                {...makeHoldHandlers(onStartLoopCut, () => onOpenToolSettings('loopCut'))}
+                className={`select-none min-w-[60px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  loopCutPickMode || loopCutSession || openToolSettings === 'loopCut'
+                    ? 'bg-emerald-500 text-slate-950 font-semibold'
+                    : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold'
+                }`}
+              >
+                <Scissors className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Loop Cut</span>
+              </button>
 
-          {/* Subdivide (Tap to run · Long-press for settings) */}
-          <button
-            type="button"
-            title="Ketuk untuk Subdivide · Tahan lama untuk pengaturan"
-            {...makeHoldHandlers(onSubdivide, () => onOpenToolSettings('subdivide'))}
-            className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-              openToolSettings === 'subdivide'
-                ? 'bg-amber-500 text-slate-950 font-semibold'
-                : 'bg-[#222630] hover:bg-[#2a2f3b] text-slate-200'
-            }`}
-          >
-            <SplitSquareVertical className="w-4 h-4" />
-            <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
-          </button>
+              {/* Subdivide (Tap to run · Long-press for settings) */}
+              <button
+                type="button"
+                title="Ketuk untuk Subdivide · Tahan lama untuk pengaturan"
+                {...makeHoldHandlers(onSubdivide, () => onOpenToolSettings('subdivide'))}
+                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                  openToolSettings === 'subdivide'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'bg-[#222630] hover:bg-[#2a2f3b] text-slate-200'
+                }`}
+              >
+                <SplitSquareVertical className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
+              </button>
 
-          {/* Delete Selection */}
-          {selectionMode !== 'object' && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenToolSettings(null);
-                onDeleteSelected();
-              }}
-              disabled={!hasSelection}
-              className="select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
-            </button>
+              {/* Delete Selection */}
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenToolSettings(null);
+                  onDeleteSelected();
+                }}
+                disabled={!hasSelection}
+                className="select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+              <button
+                type="button"
+                onClick={onDeleteObject}
+                disabled={!canDeleteObject}
+                className="select-none min-w-[64px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Hapus Objek</span>
+              </button>
+            </>
           )}
         </div>
 
