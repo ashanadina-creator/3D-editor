@@ -2634,13 +2634,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         } else {
           cageBuilt.selectedFaceGeo.dispose();
-          cageBuilt.selectedEdgeGeo.dispose();
         }
 
         if (evalStack.hasPostMirrorModifiers) {
           cageBuilt.solidGeo.dispose();
           displayBuilt.selectedFaceGeo.dispose();
-          displayBuilt.selectedEdgeGeo.dispose();
         }
       }
 
