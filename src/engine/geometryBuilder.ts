@@ -6,7 +6,6 @@ export interface BuiltMeshGeometries {
   solidGeo: THREE.BufferGeometry;
   wireGeo: THREE.BufferGeometry;
   selectedFaceGeo: THREE.BufferGeometry;
-  selectedEdgeGeo: THREE.BufferGeometry;
   triToFaceId: number[];
 }
 
@@ -159,14 +158,11 @@ export function buildThreeGeometries(
     new THREE.Float32BufferAttribute(selFacePositions, 3)
   );
 
-  const selectedEdgeGeo = new THREE.BufferGeometry();
-  selectedEdgeGeo.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
 
   return {
     solidGeo,
     wireGeo,
     selectedFaceGeo,
-    selectedEdgeGeo,
     triToFaceId,
   };
 }
