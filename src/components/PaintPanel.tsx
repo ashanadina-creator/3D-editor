@@ -177,7 +177,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     img.src = layer.dataUrl;
   }, [layers, selectedLayerId, editorOpen]);
 
-  const commitLayers = (next: typeof layers) => {
+  const commitLayers = (next: typeof layers, imageBlockId?: string) => {
     if (!activeObject) return;
     setLayers(next);
     const output = document.createElement('canvas'); output.width=1024; output.height=1024;
@@ -188,7 +188,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     draw();
     const active = next.find(item => item.id === selectedLayerId);
     if (active) {
-      const blockId = selectedImageBlockId || 'image-' + activeObject.id;
+      const blockId = imageBlockId || selectedImageBlockId || 'image-' + activeObject.id;
       setImageBlocks(current => {
         const existing = current.find(item => item.id === blockId);
         const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl: active.dataUrl, width: 1024, height: 1024 };
@@ -213,7 +213,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const name = file.name.replace(/\.[^.]+$/, '') || 'Imported Image';
         setImageBlocks(current => [...current, { id, name, dataUrl, width: 1024, height: 1024 }]);
         setSelectedImageBlockId(id);
-        commitLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }]);
+        commitLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }], id);
         setSelectedLayerId('base'); setActiveTool('brush');
       };
       img.src = String(reader.result);
@@ -222,7 +222,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
   const openImageBlock = (block: {id:string;name:string;dataUrl:string;width:number;height:number}) => {
     setSelectedImageBlockId(block.id);
-    commitLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }]);
+    commitLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }], block.id);
     setSelectedLayerId('base');
     setActiveTool('brush');
   };
@@ -710,7 +710,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   const id = 'image-' + Date.now();
                   setImageBlocks(current => [...current, { id, name: activeObject.name + ' Image', dataUrl: blank, width: 1024, height: 1024 }]);
                   setSelectedImageBlockId(id);
-                  commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }]);
+                  commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }], id);
                   setSelectedLayerId('base'); setSelection([]);
                   setActiveTool('brush');
                 }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
