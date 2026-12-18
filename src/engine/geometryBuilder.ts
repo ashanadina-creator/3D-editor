@@ -143,13 +143,27 @@ export function buildThreeGeometries(
       vB.pos[2]
     );
     if (selEdgeSet.has(edge.key)) {
+      // Lift selected edges slightly along their adjacent surface normal.
+      // This avoids depth-buffer fighting with the solid mesh so the highlight
+      // remains visible in the viewport.
+      const adjacentFaces = edge.faceIds
+        .map((faceId) => mesh.faces.find((face) => face.id === faceId))
+        .filter((face): face is MeshData['faces'][number] => Boolean(face));
+      const normal = new THREE.Vector3();
+      for (const face of adjacentFaces) {
+        const faceNormal = computeFaceNormal(face, vertMap);
+        normal.add(new THREE.Vector3(faceNormal[0], faceNormal[1], faceNormal[2]));
+      }
+      if (normal.lengthSq() > 1e-8) normal.normalize();
+      else normal.set(0, 1, 0);
+      const offset = 0.012;
       selEdgePositions.push(
-        vA.pos[0],
-        vA.pos[1],
-        vA.pos[2],
-        vB.pos[0],
-        vB.pos[1],
-        vB.pos[2]
+        vA.pos[0] + normal.x * offset,
+        vA.pos[1] + normal.y * offset,
+        vA.pos[2] + normal.z * offset,
+        vB.pos[0] + normal.x * offset,
+        vB.pos[1] + normal.y * offset,
+        vB.pos[2] + normal.z * offset
       );
     }
   }
