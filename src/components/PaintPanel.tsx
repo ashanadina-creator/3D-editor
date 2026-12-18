@@ -173,15 +173,18 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(layers)); } catch { /* storage quota */ }
   }, [layers, layersObjectId, activeObject?.id]);
 
+  const selectedLayer = layers.find(item => item.id === selectedLayerId);
   useEffect(() => {
     const canvas = paintCanvasRef.current;
-    const layer = layers.find(item => item.id === selectedLayerId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
     const renderVersion = ++canvasRenderVersionRef.current;
     canvasReadyRef.current = false;
     ctx.clearRect(0, 0, 1024, 1024);
-    if (!layer || !layer.visible) return;
+    if (!selectedLayer || !selectedLayer.visible) {
+      canvasReadyRef.current = true;
+      return;
+    }
     const img = new Image();
     img.onload = () => {
       if (renderVersion !== canvasRenderVersionRef.current) return;
@@ -192,15 +195,41 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     img.onerror = () => {
       if (renderVersion === canvasRenderVersionRef.current) canvasReadyRef.current = true;
     };
-    img.src = layer.dataUrl;
-  }, [layers, selectedLayerId, editorOpen]);
+    img.src = selectedLayer.dataUrl;
+  }, [selectedLayerId, selectedLayer?.dataUrl, selectedLayer?.visible, editorOpen]);
 
-  const selectedLayer = layers.find(item => item.id === selectedLayerId);
+  const layerStackRenderVersionRef = useRef({ below: 0, above: 0 });
   useEffect(() => {
-    const below=layersBelowRef.current, above=layersAboveRef.current; if(!below||!above)return;
-    const drawStack=(target:HTMLCanvasElement, stack:typeof layers)=>{const ctx=target.getContext('2d');if(!ctx)return;ctx.clearRect(0,0,1024,1024);let i=0;const draw=()=>{const layer=stack[i++];if(!layer)return;if(!layer.visible){draw();return;}const img=new Image();img.onload=()=>{ctx.globalAlpha=layer.opacity;ctx.drawImage(img,0,0,1024,1024);ctx.globalAlpha=1;draw();};img.src=layer.dataUrl;};draw();};
-    const index=layers.findIndex(item=>item.id===selectedLayerId);drawStack(below,index<0?[]:layers.slice(0,index));drawStack(above,index<0?[]:layers.slice(index+1));
-  },[layers,selectedLayerId,editorOpen]);
+    const below = layersBelowRef.current, above = layersAboveRef.current;
+    if (!below || !above) return;
+    const drawStack = (target: HTMLCanvasElement, stack: typeof layers, key: 'below' | 'above') => {
+      const ctx = target.getContext('2d');
+      if (!ctx) return;
+      const version = ++layerStackRenderVersionRef.current[key];
+      ctx.clearRect(0, 0, 1024, 1024);
+      const visible = stack.filter(layer => layer.visible);
+      let index = 0;
+      const drawNext = () => {
+        if (version !== layerStackRenderVersionRef.current[key]) return;
+        const layer = visible[index++];
+        if (!layer) return;
+        const img = new Image();
+        img.onload = () => {
+          if (version !== layerStackRenderVersionRef.current[key]) return;
+          ctx.globalAlpha = layer.opacity;
+          ctx.drawImage(img, 0, 0, 1024, 1024);
+          ctx.globalAlpha = 1;
+          drawNext();
+        };
+        img.onerror = drawNext;
+        img.src = layer.dataUrl;
+      };
+      drawNext();
+    };
+    const index = layers.findIndex(item => item.id === selectedLayerId);
+    drawStack(below, index < 0 ? [] : layers.slice(0, index), 'below');
+    drawStack(above, index < 0 ? [] : layers.slice(index + 1), 'above');
+  }, [layers, selectedLayerId, editorOpen]);
 
   const commitLayers = (next: typeof layers, imageBlockId?: string) => {
     if (!activeObject) return;
@@ -629,12 +658,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23] pointer-events-auto"
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center center' }}>
                 <div className="absolute inset-0 pointer-events-none" style={{backgroundColor:'#777d87',backgroundImage:'linear-gradient(45deg,#c9cdd2 25%,transparent 25%),linear-gradient(-45deg,#c9cdd2 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#c9cdd2 75%),linear-gradient(-45deg,transparent 75%,#c9cdd2 75%)',backgroundSize:'24px 24px',backgroundPosition:'0 0,0 12px,12px -12px,-12px 0'}} />
-                <canvas ref={layersBelowRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />
-                <canvas ref={paintCanvasRef} width={1024} height={1024} style={{opacity:selectedLayer?.opacity ?? 1}}
+                <canvas ref={layersBelowRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-0 w-full h-full" />
+                <canvas ref={paintCanvasRef} width={1024} height={1024}
+                  style={{ opacity: selectedLayer?.opacity ?? 1, touchAction: 'none' }}
                   onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
                   onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
-                  style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
-                <canvas ref={layersAboveRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />
+                  className="relative z-10 w-full h-full block cursor-crosshair" />
+                <canvas ref={layersAboveRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-20 w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
