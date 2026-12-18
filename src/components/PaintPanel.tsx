@@ -6,6 +6,13 @@ import {
   Grid,
   ImagePlus,
   Info,
+  Layers,
+  Lasso,
+  Plus,
+  Trash2,
+  Eye,
+  EyeOff,
+  Move3d,
   Maximize2,
   Move,
   PaintBucket,
@@ -51,7 +58,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers'>('brush');
+  const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
+  const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
+  const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
+  const warpDragRef = useRef<number|null>(null);
+  const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
+  const [selectedLayerId, setSelectedLayerId] = useState('base');
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number; lastCenterX: number; lastCenterY: number } | null>(null);
   const spacePressedRef = useRef(false);
@@ -94,25 +107,42 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     };
   }, [editorOpen]);
 
-  // Sync 2D paint canvas with activeObject.textureDataUrl
+  useEffect(() => {
+    if (!activeObject) return;
+    const initial = activeObject.textureDataUrl || (() => {
+      const c = document.createElement('canvas'); c.width = 1024; c.height = 1024;
+      const x = c.getContext('2d'); if (x) { x.fillStyle = activeObject.color; x.fillRect(0, 0, 1024, 1024); }
+      return c.toDataURL('image/png');
+    })();
+    setLayers([{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }]);
+    setSelectedLayerId('base'); setSelection([]);
+    setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
+  }, [activeObject?.id, editorOpen]);
+
   useEffect(() => {
     const canvas = paintCanvasRef.current;
-    if (!canvas || !activeObject) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const layer = layers.find(item => item.id === selectedLayerId);
+    if (!canvas || !layer) return;
+    const ctx = canvas.getContext('2d'); if (!ctx) return;
+    ctx.clearRect(0, 0, 1024, 1024);
+    const img = new Image();
+    img.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(img,0,0,1024,1024); };
+    img.src = layer.dataUrl;
+  }, [layers, selectedLayerId, editorOpen]);
 
-    if (activeObject.textureDataUrl) {
-      const img = new Image();
-      img.onload = () => {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      };
-      img.src = activeObject.textureDataUrl;
-    } else {
-      ctx.fillStyle = activeObject.color;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-  }, [activeObject?.id, activeObject?.textureDataUrl, activeObject?.color, editorOpen]);
+  const commitLayers = (next: typeof layers) => {
+    setLayers(next);
+    const output = document.createElement('canvas'); output.width=1024; output.height=1024;
+    const ctx=output.getContext('2d'); if(!ctx) return;
+    const visible=next.filter(item=>item.visible); let index=0;
+    const draw=()=>{ const layer=visible[index++]; if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}
+      const img=new Image(); img.onload=()=>{ctx.globalAlpha=layer.opacity;ctx.drawImage(img,0,0,1024,1024);ctx.globalAlpha=1;draw();}; img.src=layer.dataUrl; };
+    draw();
+  };
+  const saveActiveLayer = () => {
+    const canvas=paintCanvasRef.current; if(!canvas) return;
+    commitLayers(layers.map(item=>item.id===selectedLayerId?{...item,dataUrl:canvas.toDataURL('image/png')}:item));
+  };
 
   // Draw UV wireframe overlay on separate non-exported canvas
   useEffect(() => {
@@ -173,6 +203,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     ctx.globalAlpha = paintSettings.opacity;
     ctx.globalCompositeOperation = activeTool === 'eraser' ? 'destination-out' : 'source-over';
     ctx.fillStyle = paintSettings.color;
+    if (selection.length >= 3) { ctx.beginPath(); selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y)); ctx.closePath(); ctx.clip(); }
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
       ctx.beginPath();
@@ -184,6 +215,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
+    if (activeTool === 'select') { const pt=getCanvasPoint(e); selectionDraftRef.current=[pt]; setSelection([pt]); e.currentTarget.setPointerCapture(e.pointerId); return; }
+    if (activeTool === 'warp') { const pt=getCanvasPoint(e); let nearest=0; for(let i=1;i<warpPoints.length;i++) if(Math.hypot(warpPoints[i].x-pt.x,warpPoints[i].y-pt.y)<Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)) nearest=i; if(Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)<90){warpDragRef.current=nearest;e.currentTarget.setPointerCapture(e.pointerId);} return; }
     if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
@@ -212,6 +245,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if(activeTool==='select' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
+    if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
     const pt = getCanvasPoint(e);
     draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y);
@@ -220,12 +255,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerUp = () => {
+    if(activeTool==='select' && selectionDraftRef.current.length){selectionDraftRef.current=[];return;}
+    if(activeTool==='warp' && warpDragRef.current!==null){warpDragRef.current=null;return;}
     if (!drawingRef.current.active) return;
-    drawingRef.current.active = false;
-    const canvas = paintCanvasRef.current;
-    if (canvas) {
-      onCommitTexture(activeObject.id, canvas.toDataURL('image/png'));
-    }
+    drawingRef.current.active = false; saveActiveLayer();
   };
 
   const handleViewportWheel = (e: React.WheelEvent<HTMLElement>) => {
