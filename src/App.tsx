@@ -509,6 +509,8 @@ export default function App() {
 
   const handleChangeTransformMode = useCallback(
     (mode: TransformMode) => {
+      setDeleteBrushMode(false);
+      setSelectionToolMode('single');
       const hasComponentSelection =
         selectionMode === 'vertex'
           ? selectedVerts.length > 0
@@ -1973,8 +1975,9 @@ export default function App() {
         vertexDisplay={vertexDisplay}
         onChangeTransformMode={handleChangeTransformMode}
         onChangeSelectionToolMode={(mode) => {
-          setSelectionToolMode(mode);
-          if (mode !== 'brush') setDeleteBrushMode(false);
+          const nextMode = mode === selectionToolMode && mode !== 'single' ? 'single' : mode;
+          setSelectionToolMode(nextMode);
+          if (nextMode !== 'brush') setDeleteBrushMode(false);
         }}
         onToggleAutoSelectBeforeTransform={() =>
           setAutoSelectBeforeTransform((enabled) => !enabled)
