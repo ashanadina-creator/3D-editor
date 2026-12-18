@@ -1159,6 +1159,52 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                   <input type="range" min={0} max={1} step={0.01} value={activeObject.metalness} onChange={(e) => onUpdateObject(activeObject.id, { metalness: parseFloat(e.target.value) })} className="touch-slider w-full" />
                 </label>
               </div>
+
+              <div className="h-px bg-white/10" />
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-200">Alpha Mask</span>
+                  {activeObject.alphaMaskDataUrl && <button type="button" onClick={() => onUpdateObject(activeObject.id, { alphaMaskDataUrl: undefined })} className="text-[10px] text-red-300 hover:text-red-200">Remove</button>}
+                </div>
+                <label className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#1b2029] p-2.5 cursor-pointer">
+                  <span className="text-xs text-slate-300">{activeObject.alphaMaskDataUrl ? 'Replace mask image' : 'Load grayscale mask image'}</span>
+                  <span className="text-[10px] text-amber-300">PNG / JPG</span>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => { if (typeof reader.result === 'string') onUpdateObject(activeObject.id, { alphaMaskDataUrl: reader.result }); };
+                    reader.readAsDataURL(file);
+                    e.currentTarget.value = '';
+                  }} />
+                </label>
+                <p className="text-[10px] text-slate-500">Mask hitam = transparan, putih = terlihat. Nilai abu-abu menghasilkan transparansi parsial.</p>
+              </div>
+              <div className="h-px bg-white/10" />
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-200">Bump Map</span>
+                  {activeObject.bumpMapDataUrl && <button type="button" onClick={() => onUpdateObject(activeObject.id, { bumpMapDataUrl: undefined })} className="text-[10px] text-red-300 hover:text-red-200">Remove</button>}
+                </div>
+                <label className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#1b2029] p-2.5 cursor-pointer">
+                  <span className="text-xs text-slate-300">{activeObject.bumpMapDataUrl ? 'Replace bump image' : 'Load height map image'}</span>
+                  <span className="text-[10px] text-amber-300">PNG / JPG</span>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => { if (typeof reader.result === 'string') onUpdateObject(activeObject.id, { bumpMapDataUrl: reader.result }); };
+                    reader.readAsDataURL(file);
+                    e.currentTarget.value = '';
+                  }} />
+                </label>
+                <label className="block space-y-1.5 text-xs text-slate-300">
+                  <span className="flex justify-between"><span>Bump Strength</span><span className="font-mono-num text-amber-300">{(activeObject.bumpScale ?? 0.08).toFixed(2)}</span></span>
+                  <input type="range" min={0} max={1} step={0.01} value={activeObject.bumpScale ?? 0.08} onChange={(e) => onUpdateObject(activeObject.id, { bumpScale: parseFloat(e.target.value) })} className="touch-slider w-full" />
+                </label>
+                <p className="text-[10px] text-slate-500">Gunakan gambar grayscale sebagai height map untuk memberi ilusi relief pada permukaan.</p>
+              </div>
+
               <div className="rounded-lg border border-white/10 p-2.5 flex items-center justify-between gap-3"><span className="text-[11px] text-slate-400">Alpha blending</span><span className="text-xs font-medium text-emerald-300">{(activeObject.opacity ?? 1) < 1 ? 'Enabled' : 'Disabled'}</span></div>
             </div>
           )}
