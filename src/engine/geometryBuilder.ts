@@ -137,9 +137,10 @@ export function buildThreeGeometries(
       vA.pos[0], vA.pos[1], vA.pos[2],
       vB.pos[0], vB.pos[1], vB.pos[2]
     );
-    // Store selection color on the existing edge vertices; no duplicate
-    // highlight geometry or offset copy is needed.
-    const edgeColor = selEdgeSet.has(edge.key)
+    const isSelected = selEdgeSet.has(edge.key);
+    // Keep selected edges orange in the base cage; the dedicated overlay
+    // supplies the extra width only to selected edges.
+    const edgeColor = isSelected
       ? new THREE.Color(0xf06e18)
       : new THREE.Color(0x1e293b);
     wireColors.push(

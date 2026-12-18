@@ -282,6 +282,20 @@ export function findEdgeLoop(mesh: MeshData, startEdgeKey: EdgeKey): EdgeKey[] {
 }
 
 /**
+ * Selects the complete edge loop(s) that pass through one or more selected edges.
+ * Each seed is expanded independently, then merged to avoid duplicate edges.
+ */
+export function findEdgeLoopFromEdges(mesh: MeshData, edgeKeys: EdgeKey[]): EdgeKey[] {
+  const edgeMap = getEdgeMap(mesh);
+  const loops = new Set<EdgeKey>();
+  for (const key of edgeKeys) {
+    if (!edgeMap.has(key)) continue;
+    for (const loopEdge of findEdgeLoop(mesh, key)) loops.add(loopEdge);
+  }
+  return Array.from(loops);
+}
+
+/**
  * Cleans up vertices not referenced by any face.
  */
 export function purgeOrphanVertices(mesh: MeshData): MeshData {

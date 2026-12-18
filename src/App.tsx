@@ -14,6 +14,7 @@ import {
   deleteSelectionFromMesh,
   findEdgeRingFromVertices,
   findEdgeRingFromEdges,
+  findEdgeLoopFromEdges,
   exportMeshesToOBJ,
   insertLoopCut,
   performBridgeEdgeLoops,
@@ -456,6 +457,22 @@ export default function App() {
     setPendingTransformMode(null);
     showToast('Edge Ring dipilih (' + ringEdges.length + ' edge)');
   }, [activeObject, selectionMode, selectedEdges, selectedVerts, showToast]);
+
+  const handleSelectEdgeLoop = useCallback(() => {
+    if (!activeObject || selectionMode !== 'edge') return;
+    const loopEdges = findEdgeLoopFromEdges(activeObject.mesh, selectedEdges);
+    if (loopEdges.length === 0) {
+      showToast('Pilih minimal satu edge untuk membuat edge loop');
+      return;
+    }
+    setSelectionMode('edge');
+    setSelectedVerts([]);
+    setSelectedFaces([]);
+    setSelectedEdges(loopEdges);
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    showToast('Edge Loop dipilih (' + loopEdges.length + ' edge)');
+  }, [activeObject, selectionMode, selectedEdges, showToast]);
 
   const handleChangeSelectionMode = useCallback(
     (mode: SelectionMode) => {
@@ -1913,6 +1930,7 @@ export default function App() {
         onToggleMultiSelect={() => setMultiSelect((v) => !v)}
         onToggleLoopSelect={() => setLoopSelect((v) => !v)}
         onSelectEdgeRing={handleSelectEdgeRingFromVertices}
+        onSelectEdgeLoop={handleSelectEdgeLoop}
         onStartBridge={handleStartBridge}
         onStartLoopCut={handleStartLoopCut}
         onSubdivide={handleSubdivide}
