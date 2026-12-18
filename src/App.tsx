@@ -12,6 +12,7 @@ import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewpor
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
+  findEdgeRingFromVertices,
   exportMeshesToOBJ,
   insertLoopCut,
   performBridgeEdgeLoops,
@@ -431,6 +432,25 @@ export default function App() {
       transformMode,
     ]
   );
+
+  const handleSelectEdgeRingFromVertices = useCallback(() => {
+    if (!activeObject || selectedVerts.length === 0) {
+      showToast('Pilih minimal satu vertex terlebih dahulu');
+      return;
+    }
+    const ringEdges = findEdgeRingFromVertices(activeObject.mesh, selectedVerts);
+    if (ringEdges.length === 0) {
+      showToast('Edge Ring membutuhkan face quad yang terhubung ke vertex terpilih');
+      return;
+    }
+    setSelectionMode('edge');
+    setSelectedVerts([]);
+    setSelectedFaces([]);
+    setSelectedEdges(ringEdges);
+    setTransformMode('select');
+    setPendingTransformMode(null);
+    showToast('Edge Ring dipilih (' + ringEdges.length + ' edge)');
+  }, [activeObject, selectedVerts, showToast]);
 
   const handleChangeSelectionMode = useCallback(
     (mode: SelectionMode) => {
@@ -1887,6 +1907,7 @@ export default function App() {
         }
         onToggleMultiSelect={() => setMultiSelect((v) => !v)}
         onToggleLoopSelect={() => setLoopSelect((v) => !v)}
+        onSelectEdgeRing={handleSelectEdgeRingFromVertices}
         onStartBridge={handleStartBridge}
         onStartLoopCut={handleStartLoopCut}
         onSubdivide={handleSubdivide}
