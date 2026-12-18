@@ -1373,6 +1373,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
       {activeTab === 'paint' && (
         <PaintPanel
           activeObject={activeObject}
+          objects={objects}
           paintSettings={paintSettings}
           onUpdatePaintSettings={onUpdatePaintSettings}
           onAutoUnwrap={onAutoUnwrap}
