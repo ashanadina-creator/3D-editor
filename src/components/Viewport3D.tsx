@@ -2475,9 +2475,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const wireMat = new THREE.LineBasicMaterial({
             vertexColors: true,
             color: 0xffffff,
+            linewidth: isActive && props.selectionMode === 'edge' ? 2 : 1,
             transparent: true,
             opacity:
-              props.shadingMode === 'wireframe'
+              isActive && props.selectionMode === 'edge'
+                ? 1
+                : props.shadingMode === 'wireframe'
                 ? 0.95
                 : evalStack.hasPostMirrorModifiers
                 ? 0.25
