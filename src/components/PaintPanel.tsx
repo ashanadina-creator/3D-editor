@@ -15,7 +15,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { PaintBrushTool, PaintSettings, SceneObject } from '../engine/types';
+import { PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
 
 interface PaintPanelProps {
@@ -53,7 +53,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset'>('brush');
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number } | null>(null);
+  const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number; lastCenterX: number; lastCenterY: number } | null>(null);
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
@@ -255,7 +255,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         pinchRef.current = {
           distance: Math.max(1, Math.hypot(points[1].x - points[0].x, points[1].y - points[0].y)),
           scale: view.scale,
-          centerX, centerY,
+          centerX, centerY, lastCenterX: centerX, lastCenterY: centerY,
         };
         drawingRef.current.active = false;
         e.preventDefault();
@@ -290,11 +290,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const rect = e.currentTarget.getBoundingClientRect();
         const anchorX = pinchRef.current.centerX - rect.left - rect.width / 2;
         const anchorY = pinchRef.current.centerY - rect.top - rect.height / 2;
+        const deltaX = centerX - pinchRef.current.lastCenterX;
+        const deltaY = centerY - pinchRef.current.lastCenterY;
+        pinchRef.current.lastCenterX = centerX;
+        pinchRef.current.lastCenterY = centerY;
         const scale = Math.min(8, Math.max(0.2, pinchRef.current.scale * distance / pinchRef.current.distance));
         setView((current) => {
           const ratio = scale / current.scale;
-          return { scale, x: anchorX - (anchorX - current.x) * ratio + centerX - pinchRef.current!.centerX,
-            y: anchorY - (anchorY - current.y) * ratio + centerY - pinchRef.current!.centerY };
+          return { scale, x: anchorX - (anchorX - current.x) * ratio + deltaX,
+            y: anchorY - (anchorY - current.y) * ratio + deltaY };
         });
       }
       e.preventDefault();
