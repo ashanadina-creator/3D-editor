@@ -393,7 +393,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   if (deleteBrushMode) {
                     onStopDeleteBrush();
                   } else {
-                    onOpenToolSettings(null);
                     onStartDeleteBrush();
                   }
                 }}
@@ -912,7 +911,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <button
                 type="button"
                 title="Ketuk untuk Bridge · Tahan lama untuk pengaturan"
-                {...makeHoldHandlers(onStartBridge, () => onOpenToolSettings('bridge'))}
+                {...makeHoldHandlers(
+                  () => {
+                    if (bridgeSession || openToolSettings === 'bridge') {
+                      onStartBridge();
+                      onChangeTransformMode('select');
+                    } else {
+                      onStartBridge();
+                    }
+                  },
+                  () => onOpenToolSettings('bridge')
+                )}
                 className={`select-none min-w-[58px] min-h-[48px] px-3 rounded-xl font-semibold flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
                   openToolSettings === 'bridge' || bridgeSession
                     ? 'bg-sky-500 text-slate-950'
