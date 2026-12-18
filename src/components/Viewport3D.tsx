@@ -2473,14 +2473,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           (isActive && props.selectionMode !== 'object');
         if (showWire) {
           const wireMat = new THREE.LineBasicMaterial({
-            color:
-              props.shadingMode === 'wireframe'
-                ? isActive
-                  ? 0xe2e8f0
-                  : 0x64748b
-                : isActive
-                ? 0x1e293b
-                : 0x334155,
+            vertexColors: true,
+            color: 0xffffff,
             transparent: true,
             opacity:
               props.shadingMode === 'wireframe'
@@ -2489,10 +2483,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 ? 0.25
                 : 0.65,
           });
-          const wireLines = new THREE.LineSegments(displayBuilt.wireGeo, wireMat);
+          const wireLines = new THREE.LineSegments(
+            isActive && props.selectionMode === 'edge' ? cageBuilt.wireGeo : displayBuilt.wireGeo,
+            wireMat
+          );
           rt.objectsGroup.add(wireLines);
 
-          if (evalStack.hasPostMirrorModifiers && isActive && props.selectionMode !== 'object') {
+          if (
+            evalStack.hasPostMirrorModifiers &&
+            isActive &&
+            props.selectionMode !== 'object' &&
+            props.selectionMode !== 'edge'
+          ) {
             const cageLines = new THREE.LineSegments(
               cageBuilt.wireGeo,
               new THREE.LineBasicMaterial({
@@ -2534,25 +2536,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             cageBuilt.selectedFaceGeo.dispose();
           }
 
-          if (
-            props.selectionMode === 'edge' &&
-            cageBuilt.selectedEdgeGeo.getAttribute('position').count > 0
-          ) {
-            const selEdgeLines = new THREE.LineSegments(
-              cageBuilt.selectedEdgeGeo,
-              new THREE.LineBasicMaterial({
-                color: 0xffc247,
-                transparent: true,
-                opacity: 1,
-                depthTest: props.shadingMode !== 'xray',
-                depthWrite: false,
-              })
-            );
-            selEdgeLines.renderOrder = 20;
-            rt.overlayGroup.add(selEdgeLines);
-          } else {
-            cageBuilt.selectedEdgeGeo.dispose();
-          }
+          // Edge selection color is applied directly to the existing cage wire geometry.
 
           // Vertex points (InstancedMesh) in vertex mode across base & mirrored cage
           const vertSource =
@@ -2650,13 +2634,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         } else {
           cageBuilt.selectedFaceGeo.dispose();
-          cageBuilt.selectedEdgeGeo.dispose();
         }
 
         if (evalStack.hasPostMirrorModifiers) {
           cageBuilt.solidGeo.dispose();
           displayBuilt.selectedFaceGeo.dispose();
-          displayBuilt.selectedEdgeGeo.dispose();
         }
       }
 

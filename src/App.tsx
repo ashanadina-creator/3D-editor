@@ -234,7 +234,7 @@ export default function App() {
   const [selectedFaces, setSelectedFaces] = useState<number[]>([3]); // Start with top face selected for instant extrude
 
   const [multiSelect, setMultiSelect] = useState<boolean>(false);
-  const [loopSelect, setLoopSelect] = useState<boolean>(true);
+  const [loopSelect, setLoopSelect] = useState<boolean>(false);
   const [addIntoActiveMesh, setAddIntoActiveMesh] = useState<boolean>(false);
   const [drawMode, setDrawMode] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
