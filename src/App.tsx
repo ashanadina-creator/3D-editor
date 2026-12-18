@@ -1902,14 +1902,16 @@ export default function App() {
         )}
 
         {/* Top-Right Compact Touch Camera Presets & Projection Toggle */}
-        <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-xl p-1">
+        <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-0.5 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-lg p-0">
           {(
             [
               { id: 'persp', label: 'Perspektif' },
               { id: 'front', label: 'Depan' },
               { id: 'back', label: 'Belakang' },
+              { id: 'left', label: 'Kiri' },
               { id: 'right', label: 'Kanan' },
               { id: 'top', label: 'Atas' },
+              { id: 'bottom', label: 'Bawah' },
             ] as { id: CameraPreset; label: string }[]
           ).map((cam) => (
             <button
@@ -1918,12 +1920,12 @@ export default function App() {
               onClick={() => handleCameraPreset(cam.id)}
               title={cam.label}
               aria-label={`View ${cam.label}`}
-              className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap shrink-0"
+              className="w-6 h-6 min-h-0 p-0 m-0 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors shrink-0"
             >
-              <ViewportIcon pos={cam.id === 'persp' ? 'viewport' : cam.id} size={32} />
+              <ViewportIcon pos={cam.id === 'persp' ? 'viewport' : cam.id} size={24} />
             </button>
           ))}
-          <div className="w-px h-5 bg-white/10 mx-0.5" />
+          <div className="w-px h-4 bg-white/10 mx-0" />
           <button
             type="button"
             onClick={() => {
