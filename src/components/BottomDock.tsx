@@ -75,6 +75,7 @@ interface BottomDockProps {
   onUpdateSubdivSettings: (patch: Partial<SubdivideToolSettings>) => void;
   onToggleMultiSelect: () => void;
   onToggleLoopSelect: () => void;
+  onSelectEdgeRing: () => void;
   onStartBridge: () => void;
   onStartLoopCut: () => void;
   onSubdivide: () => void;
@@ -125,6 +126,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateSubdivSettings,
   onToggleMultiSelect,
   onToggleLoopSelect,
+  onSelectEdgeRing,
   onStartBridge,
   onStartLoopCut,
   onSubdivide,
@@ -271,6 +273,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={onSelectEdgeRing}
+              disabled={selectionMode !== 'vertex'}
+              className="w-full min-h-[40px] px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold flex items-center justify-center gap-2"
+              title="Pilih edge ring dari vertex yang sedang dipilih"
+            >
+              <Spline className="w-4 h-4" />
+              Select Edge Ring dari Vertex Terpilih
+            </button>
             <button
               type="button"
               role="switch"
