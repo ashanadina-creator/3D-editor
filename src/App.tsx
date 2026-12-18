@@ -1036,6 +1036,13 @@ export default function App() {
     showToast('Delete Brush aktif · sapukan pada mesh untuk menghapus');
   }, [showToast]);
 
+  const handleStopDeleteBrush = useCallback(() => {
+    setDeleteBrushMode(false);
+    setSelectionToolMode('single');
+    setOpenToolSettings(null);
+    showToast('Delete Brush dinonaktifkan');
+  }, [showToast]);
+
   const handleBrushDelete = useCallback((verts: number[], edges: EdgeKey[], faces: number[]) => {
     if (!activeObject || !deleteBrushMode) return;
     const nextMesh = deleteSelectionFromMesh(activeObject.mesh, selectionMode, verts, edges, faces);
@@ -1953,6 +1960,7 @@ export default function App() {
         paintEnabled={paintSettings.enabled}
         refCount={referenceImages.length}
         hasSelection={hasSelection}
+        deleteBrushMode={deleteBrushMode}
         canDeleteObject={objects.length > 1 && Boolean(activeObject)}
         openToolSettings={openToolSettings}
         bridgeSession={bridgeSession}
@@ -1998,7 +2006,8 @@ export default function App() {
         onDissolveVertices={handleDissolveVertices}
         onDissolveEdges={handleDissolveEdges}
         onStartDeleteBrush={handleStartDeleteBrush}
-        onDeleteObject={() => {
+        onStopDeleteBrush={handleStopDeleteBrush}
+        onDeleteObject={() => {}
           if (activeObject) handleDeleteObject(activeObject.id);
         }}
         onToggleDrawer={handleToggleDrawer}
