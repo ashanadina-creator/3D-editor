@@ -83,6 +83,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
   });
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasReadyRef = useRef(false);
+  const canvasRenderVersionRef = useRef(0);
   const layersBelowRef = useRef<HTMLCanvasElement | null>(null);
   const layersAboveRef = useRef<HTMLCanvasElement | null>(null);
   const uvOverlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -176,10 +178,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const layer = layers.find(item => item.id === selectedLayerId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
+    const renderVersion = ++canvasRenderVersionRef.current;
+    canvasReadyRef.current = false;
     ctx.clearRect(0, 0, 1024, 1024);
     if (!layer || !layer.visible) return;
     const img = new Image();
-    img.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(img,0,0,1024,1024); };
+    img.onload = () => {
+      if (renderVersion !== canvasRenderVersionRef.current) return;
+      ctx.clearRect(0, 0, 1024, 1024);
+      ctx.drawImage(img, 0, 0, 1024, 1024);
+      canvasReadyRef.current = true;
+    };
+    img.onerror = () => {
+      if (renderVersion === canvasRenderVersionRef.current) canvasReadyRef.current = true;
+    };
     img.src = layer.dataUrl;
   }, [layers, selectedLayerId, editorOpen]);
 
@@ -320,7 +332,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (activeTool === 'warp') { const pt=getCanvasPoint(e); let nearest=0; for(let i=1;i<warpPoints.length;i++) if(Math.hypot(warpPoints[i].x-pt.x,warpPoints[i].y-pt.y)<Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)) nearest=i; if(Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)<90){warpDragRef.current=nearest;e.currentTarget.setPointerCapture(e.pointerId);} return; }
     if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
     const canvas = paintCanvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !canvasReadyRef.current) return;
+    const activeLayer = layers.find(item => item.id === selectedLayerId);
+    if (!activeLayer || !activeLayer.visible) return;
 
     if (!uvReady) {
       onAutoUnwrap();
