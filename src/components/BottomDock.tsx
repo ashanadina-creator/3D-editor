@@ -76,7 +76,7 @@ interface BottomDockProps {
   vertexDisplay: VertexDisplaySettings;
   vertexGroups: VertexGroup[];
   selectedVertexCount: number;
-  onCreateVertexGroup: (name: string) => void;
+  onCreateVertexGroup: (name: string, parentGroupId?: string) => void;
   onToggleVertexGroupVisibility: (groupId: string) => void;
   onToggleVertexGroupLock: (groupId: string) => void;
   onAssignSelectedToGroup: (groupId: string) => void;
@@ -190,6 +190,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 }) => {
   const [newGroupName, setNewGroupName] = useState('Group');
   const [assignGroupId, setAssignGroupId] = useState('default');
+  const [parentGroupId, setParentGroupId] = useState('');
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -903,12 +904,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-200">Vertex Groups</span><span className="text-[10px] text-slate-400">{selectedVertexCount} vertex dipilih</span></div>
               <div className="flex gap-2">
                 <input value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} placeholder="Nama group" className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-100" />
-                <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim()); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
+                <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), parentGroupId); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
               </div>
+              <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={parentGroupId} onChange={(e) => setParentGroupId(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
               <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain">
                 {vertexGroups.map((group) => <div key={group.id} className="flex items-center gap-2 rounded-lg bg-[#11151d] px-2 py-1.5">
                   <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
-                  <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.parentGroupId ? '↳ ' : ''}{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
                   {!group.isDefault && <span className="text-[10px] text-slate-500">{group.vertexIds.length} vtx</span>}
                   <button type="button" onClick={() => onToggleVertexGroupLock(group.id)} aria-label={group.locked ? 'Buka kunci ' + group.name : 'Kunci ' + group.name} aria-pressed={Boolean(group.locked)} title={group.locked ? 'Buka kunci group' : 'Kunci group agar anggotanya tidak berubah'} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.locked ? 'bg-orange-500/20 text-orange-300' : 'bg-white/5 text-slate-500'}`}>{group.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}</button>
                 </div>)}
