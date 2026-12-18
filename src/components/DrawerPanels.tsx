@@ -34,7 +34,7 @@ import {
 } from '../engine/types';
 import { PaintPanel } from './PaintPanel';
 
-export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'scene';
+export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'material' | 'scene';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -1121,6 +1121,45 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+
+      {activeTab === 'material' && (
+        <div className="max-w-3xl mx-auto space-y-3">
+          {!activeObject ? (
+            <p className="text-xs text-slate-400">Pilih objek untuk mengedit material.</p>
+          ) : (
+            <div className="rounded-xl border border-white/10 bg-[#222630] p-3 space-y-3">
+              <div className="flex items-center justify-between">
+                <div><div className="text-sm font-semibold text-slate-100">Material Editor</div><div className="text-[11px] text-slate-400">{activeObject.name} · Principled surface</div></div>
+                <span className="text-[11px] text-amber-300 font-mono-num">RGBA</span>
+              </div>
+              <label className="flex items-center justify-between gap-3 text-xs text-slate-300">
+                <span>Base Color</span><div className="flex items-center gap-2">
+                  <input type="color" value={activeObject.color} onChange={(e) => onUpdateObject(activeObject.id, { color: e.target.value })} className="w-10 h-8 rounded-md bg-transparent border border-white/15 cursor-pointer" aria-label="Base color" />
+                  <span className="font-mono-num text-slate-400">{activeObject.color.toUpperCase()}</span>
+                </div>
+              </label>
+              <div className="h-px bg-white/10" />
+              <label className="block space-y-1.5 text-xs text-slate-300">
+                <span className="flex justify-between"><span>Alpha / Opacity</span><span className="font-mono-num text-amber-300">{Math.round((activeObject.opacity ?? 1) * 100)}%</span></span>
+                <input type="range" min={0} max={1} step={0.01} value={activeObject.opacity ?? 1} onChange={(e) => onUpdateObject(activeObject.id, { opacity: parseFloat(e.target.value) })} className="touch-slider w-full" />
+                <span className="flex justify-between text-[10px] text-slate-500"><span>0 · Transparan</span><span>1 · Opaque</span></span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1.5 text-xs text-slate-300">
+                  <span className="flex justify-between"><span>Roughness</span><span className="font-mono-num">{activeObject.roughness.toFixed(2)}</span></span>
+                  <input type="range" min={0} max={1} step={0.01} value={activeObject.roughness} onChange={(e) => onUpdateObject(activeObject.id, { roughness: parseFloat(e.target.value) })} className="touch-slider w-full" />
+                </label>
+                <label className="block space-y-1.5 text-xs text-slate-300">
+                  <span className="flex justify-between"><span>Metalness</span><span className="font-mono-num">{activeObject.metalness.toFixed(2)}</span></span>
+                  <input type="range" min={0} max={1} step={0.01} value={activeObject.metalness} onChange={(e) => onUpdateObject(activeObject.id, { metalness: parseFloat(e.target.value) })} className="touch-slider w-full" />
+                </label>
+              </div>
+              <div className="rounded-lg border border-white/10 p-2.5 flex items-center justify-between gap-3"><span className="text-[11px] text-slate-400">Alpha blending</span><span className="text-xs font-medium text-emerald-300">{(activeObject.opacity ?? 1) < 1 ? 'Enabled' : 'Disabled'}</span></div>
             </div>
           )}
         </div>
