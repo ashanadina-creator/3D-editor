@@ -23,6 +23,7 @@ import {
   PrimitiveType,
   ReferenceImage,
   ReferencePlaneType,
+  ReferenceView,
   SceneObject,
   ShrinkwrapModifierConfig,
   SmoothModifierConfig,
@@ -880,7 +881,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                           {refImg.name}
                         </div>
                         <div className="text-[11px] text-slate-400 capitalize">
-                          Plane: {refImg.plane}
+                          Plane: {refImg.plane} · View: {refImg.view}
                         </div>
                       </div>
                     </div>
@@ -938,6 +939,39 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <span className="w-14 shrink-0">Viewport</span>
+                    <select
+                      value={refImg.view}
+                      onChange={(e) => {
+                        const view = e.target.value;
+                        if (
+                          view === 'front' ||
+                          view === 'back' ||
+                          view === 'right' ||
+                          view === 'top'
+                        ) {
+                          onUpdateReference(refImg.id, { view });
+                        }
+                      }}
+                      className="min-h-[36px] flex-1 px-2 rounded-lg bg-[#181c24] border border-white/10 text-slate-200"
+                    >
+                      {([
+                        ['front', 'Depan'],
+                        ['back', 'Belakang'],
+                        ['right', 'Kanan'],
+                        ['top', 'Atas'],
+                      ] as [ReferenceView, string][]).map(([view, label]) => (
+                        <option key={view} value={view}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-[11px] text-slate-400">
+                      Hanya terlihat pada view ini
+                    </span>
+                  </label>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
                     <label className="flex items-center gap-2 text-xs text-slate-300">

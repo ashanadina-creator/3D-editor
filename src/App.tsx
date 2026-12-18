@@ -1324,6 +1324,7 @@ export default function App() {
             name: file.name,
             dataUrl,
             plane,
+            view: plane === 'side' ? 'right' : plane,
             opacity: 0.65,
             scale: 2.6,
             offsetX: 0,
@@ -1352,6 +1353,7 @@ export default function App() {
       name: 'Blueprint_Symmetry.png',
       dataUrl,
       plane: 'front',
+      view: 'front',
       opacity: 0.7,
       scale: 2.8,
       offsetX: 0,
@@ -1645,11 +1647,12 @@ export default function App() {
         )}
 
         {/* Top-Right Compact Touch Camera Presets & Projection Toggle */}
-        <div className="absolute top-2 right-2 z-20 flex items-center gap-1 bg-[#161920]/90 border border-white/10 rounded-xl p-1">
+        <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-xl p-1">
           {(
             [
               { id: 'persp', label: '3D' },
               { id: 'front', label: 'Depan' },
+              { id: 'back', label: 'Belakang' },
               { id: 'right', label: 'Kanan' },
               { id: 'top', label: 'Atas' },
             ] as { id: CameraPreset; label: string }[]
@@ -1658,7 +1661,7 @@ export default function App() {
               key={cam.id}
               type="button"
               onClick={() => handleCameraPreset(cam.id)}
-              className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap"
+              className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap shrink-0"
             >
               {cam.label}
             </button>

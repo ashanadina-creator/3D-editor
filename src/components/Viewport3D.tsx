@@ -32,6 +32,7 @@ import {
   MirrorConfig,
   PaintSettings,
   ReferenceImage,
+  ReferenceView,
   SceneObject,
   SelectionMode,
   SelectionToolMode,
@@ -42,7 +43,7 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 
-export type CameraPreset = 'persp' | 'front' | 'right' | 'top';
+export type CameraPreset = 'persp' | 'front' | 'back' | 'right' | 'top';
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
@@ -210,6 +211,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       refGroup: THREE.Group;
       mirrorGuideGroup: THREE.Group;
       requestRender: () => void;
+      syncReferenceVisibility: () => void;
       updateVertexInstances: (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
       ) => void;
@@ -288,6 +290,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const dist = Math.max(3.5, rt.activeCamera.position.distanceTo(target));
         const nextPos = new THREE.Vector3();
         if (preset === 'front') nextPos.set(target.x, target.y, target.z + dist);
+        else if (preset === 'back') nextPos.set(target.x, target.y, target.z - dist);
         else if (preset === 'right') nextPos.set(target.x + dist, target.y, target.z);
         else if (preset === 'top') nextPos.set(target.x, target.y + dist, target.z + 0.001);
         else nextPos.set(target.x + dist * 0.62, target.y + dist * 0.45, target.z + dist * 0.68);
@@ -696,6 +699,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         refGroup,
         mirrorGuideGroup,
         requestRender,
+        syncReferenceVisibility: () => {
+          const direction = activeCamera.position.clone().sub(orbit.target).normalize();
+          const views: { id: ReferenceView; direction: THREE.Vector3 }[] = [
+            { id: 'front', direction: new THREE.Vector3(0, 0, 1) },
+            { id: 'back', direction: new THREE.Vector3(0, 0, -1) },
+            { id: 'right', direction: new THREE.Vector3(1, 0, 0) },
+            { id: 'top', direction: new THREE.Vector3(0, 1, 0) },
+          ];
+          const view = views.find((candidate) => direction.dot(candidate.direction) > 0.995)?.id;
+          for (const child of refGroup.children) {
+            child.visible = child.userData.referenceView === view;
+          }
+        },
         updateVertexInstances,
         isSoftwareGl,
         cameraAnim,
@@ -769,6 +785,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       scene.add(drawPreview);
 
       orbit.addEventListener('change', () => {
+        runtime.syncReferenceVisibility();
         requestRender();
       });
       orbit.addEventListener('start', () => {
@@ -2754,6 +2771,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         });
         const planeMesh = new THREE.Mesh(geo, mat);
         planeMesh.renderOrder = -2;
+        planeMesh.userData.referenceView = refImg.view;
 
         if (refImg.plane === 'front') {
           planeMesh.rotation.set(0, 0, 0);
@@ -2780,6 +2798,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rt.refGroup.add(planeMesh);
       }
 
+      rt.syncReferenceVisibility();
       rt.requestRender();
     }, [props.referenceImages]);
 
