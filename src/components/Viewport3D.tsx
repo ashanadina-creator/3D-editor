@@ -60,6 +60,7 @@ interface Viewport3DProps {
   activeObjectId: string;
   selectionMode: SelectionMode;
   selectionToolMode: SelectionToolMode;
+  selectionOnlyVisible: boolean;
   deleteBrushMode: boolean;
   transformMode: TransformMode;
   shadingMode: ShadingMode;
@@ -1287,11 +1288,38 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const candidateMesh: MeshData =
           hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh;
         const originalEdges = getEdgeMap(activeObj.mesh);
+        const occlusionEntry = runtime.cageHitMeshes.get(activeObj.id) ??
+          (hasMirror ? runtime.baseHitMeshes.get(activeObj.id) : runtime.baseHitMeshes.get(activeObj.id));
+        const occlusionMesh = occlusionEntry?.mesh;
+        const isVisibleFromCamera = (pos: Vec3, expectedFaceId?: number) => {
+          if (!p.selectionOnlyVisible || !occlusionMesh) return true;
+          const worldPoint = new THREE.Vector3(pos[0], pos[1], pos[2]);
+          const projected = worldPoint.clone().project(runtime.activeCamera);
+          if (projected.z < -1 || projected.z > 1) return false;
+          raycaster.setFromCamera(new THREE.Vector2(projected.x, projected.y), runtime.activeCamera);
+          const hits = raycaster.intersectObject(occlusionMesh, false);
+          const firstHit = hits[0];
+          if (!firstHit || !firstHit.face) return false;
+          const worldNormal = firstHit.face.normal.clone().applyMatrix3(
+            new THREE.Matrix3().getNormalMatrix(firstHit.object.matrixWorld)
+          ).normalize();
+          // With double-sided picking, reject triangles whose outward normal faces away.
+          if (worldNormal.dot(raycaster.ray.direction) >= -1e-5) return false;
+          if (expectedFaceId !== undefined) {
+            const hitFaceId = occlusionEntry?.triToFaceId[firstHit.faceIndex ?? -1];
+            if (hitFaceId !== expectedFaceId) return false;
+          } else {
+            const pointDistance = raycaster.ray.origin.distanceTo(worldPoint);
+            if (firstHit.distance < pointDistance - 0.09) return false;
+          }
+          return true;
+        };
 
         if (p.selectionMode === 'vertex') {
           for (const vertex of candidateMesh.vertices) {
             const point = project(vertex.pos);
             if (!point || !isInside(point.x, point.y)) continue;
+            if (!isVisibleFromCamera(vertex.pos)) continue;
             let originalId = vertex.id;
             if (hasMirror && mirrorEval) {
               const origin = mirrorEval.vertOrigins.get(vertex.id);
@@ -1320,6 +1348,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                   pointB.y
                 ) <= radius;
             if (!matches) continue;
+            const midpoint: Vec3 = [
+              (a.pos[0] + b.pos[0]) / 2,
+              (a.pos[1] + b.pos[1]) / 2,
+              (a.pos[2] + b.pos[2]) / 2,
+            ];
+            if (!isVisibleFromCamera(midpoint)) continue;
             let originalKey = edge.key;
             if (hasMirror && mirrorEval) {
               const originA = mirrorEval.vertOrigins.get(edge.a);
@@ -1354,6 +1388,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             ];
             const screenPoint = project(center);
             if (!screenPoint || !isInside(screenPoint.x, screenPoint.y)) continue;
+            if (!isVisibleFromCamera(center, face.id)) continue;
             const origin = hasMirror && mirrorEval
               ? mirrorEval.faceOrigins.get(face.id)
               : undefined;
