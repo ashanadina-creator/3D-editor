@@ -140,7 +140,7 @@ export function buildThreeGeometries(
     // Store selection color on the existing edge vertices; no duplicate
     // highlight geometry or offset copy is needed.
     const edgeColor = selEdgeSet.has(edge.key)
-      ? new THREE.Color(0xffc247)
+      ? new THREE.Color(0xf06e18)
       : new THREE.Color(0x1e293b);
     wireColors.push(
       edgeColor.r, edgeColor.g, edgeColor.b,
