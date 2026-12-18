@@ -119,6 +119,9 @@ export interface SceneObject {
   roughness: number;
   metalness: number;
   opacity?: number;
+  alphaMaskDataUrl?: string;
+  bumpMapDataUrl?: string;
+  bumpScale?: number;
   mirror: MirrorConfig;
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
