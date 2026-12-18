@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Brush,
   Download,
+  Copy,
+  Clipboard,
   Eraser,
   Grid,
   ImagePlus,
@@ -69,6 +71,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState('base');
   const [layersObjectId, setLayersObjectId] = useState<string | null>(null);
+  const [imageBlocks, setImageBlocks] = useState<{id:string;name:string;dataUrl:string;width:number;height:number}[]>([]);
+  const [clipboardImage, setClipboardImage] = useState<string | null>(null);
+  const [selectedImageBlockId, setSelectedImageBlockId] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number; lastCenterX: number; lastCenterY: number } | null>(null);
   const spacePressedRef = useRef(false);
@@ -84,6 +90,31 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   });
 
   const uvReady = activeObject ? hasValidUVs(activeObject.mesh) : false;
+
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
+      if (Array.isArray(stored)) setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
+    } catch { setImageBlocks([]); }
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
+  }, [imageBlocks]);
+
+  useEffect(() => {
+    const existing = objects.filter(object => !!object.textureDataUrl);
+    if (!existing.length) return;
+    setImageBlocks(current => {
+      const next = [...current];
+      existing.forEach(object => {
+        if (!next.some(block => block.dataUrl === object.textureDataUrl)) {
+          next.push({ id: 'image-' + object.id, name: object.name + ' Image', dataUrl: object.textureDataUrl!, width: 1024, height: 1024 });
+        }
+      });
+      return next;
+    });
+  }, [objects]);
 
   useEffect(() => {
     if (!editorOpen) return;
@@ -155,7 +186,47 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const draw=()=>{ const layer=visible[index++]; if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}
       const img=new Image(); img.onload=()=>{ctx.globalAlpha=layer.opacity;ctx.drawImage(img,0,0,1024,1024);ctx.globalAlpha=1;draw();}; img.src=layer.dataUrl; };
     draw();
+    const active = next.find(item => item.id === selectedLayerId);
+    if (active) {
+      const blockId = selectedImageBlockId || 'image-' + activeObject.id;
+      setImageBlocks(current => {
+        const existing = current.find(item => item.id === blockId);
+        const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl: active.dataUrl, width: 1024, height: 1024 };
+        return existing ? current.map(item => item.id === blockId ? record : item) : [...current, record];
+      });
+      setSelectedImageBlockId(blockId);
+    }
   };
+  const importImageFile = (file?: File) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024;
+        const ctx = canvas.getContext('2d'); if (!ctx) return;
+        const scale = Math.min(1024 / img.width, 1024 / img.height);
+        const width = img.width * scale, height = img.height * scale;
+        ctx.drawImage(img, (1024 - width) / 2, (1024 - height) / 2, width, height);
+        const dataUrl = canvas.toDataURL('image/png');
+        const id = 'image-' + Date.now();
+        const name = file.name.replace(/\.[^.]+$/, '') || 'Imported Image';
+        setImageBlocks(current => [...current, { id, name, dataUrl, width: 1024, height: 1024 }]);
+        setSelectedImageBlockId(id);
+        commitLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }]);
+        setSelectedLayerId('base'); setActiveTool('brush');
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+  const openImageBlock = (block: {id:string;name:string;dataUrl:string;width:number;height:number}) => {
+    setSelectedImageBlockId(block.id);
+    commitLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }]);
+    setSelectedLayerId('base');
+    setActiveTool('brush');
+  };
+
   const saveActiveLayer = () => {
     const canvas=paintCanvasRef.current; if(!canvas) return;
     commitLayers(layers.map(item=>item.id===selectedLayerId?{...item,dataUrl:canvas.toDataURL('image/png')}:item));
@@ -560,6 +631,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
                 { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
                 { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
+                { id: 'edit', label: 'Edit', icon: <Copy className="w-4 h-4" /> },
                 { id: 'info', label: 'Info', icon: <Info className="w-4 h-4" /> },
                 { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
                 { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
@@ -628,18 +700,36 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
               {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                 <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
+                <button type="button" onClick={() => importInputRef.current?.click()} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Import Image</button>
+                <input ref={importInputRef} type="file" accept="image/*" className="hidden" onChange={e => { importImageFile(e.target.files?.[0]); e.currentTarget.value=''; }} />
                 <button type="button" onClick={() => {
                   if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
                   const canvas = document.createElement('canvas');
                   canvas.width = 1024; canvas.height = 1024;
                   const blank = canvas.toDataURL('image/png');
+                  const id = 'image-' + Date.now();
+                  setImageBlocks(current => [...current, { id, name: activeObject.name + ' Image', dataUrl: blank, width: 1024, height: 1024 }]);
+                  setSelectedImageBlockId(id);
                   commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }]);
                   setSelectedLayerId('base'); setSelection([]);
                   setActiveTool('brush');
                 }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
               </div>}
-              {activeTool === 'info' && <div className="space-y-1.5 text-xs text-slate-300">
+              {activeTool === 'edit' && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                <button type="button" onClick={() => { const canvas=paintCanvasRef.current; if(canvas) setClipboardImage(canvas.toDataURL('image/png')); }} className="h-9 px-3 rounded-lg bg-white/10 flex items-center gap-2"><Copy className="w-4 h-4"/> Copy Image</button>
+                <button type="button" disabled={!clipboardImage} onClick={() => { const canvas=paintCanvasRef.current; if(!canvas || !clipboardImage) return; const img=new Image(); img.onload=()=>{const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,1024);ctx.drawImage(img,0,0,1024,1024);saveActiveLayer();}};img.src=clipboardImage; }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste Image</button>
+                <span className="text-slate-500">{clipboardImage ? 'Image tersalin di clipboard editor.' : 'Salin gambar aktif untuk ditempel.'}</span>
+              </div>}
+              {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
                 <p className="font-semibold text-slate-100">Texture digunakan oleh</p>
+                <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
+                <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+                  {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
+                    <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-slate-100">{block.name}</span><span className="text-[10px] text-slate-500">{block.width} × {block.height}</span></span>
+                  </button>)}
+                  {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
+                </div>
                 {activeObject.textureDataUrl ? (
                   objects.filter((object) => object.textureDataUrl === activeObject.textureDataUrl).map((object) => (
                     <div key={object.id} className="flex items-center justify-between gap-2">
