@@ -3,6 +3,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { buildThreeGeometries } from '../engine/geometryBuilder';
 import {
   addVec,
@@ -2475,7 +2478,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const wireMat = new THREE.LineBasicMaterial({
             vertexColors: true,
             color: 0xffffff,
-            linewidth: isActive && props.selectionMode === 'edge' ? 2 : 1,
+            linewidth: 1,
             transparent: true,
             opacity:
               isActive && props.selectionMode === 'edge'
@@ -2491,6 +2494,39 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             wireMat
           );
           rt.objectsGroup.add(wireLines);
+
+          // Use a dedicated wide-line overlay only for selected edges.
+          // Unselected cage edges keep the normal one-pixel wire width.
+          if (isActive && props.selectionMode === 'edge' && props.selectedEdges.length > 0) {
+            const selectedPositions: number[] = [];
+            const selectedEdgeSet = new Set(props.selectedEdges);
+            const selectedMesh = evalStack.cageMesh;
+            const selectedVertMap = getVertMap(selectedMesh);
+            for (const edge of getEdgeMap(selectedMesh).values()) {
+              if (!selectedEdgeSet.has(edge.key)) continue;
+              const a = selectedVertMap.get(edge.a);
+              const b = selectedVertMap.get(edge.b);
+              if (!a || !b) continue;
+              selectedPositions.push(...a.pos, ...b.pos);
+            }
+            if (selectedPositions.length > 0) {
+              const selectedGeometry = new LineSegmentsGeometry();
+              selectedGeometry.setPositions(selectedPositions);
+              const size = rt.renderer.getSize(new THREE.Vector2());
+              const selectedMaterial = new LineMaterial({
+                color: 0xf06e18,
+                linewidth: 3,
+                transparent: true,
+                opacity: 1,
+                depthTest: props.shadingMode !== 'xray',
+              });
+              selectedMaterial.resolution.set(size.x, size.y);
+              const selectedLines = new LineSegments2(selectedGeometry, selectedMaterial);
+              selectedLines.computeLineDistances();
+              selectedLines.renderOrder = 5;
+              rt.overlayGroup.add(selectedLines);
+            }
+          }
 
           if (
             evalStack.hasPostMirrorModifiers &&
