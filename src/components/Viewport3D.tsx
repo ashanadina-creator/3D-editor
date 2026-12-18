@@ -32,6 +32,7 @@ import {
   MirrorConfig,
   PaintSettings,
   ReferenceImage,
+  ReferenceDisplayMode,
   ReferenceView,
   SceneObject,
   SelectionMode,
@@ -193,6 +194,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const selectionRectRef = useRef<HTMLDivElement | null>(null);
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
+    const [activeCameraView, setActiveCameraView] = useState<ReferenceView | null>(null);
+    const activeCameraViewRef = useRef<ReferenceView | null>(null);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
     const propsRef = useRef(props);
@@ -389,6 +392,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         powerPreference: 'high-performance',
+        alpha: true,
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -396,6 +400,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.setClearColor(0x000000, 0);
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.display = 'block';
@@ -403,7 +408,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       container.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color('#111318');
+      scene.background = null;
       scene.fog = new THREE.Fog('#111318', 18, 46);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
@@ -622,6 +627,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (orbit.enableDamping) {
             orbit.update();
           }
+          runtimeRef.current?.syncReferenceVisibility();
           runtime.updateVertexInstances(cam);
           renderer.render(scene, cam);
 
@@ -702,7 +708,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         mirrorGuideGroup,
         requestRender,
         syncReferenceVisibility: () => {
-          const direction = activeCamera.position.clone().sub(orbit.target).normalize();
+          const camera = runtimeRef.current?.activeCamera ?? activeCamera;
+          const direction = camera.position.clone().sub(orbit.target).normalize();
           const views: { id: ReferenceView; direction: THREE.Vector3 }[] = [
             { id: 'front', direction: new THREE.Vector3(0, 0, 1) },
             { id: 'back', direction: new THREE.Vector3(0, 0, -1) },
@@ -710,8 +717,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             { id: 'top', direction: new THREE.Vector3(0, 1, 0) },
           ];
           const view = views.find((candidate) => direction.dot(candidate.direction) > 0.995)?.id;
+          if (activeCameraViewRef.current !== (view ?? null)) {
+            activeCameraViewRef.current = view ?? null;
+            setActiveCameraView(view ?? null);
+          }
           for (const child of refGroup.children) {
-            child.visible = child.userData.referenceView === view;
+            child.visible = child.userData.displayMode === 'plane';
           }
         },
         updateVertexInstances,
@@ -2770,6 +2781,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       for (const refImg of props.referenceImages) {
         if (!refImg.visible) continue;
+        const displayMode: ReferenceDisplayMode = refImg.displayMode ?? 'plane';
+        if (displayMode === 'overlay') continue;
 
         let cached = rt.texCache.get(refImg.id);
         if (!cached || cached.url !== refImg.dataUrl) {
@@ -2795,7 +2808,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         });
         const planeMesh = new THREE.Mesh(geo, mat);
         planeMesh.renderOrder = -2;
-        planeMesh.userData.referenceView = refImg.view;
+        planeMesh.userData.displayMode = displayMode;
 
         if (refImg.plane === 'front') {
           planeMesh.rotation.set(0, 0, 0);
@@ -2906,20 +2919,65 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       runtimeRef.current?.requestRender();
     }, [props.vertexDisplay]);
 
+    const overlayReferences = props.referenceImages.filter(
+      (reference) =>
+        reference.visible &&
+        (reference.displayMode ?? 'plane') === 'overlay' &&
+        reference.view === activeCameraView
+    );
+
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">
-        <div ref={containerRef} className="w-full h-full" />
+        {overlayReferences
+          .filter((reference) => (reference.overlayLayer ?? 'behind') === 'behind')
+          .map((reference) => (
+            <div
+              key={reference.id}
+              className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center"
+            >
+              <img
+                src={reference.dataUrl}
+                alt=""
+                className="max-h-full object-contain"
+                style={{
+                  width: `${Math.min(100, reference.scale * 20)}%`,
+                  opacity: reference.opacity,
+                  transform: reference.flipX ? 'scaleX(-1)' : undefined,
+                }}
+              />
+            </div>
+          ))}
+        <div ref={containerRef} className="absolute inset-0 z-10 w-full h-full" />
+        {overlayReferences
+          .filter((reference) => (reference.overlayLayer ?? 'behind') === 'front')
+          .map((reference) => (
+            <div
+              key={reference.id}
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+            >
+              <img
+                src={reference.dataUrl}
+                alt=""
+                className="max-h-full object-contain"
+                style={{
+                  width: `${Math.min(100, reference.scale * 20)}%`,
+                  opacity: reference.opacity,
+                  transform: reference.flipX ? 'scaleX(-1)' : undefined,
+                }}
+              />
+            </div>
+          ))}
         <div
           ref={selectionRectRef}
-          className="pointer-events-none absolute z-10 border border-sky-300 bg-sky-400/15 opacity-0"
+          className="pointer-events-none absolute z-30 border border-sky-300 bg-sky-400/15 opacity-0"
         />
         <div
           ref={brushSelectRingRef}
-          className="pointer-events-none absolute z-10 w-14 h-14 rounded-full border-2 border-sky-300 bg-sky-400/10 opacity-0"
+          className="pointer-events-none absolute z-30 w-14 h-14 rounded-full border-2 border-sky-300 bg-sky-400/10 opacity-0"
         />
         <div
           ref={smearRingRef}
-          className="pointer-events-none absolute top-0 left-0 z-10 rounded-full border-2 border-cyan-400/80 bg-cyan-400/10 opacity-0 transition-opacity duration-75"
+          className="pointer-events-none absolute top-0 left-0 z-30 rounded-full border-2 border-cyan-400/80 bg-cyan-400/10 opacity-0 transition-opacity duration-75"
         />
         {contextLost && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#111318]/95 z-50 px-6 text-center">

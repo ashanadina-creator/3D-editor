@@ -77,13 +77,17 @@ export interface ShrinkwrapModifierConfig {
 
 export type ReferencePlaneType = 'front' | 'side' | 'top';
 export type ReferenceView = 'front' | 'back' | 'right' | 'top';
+export type ReferenceDisplayMode = 'plane' | 'overlay';
+export type ReferenceOverlayLayer = 'behind' | 'front';
 
 export interface ReferenceImage {
   id: string;
   name: string;
   dataUrl: string;
   plane: ReferencePlaneType;
+  displayMode: ReferenceDisplayMode;
   view: ReferenceView;
+  overlayLayer: ReferenceOverlayLayer;
   opacity: number;
   scale: number;
   offsetX: number;

@@ -22,7 +22,9 @@ import {
   PaintSettings,
   PrimitiveType,
   ReferenceImage,
+  ReferenceDisplayMode,
   ReferencePlaneType,
+  ReferenceOverlayLayer,
   ReferenceView,
   SceneObject,
   ShrinkwrapModifierConfig,
@@ -881,26 +883,45 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                           {refImg.name}
                         </div>
                         <div className="text-[11px] text-slate-400 capitalize">
-                          Plane: {refImg.plane} · View: {refImg.view}
+                          {refImg.displayMode === 'plane'
+                            ? `Plane · ${refImg.plane} · semua view`
+                            : `Overlay · ${refImg.view} · ${refImg.overlayLayer}`}
                         </div>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {(['front', 'side', 'top'] as ReferencePlaneType[]).map((pl) => (
+                      {(['plane', 'overlay'] as ReferenceDisplayMode[]).map((mode) => (
                         <button
-                          key={pl}
+                          key={mode}
                           type="button"
-                          onClick={() => onUpdateReference(refImg.id, { plane: pl })}
+                          onClick={() =>
+                            onUpdateReference(refImg.id, { displayMode: mode })
+                          }
                           className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold capitalize ${
-                            refImg.plane === pl
+                            refImg.displayMode === mode
                               ? 'bg-sky-500 text-slate-950'
                               : 'bg-[#181c24] text-slate-300'
                           }`}
                         >
-                          {pl[0].toUpperCase()}
+                          {mode}
                         </button>
                       ))}
+                      {refImg.displayMode === 'plane' &&
+                        (['front', 'side', 'top'] as ReferencePlaneType[]).map((pl) => (
+                          <button
+                            key={pl}
+                            type="button"
+                            onClick={() => onUpdateReference(refImg.id, { plane: pl })}
+                            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold capitalize ${
+                              refImg.plane === pl
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-[#181c24] text-slate-300'
+                            }`}
+                          >
+                            {pl[0].toUpperCase()}
+                          </button>
+                        ))}
                       <button
                         type="button"
                         onClick={() =>
@@ -940,38 +961,62 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    <span className="w-14 shrink-0">Viewport</span>
-                    <select
-                      value={refImg.view}
-                      onChange={(e) => {
-                        const view = e.target.value;
-                        if (
-                          view === 'front' ||
-                          view === 'back' ||
-                          view === 'right' ||
-                          view === 'top'
-                        ) {
-                          onUpdateReference(refImg.id, { view });
-                        }
-                      }}
-                      className="min-h-[36px] flex-1 px-2 rounded-lg bg-[#181c24] border border-white/10 text-slate-200"
-                    >
-                      {([
-                        ['front', 'Depan'],
-                        ['back', 'Belakang'],
-                        ['right', 'Kanan'],
-                        ['top', 'Atas'],
-                      ] as [ReferenceView, string][]).map(([view, label]) => (
-                        <option key={view} value={view}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="text-[11px] text-slate-400">
-                      Hanya terlihat pada view ini
-                    </span>
-                  </label>
+                  {refImg.displayMode === 'overlay' && (
+                    <>
+                      <label className="flex items-center gap-2 text-xs text-slate-300">
+                        <span className="w-14 shrink-0">Viewport</span>
+                        <select
+                          value={refImg.view}
+                          onChange={(e) => {
+                            const view = e.target.value;
+                            if (
+                              view === 'front' ||
+                              view === 'back' ||
+                              view === 'right' ||
+                              view === 'top'
+                            ) {
+                              onUpdateReference(refImg.id, { view });
+                            }
+                          }}
+                          className="min-h-[36px] flex-1 px-2 rounded-lg bg-[#181c24] border border-white/10 text-slate-200"
+                        >
+                          {([
+                            ['front', 'Depan'],
+                            ['back', 'Belakang'],
+                            ['right', 'Kanan'],
+                            ['top', 'Atas'],
+                          ] as [ReferenceView, string][]).map(([view, label]) => (
+                            <option key={view} value={view}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div className="flex items-center gap-2 text-xs text-slate-300">
+                        <span className="w-14 shrink-0">Lapisan</span>
+                        {([
+                          ['behind', 'Di belakang model'],
+                          ['front', 'Di depan model'],
+                        ] as [ReferenceOverlayLayer, string][]).map(([layer, label]) => (
+                          <button
+                            key={layer}
+                            type="button"
+                            onClick={() =>
+                              onUpdateReference(refImg.id, { overlayLayer: layer })
+                            }
+                            aria-pressed={refImg.overlayLayer === layer}
+                            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold ${
+                              refImg.overlayLayer === layer
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-[#181c24] text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
                     <label className="flex items-center gap-2 text-xs text-slate-300">
@@ -995,7 +1040,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     </label>
 
                     <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Scale</span>
+                      <span className="w-14 shrink-0">
+                        {refImg.displayMode === 'overlay' ? 'Ukuran' : 'Scale'}
+                      </span>
                       <input
                         type="range"
                         min={0.5}
@@ -1010,69 +1057,77 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         className="touch-slider flex-1"
                       />
                       <span className="w-9 text-right font-mono-num">
-                        {refImg.scale.toFixed(1)}
+                        {refImg.displayMode === 'overlay'
+                          ? `${Math.min(100, Math.round(refImg.scale * 20))}%`
+                          : refImg.scale.toFixed(1)}
                       </span>
                     </label>
 
-                    <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Offset X</span>
-                      <input
-                        type="range"
-                        min={-5}
-                        max={5}
-                        step={0.1}
-                        value={refImg.offsetX}
-                        onChange={(e) =>
-                          onUpdateReference(refImg.id, {
-                            offsetX: parseFloat(e.target.value),
-                          })
-                        }
-                        className="touch-slider flex-1"
-                      />
-                      <span className="w-9 text-right font-mono-num">
-                        {refImg.offsetX.toFixed(1)}
-                      </span>
-                    </label>
+                    {refImg.displayMode === 'plane' && (
+                      <label className="flex items-center gap-2 text-xs text-slate-300">
+                        <span className="w-14 shrink-0">Offset X</span>
+                        <input
+                          type="range"
+                          min={-5}
+                          max={5}
+                          step={0.1}
+                          value={refImg.offsetX}
+                          onChange={(e) =>
+                            onUpdateReference(refImg.id, {
+                              offsetX: parseFloat(e.target.value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-9 text-right font-mono-num">
+                          {refImg.offsetX.toFixed(1)}
+                        </span>
+                      </label>
+                    )}
 
-                    <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Offset Y</span>
-                      <input
-                        type="range"
-                        min={-3}
-                        max={5}
-                        step={0.1}
-                        value={refImg.offsetY}
-                        onChange={(e) =>
-                          onUpdateReference(refImg.id, {
-                            offsetY: parseFloat(e.target.value),
-                          })
-                        }
-                        className="touch-slider flex-1"
-                      />
-                      <span className="w-9 text-right font-mono-num">
-                        {refImg.offsetY.toFixed(1)}
-                      </span>
-                    </label>
+                    {refImg.displayMode === 'plane' && (
+                      <label className="flex items-center gap-2 text-xs text-slate-300">
+                        <span className="w-14 shrink-0">Offset Y</span>
+                        <input
+                          type="range"
+                          min={-3}
+                          max={5}
+                          step={0.1}
+                          value={refImg.offsetY}
+                          onChange={(e) =>
+                            onUpdateReference(refImg.id, {
+                              offsetY: parseFloat(e.target.value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-9 text-right font-mono-num">
+                          {refImg.offsetY.toFixed(1)}
+                        </span>
+                      </label>
+                    )}
 
-                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
-                      <span className="w-14 shrink-0">Offset Z</span>
-                      <input
-                        type="range"
-                        min={-5}
-                        max={5}
-                        step={0.1}
-                        value={refImg.offsetZ}
-                        onChange={(e) =>
-                          onUpdateReference(refImg.id, {
-                            offsetZ: parseFloat(e.target.value),
-                          })
-                        }
-                        className="touch-slider flex-1"
-                      />
-                      <span className="w-9 text-right font-mono-num">
-                        {refImg.offsetZ.toFixed(1)}
-                      </span>
-                    </label>
+                    {refImg.displayMode === 'plane' && (
+                      <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                        <span className="w-14 shrink-0">Offset Z</span>
+                        <input
+                          type="range"
+                          min={-5}
+                          max={5}
+                          step={0.1}
+                          value={refImg.offsetZ}
+                          onChange={(e) =>
+                            onUpdateReference(refImg.id, {
+                              offsetZ: parseFloat(e.target.value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-9 text-right font-mono-num">
+                          {refImg.offsetZ.toFixed(1)}
+                        </span>
+                      </label>
+                    )}
                   </div>
                 </div>
               ))}
