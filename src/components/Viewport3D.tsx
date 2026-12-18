@@ -194,8 +194,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const selectionRectRef = useRef<HTMLDivElement | null>(null);
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
-    const [activeCameraView, setActiveCameraView] = useState<ReferenceView | null>(null);
-    const activeCameraViewRef = useRef<ReferenceView | null>(null);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
     const propsRef = useRef(props);
@@ -392,7 +390,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         powerPreference: 'high-performance',
-        alpha: true,
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -400,7 +397,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-      renderer.setClearColor(0x000000, 0);
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.display = 'block';
@@ -408,7 +404,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       container.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
-      scene.background = null;
+      scene.background = new THREE.Color('#111318');
       scene.fog = new THREE.Fog('#111318', 18, 46);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
@@ -716,13 +712,57 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             { id: 'right', direction: new THREE.Vector3(1, 0, 0) },
             { id: 'top', direction: new THREE.Vector3(0, 1, 0) },
           ];
-          const view = views.find((candidate) => direction.dot(candidate.direction) > 0.995)?.id;
-          if (activeCameraViewRef.current !== (view ?? null)) {
-            activeCameraViewRef.current = view ?? null;
-            setActiveCameraView(view ?? null);
-          }
+          const activeView = views.find(
+            (candidate) => direction.dot(candidate.direction) > 0.995
+          );
           for (const child of refGroup.children) {
-            child.visible = child.userData.displayMode === 'plane';
+            const displayMode = child.userData.displayMode as ReferenceDisplayMode;
+            if (displayMode === 'plane') {
+              child.visible = true;
+              continue;
+            }
+
+            const referenceView = views.find(
+              (candidate) => candidate.id === child.userData.referenceView
+            );
+            child.visible = Boolean(activeView && activeView.id === referenceView?.id);
+            if (!referenceView) continue;
+
+            const perspective = camera as THREE.PerspectiveCamera;
+            const orthographic = camera as THREE.OrthographicCamera;
+            const isOrthographic = orthographic.isOrthographicCamera;
+            const viewHeight = isOrthographic
+              ? (orthographic.top - orthographic.bottom) /
+                Math.max(0.05, orthographic.zoom)
+              : 2 *
+                orbit.target.distanceTo(camera.position) *
+                Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2));
+            const viewWidth =
+              viewHeight *
+              (renderer.domElement.clientWidth /
+                Math.max(1, renderer.domElement.clientHeight));
+            const image = child as THREE.Mesh;
+            const aspect = Number(child.userData.aspect) || 1;
+            const width = viewWidth * Math.min(1, Number(child.userData.scale) * 0.2);
+            const height = width / aspect;
+            image.scale.set(
+              (width / aspect) * (child.userData.flipX ? -1 : 1),
+              height,
+              1
+            );
+            image.rotation.set(0, 0, 0);
+            if (referenceView.id === 'back') {
+              image.rotation.y = Math.PI;
+            } else if (referenceView.id === 'right') {
+              image.rotation.y = Math.PI / 2;
+            } else if (referenceView.id === 'top') {
+              image.rotation.x = -Math.PI / 2;
+            }
+
+            const towardCamera = child.userData.overlayLayer === 'front' ? 0.02 : -0.02;
+            image.position
+              .copy(orbit.target)
+              .addScaledVector(referenceView.direction, towardCamera);
           }
         },
         updateVertexInstances,
@@ -2782,7 +2822,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       for (const refImg of props.referenceImages) {
         if (!refImg.visible) continue;
         const displayMode: ReferenceDisplayMode = refImg.displayMode ?? 'plane';
-        if (displayMode === 'overlay') continue;
 
         let cached = rt.texCache.get(refImg.id);
         if (!cached || cached.url !== refImg.dataUrl) {
@@ -2796,8 +2835,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rt.texCache.set(refImg.id, cached);
         }
 
-        const w = refImg.aspect * refImg.scale;
-        const h = refImg.scale;
+        const w = displayMode === 'overlay' ? refImg.aspect : refImg.aspect * refImg.scale;
+        const h = displayMode === 'overlay' ? 1 : refImg.scale;
         const geo = new THREE.PlaneGeometry(w, h);
         const mat = new THREE.MeshBasicMaterial({
           map: cached.tex,
@@ -2805,12 +2844,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           opacity: refImg.opacity,
           side: THREE.DoubleSide,
           depthWrite: false,
+          depthTest:
+            displayMode !== 'overlay' || (refImg.overlayLayer ?? 'behind') === 'behind',
         });
         const planeMesh = new THREE.Mesh(geo, mat);
-        planeMesh.renderOrder = -2;
+        planeMesh.renderOrder =
+          displayMode === 'overlay' && refImg.overlayLayer === 'front' ? 10 : -2;
         planeMesh.userData.displayMode = displayMode;
+        planeMesh.userData.referenceView = refImg.view;
+        planeMesh.userData.overlayLayer = refImg.overlayLayer ?? 'behind';
+        planeMesh.userData.aspect = refImg.aspect;
+        planeMesh.userData.scale = refImg.scale;
+        planeMesh.userData.flipX = refImg.flipX;
 
-        if (refImg.plane === 'front') {
+        if (displayMode === 'overlay') {
+          planeMesh.scale.set(1, 1, 1);
+        } else if (refImg.plane === 'front') {
           planeMesh.rotation.set(0, 0, 0);
         } else if (refImg.plane === 'side') {
           planeMesh.rotation.set(0, Math.PI / 2, 0);
@@ -2819,7 +2868,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
 
         planeMesh.position.set(refImg.offsetX, refImg.offsetY, refImg.offsetZ);
-        planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
+        if (displayMode === 'plane') {
+          planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
+        }
 
         // Subtle border frame so user sees reference boundary clearly
         const borderGeo = new THREE.EdgesGeometry(geo);
@@ -2829,6 +2880,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             color: 0x38bdf8,
             transparent: true,
             opacity: Math.min(0.6, refImg.opacity + 0.15),
+            depthTest:
+              displayMode !== 'overlay' || (refImg.overlayLayer ?? 'behind') === 'behind',
           })
         );
         planeMesh.add(border);
@@ -2919,54 +2972,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       runtimeRef.current?.requestRender();
     }, [props.vertexDisplay]);
 
-    const overlayReferences = props.referenceImages.filter(
-      (reference) =>
-        reference.visible &&
-        (reference.displayMode ?? 'plane') === 'overlay' &&
-        reference.view === activeCameraView
-    );
-
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">
-        {overlayReferences
-          .filter((reference) => (reference.overlayLayer ?? 'behind') === 'behind')
-          .map((reference) => (
-            <div
-              key={reference.id}
-              className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center"
-            >
-              <img
-                src={reference.dataUrl}
-                alt=""
-                className="max-h-full object-contain"
-                style={{
-                  width: `${Math.min(100, reference.scale * 20)}%`,
-                  opacity: reference.opacity,
-                  transform: reference.flipX ? 'scaleX(-1)' : undefined,
-                }}
-              />
-            </div>
-          ))}
         <div ref={containerRef} className="absolute inset-0 z-10 w-full h-full" />
-        {overlayReferences
-          .filter((reference) => (reference.overlayLayer ?? 'behind') === 'front')
-          .map((reference) => (
-            <div
-              key={reference.id}
-              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
-            >
-              <img
-                src={reference.dataUrl}
-                alt=""
-                className="max-h-full object-contain"
-                style={{
-                  width: `${Math.min(100, reference.scale * 20)}%`,
-                  opacity: reference.opacity,
-                  transform: reference.flipX ? 'scaleX(-1)' : undefined,
-                }}
-              />
-            </div>
-          ))}
         <div
           ref={selectionRectRef}
           className="pointer-events-none absolute z-30 border border-sky-300 bg-sky-400/15 opacity-0"

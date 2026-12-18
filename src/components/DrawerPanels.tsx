@@ -885,7 +885,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         <div className="text-[11px] text-slate-400 capitalize">
                           {refImg.displayMode === 'plane'
                             ? `Plane · ${refImg.plane} · semua view`
-                            : `Overlay · ${refImg.view} · ${refImg.overlayLayer}`}
+                            : `View plane 3D · ${refImg.view} · ${refImg.overlayLayer}`}
                         </div>
                       </div>
                     </div>
@@ -904,7 +904,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                               : 'bg-[#181c24] text-slate-300'
                           }`}
                         >
-                          {mode}
+                          {mode === 'overlay' ? 'View plane' : 'Plane'}
                         </button>
                       ))}
                       {refImg.displayMode === 'plane' &&
