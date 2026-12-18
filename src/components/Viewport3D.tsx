@@ -47,7 +47,7 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 
-export type CameraPreset = 'persp' | 'front' | 'back' | 'right' | 'top';
+export type CameraPreset = 'persp' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
@@ -299,8 +299,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const nextPos = new THREE.Vector3();
         if (preset === 'front') nextPos.set(target.x, target.y, target.z + dist);
         else if (preset === 'back') nextPos.set(target.x, target.y, target.z - dist);
+        else if (preset === 'left') nextPos.set(target.x - dist, target.y, target.z);
         else if (preset === 'right') nextPos.set(target.x + dist, target.y, target.z);
         else if (preset === 'top') nextPos.set(target.x, target.y + dist, target.z + 0.001);
+        else if (preset === 'bottom') nextPos.set(target.x, target.y - dist, target.z + 0.001);
         else nextPos.set(target.x + dist * 0.62, target.y + dist * 0.45, target.z + dist * 0.68);
 
         if (rt.isSoftwareGl) {
