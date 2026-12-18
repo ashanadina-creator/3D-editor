@@ -1,12 +1,14 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Brush,
   Download,
   Eraser,
   Grid,
+  Maximize2,
   PaintBucket,
   RotateCcw,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { PaintBrushTool, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
@@ -40,6 +42,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onResetTexture,
   onDownloadTexture,
 }) => {
+  const [editorOpen, setEditorOpen] = useState(false);
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uvOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
@@ -49,6 +52,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   });
 
   const uvReady = activeObject ? hasValidUVs(activeObject.mesh) : false;
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setEditorOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [editorOpen]);
 
   // Sync 2D paint canvas with activeObject.textureDataUrl
   useEffect(() => {
@@ -68,7 +85,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       ctx.fillStyle = activeObject.color;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-  }, [activeObject?.id, activeObject?.textureDataUrl, activeObject?.color]);
+  }, [activeObject?.id, activeObject?.textureDataUrl, activeObject?.color, editorOpen]);
 
   // Draw UV wireframe overlay on separate non-exported canvas
   useEffect(() => {
@@ -99,7 +116,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       ctx.fill();
       ctx.stroke();
     }
-  }, [activeObject, paintSettings.showUvOverlay, uvReady]);
+  }, [activeObject, paintSettings.showUvOverlay, uvReady, editorOpen]);
 
   if (!activeObject) {
     return <p className="text-xs text-slate-400">Pilih objek terlebih dahulu.</p>;
@@ -184,204 +201,119 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-3">
-      {/* Header Row: 3D Paint Toggle + Auto UV Unwrap + Export */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              onUpdatePaintSettings({ enabled: !paintSettings.enabled })
-            }
-            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-              paintSettings.enabled
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-[#222630] text-slate-200 border border-white/10'
-            }`}
-          >
-            <Brush className="w-4 h-4" />
-            <span>{paintSettings.enabled ? 'Paint 3D: ON' : 'Paint 3D: OFF'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onAutoUnwrap}
-            className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>Auto UV Unwrap</span>
-          </button>
+    <>
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-slate-100">UV Image Editor</p>
+          <p className="text-xs text-slate-400 mt-0.5">Buka workspace UV layar penuh untuk mengedit texture.</p>
         </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              onUpdatePaintSettings({ showUvOverlay: !paintSettings.showUvOverlay })
-            }
-            title="Tampilkan Wireframe UV"
-            className={`min-w-[40px] min-h-[40px] px-2.5 rounded-xl border text-xs font-medium flex items-center gap-1 ${
-              paintSettings.showUvOverlay
-                ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                : 'bg-[#222630] border-white/10 text-slate-300'
-            }`}
-          >
-            <Grid className="w-4 h-4" />
-            <span>UV</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onResetTexture(activeObject.id)}
-            title="Reset Texture"
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-[#222630] hover:bg-red-500/20 border border-white/10 text-slate-300 hover:text-red-200 flex items-center justify-center"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onDownloadTexture}
-            title="Download Texture PNG"
-            className="min-h-[40px] px-3 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
-          >
-            <Download className="w-4 h-4 text-emerald-400" />
-            <span>PNG</span>
-          </button>
-        </div>
+        <button type="button" onClick={() => setEditorOpen(true)}
+          className="min-h-[44px] px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-2">
+          <Maximize2 className="w-4 h-4" /> Buka UV Editor
+        </button>
       </div>
 
-      {/* Main Split: Brush Controls + 2D UV Canvas */}
-      <div className="flex flex-col sm:flex-row gap-3 items-start">
-        {/* Left: Brush Tools, Colors, Sliders */}
-        <div className="flex-1 w-full space-y-2.5">
-          <div className="flex items-center gap-1.5">
-            {(
-              [
-                { id: 'brush', label: 'Kuas', icon: <Brush className="w-4 h-4" /> },
-                { id: 'eraser', label: 'Hapus', icon: <Eraser className="w-4 h-4" /> },
-                { id: 'fill', label: 'Isi', icon: <PaintBucket className="w-4 h-4" /> },
-              ] as { id: PaintBrushTool; label: string; icon: React.ReactNode }[]
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onUpdatePaintSettings({ tool: t.id })}
-                className={`flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  paintSettings.tool === t.id
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'bg-[#222630] text-slate-300 border border-white/10'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
+      {editorOpen && (
+        <div className="fixed inset-0 z-[100] w-screen h-[100dvh] bg-[#090b10] text-slate-100 flex flex-col overflow-hidden">
+          <header className="h-14 sm:h-16 shrink-0 px-3 sm:px-5 border-b border-white/10 bg-[#11151d] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 flex items-center justify-center"><Grid className="w-4 h-4" /></div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold leading-tight">UV Image Editor</p>
+                <p className="text-[10px] sm:text-xs text-slate-400 truncate">{activeObject.name}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button type="button" onClick={() => onUpdatePaintSettings({ showUvOverlay: !paintSettings.showUvOverlay })}
+                title="Tampilkan UV wireframe" aria-pressed={paintSettings.showUvOverlay}
+                className={`h-9 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 ${paintSettings.showUvOverlay ? 'bg-sky-500/15 border-sky-400/50 text-sky-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
+                <Grid className="w-4 h-4" /><span className="hidden sm:inline">UV Lines</span>
               </button>
-            ))}
-          </div>
+              <button type="button" onClick={onDownloadTexture} title="Download texture PNG"
+                className="h-9 px-2.5 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 flex items-center gap-1.5">
+                <Download className="w-4 h-4 text-emerald-400" /><span className="hidden sm:inline">Export PNG</span>
+              </button>
+              <button type="button" onClick={() => setEditorOpen(false)} aria-label="Tutup UV Editor"
+                className="w-9 h-9 rounded-lg bg-white/5 hover:bg-red-500/20 border border-white/10 text-slate-300 flex items-center justify-center">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
 
-          {/* Color Palette */}
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {PAINT_SWATCHES.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() =>
-                  onUpdatePaintSettings({ color: hex, tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool })
-                }
-                aria-label={`Paint color ${hex}`}
-                className={`w-8 h-8 rounded-lg border transition-transform ${
-                  paintSettings.color.toLowerCase() === hex
-                    ? 'border-white scale-110'
-                    : 'border-white/20'
-                }`}
-                style={{ backgroundColor: hex }}
-              />
-            ))}
-            <label
-              title="Pilih Warna Kustom"
-              className="w-8 h-8 rounded-lg border border-white/25 overflow-hidden cursor-pointer flex items-center justify-center bg-[#222630]"
-            >
-              <input
-                type="color"
-                value={paintSettings.color}
-                onChange={(e) =>
-                  onUpdatePaintSettings({
-                    color: e.target.value,
-                    tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool,
-                  })
-                }
-                className="w-10 h-10 cursor-pointer border-0 bg-transparent p-0"
-              />
-            </label>
-          </div>
+          <main className="flex-1 min-h-0 relative flex items-center justify-center overflow-hidden p-2 sm:p-5"
+            style={{
+              backgroundColor: '#0b0e14',
+              backgroundImage: 'linear-gradient(45deg, #111722 25%, transparent 25%), linear-gradient(-45deg, #111722 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #111722 75%), linear-gradient(-45deg, transparent 75%, #111722 75%)',
+              backgroundSize: '28px 28px',
+              backgroundPosition: '0 0, 0 14px, 14px -14px, -14px 0px',
+            }}>
+            <div className="relative w-full h-full max-w-[min(100%,calc(100dvh-190px))] max-h-full aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23]">
+              <canvas ref={paintCanvasRef} width={1024} height={1024}
+                onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
+                style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
+              <canvas ref={uvOverlayRef} width={1024} height={1024}
+                className="pointer-events-none absolute inset-0 w-full h-full" />
+              {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
+              </div>}
+            </div>
+            <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400">1024 × 1024 · Texture Canvas</div>
+          </main>
 
-          {/* Size & Opacity Sliders */}
-          <div className="space-y-1">
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              <span className="w-16 shrink-0">Ukuran</span>
-              <input
-                type="range"
-                min={4}
-                max={64}
-                step={2}
-                value={paintSettings.size}
-                onChange={(e) =>
-                  onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })
-                }
-                className="touch-slider flex-1"
-              />
-              <span className="w-10 text-right font-mono-num">
-                {paintSettings.size}px
-              </span>
-            </label>
-
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              <span className="w-16 shrink-0">Opacity</span>
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.05}
-                value={paintSettings.opacity}
-                onChange={(e) =>
-                  onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })
-                }
-                className="touch-slider flex-1"
-              />
-              <span className="w-10 text-right font-mono-num">
-                {Math.round(paintSettings.opacity * 100)}%
-              </span>
-            </label>
-          </div>
-
-          <p className="text-[11px] text-slate-400 leading-snug">
-            {uvReady
-              ? 'Geser langsung di model 3D atau di kanvas UV 2D untuk melukis texture.'
-              : 'Tekan Auto UV Unwrap untuk membentangkan UV sebelum melukis.'}
-          </p>
+          <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 py-2.5 sm:py-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                {([
+                  { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                  { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
+                  { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
+                ] as { id: PaintBrushTool; label: string; icon: React.ReactNode }[]).map((tool) => (
+                  <button key={tool.id} type="button" onClick={() => onUpdatePaintSettings({ tool: tool.id })}
+                    aria-pressed={paintSettings.tool === tool.id}
+                    className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${paintSettings.tool === tool.id ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
+                    {tool.icon}<span>{tool.label}</span>
+                  </button>
+                ))}
+                <button type="button" onClick={onAutoUnwrap}
+                  className="h-9 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4" /><span className="hidden sm:inline">Auto Unwrap</span><span className="sm:hidden">Unwrap</span>
+                </button>
+                <button type="button" onClick={() => onResetTexture(activeObject.id)} title="Reset texture"
+                  className="w-9 h-9 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:text-red-300 flex items-center justify-center"><RotateCcw className="w-4 h-4" /></button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {PAINT_SWATCHES.map((hex) => (
+                  <button key={hex} type="button"
+                    onClick={() => onUpdatePaintSettings({ color: hex, tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool })}
+                    aria-label={`Warna ${hex}`} aria-pressed={paintSettings.color.toLowerCase() === hex}
+                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded-md border ${paintSettings.color.toLowerCase() === hex ? 'border-white ring-1 ring-white/50' : 'border-white/20'}`}
+                    style={{ backgroundColor: hex }} />
+                ))}
+                <label title="Warna kustom" className="w-7 h-7 rounded-md border border-white/20 overflow-hidden cursor-pointer">
+                  <input type="color" value={paintSettings.color}
+                    onChange={(e) => onUpdatePaintSettings({ color: e.target.value, tool: paintSettings.tool === 'eraser' ? 'brush' : paintSettings.tool })}
+                    className="w-9 h-9 -m-1 cursor-pointer border-0 bg-transparent p-0" />
+                </label>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-1.5 max-w-4xl">
+              <label className="flex items-center gap-3 text-xs text-slate-300">
+                <span className="w-14 shrink-0">Size</span>
+                <input type="range" min={4} max={64} step={2} value={paintSettings.size}
+                  onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1" />
+                <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
+              </label>
+              <label className="flex items-center gap-3 text-xs text-slate-300">
+                <span className="w-14 shrink-0">Opacity</span>
+                <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
+                  onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1" />
+                <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
+              </label>
+            </div>
+          </footer>
         </div>
-
-        {/* Right: Interactive 2D UV Texture Canvas */}
-        <div className="relative w-[176px] h-[176px] sm:w-[192px] sm:h-[192px] shrink-0 rounded-xl overflow-hidden border border-white/15 bg-[#111318] self-center sm:self-start">
-          <canvas
-            ref={paintCanvasRef}
-            width={512}
-            height={512}
-            onPointerDown={handleCanvasPointerDown}
-            onPointerMove={handleCanvasPointerMove}
-            onPointerUp={handleCanvasPointerUp}
-            onPointerCancel={handleCanvasPointerUp}
-            style={{ touchAction: 'none' }}
-            className="w-full h-full block cursor-crosshair"
-          />
-          <canvas
-            ref={uvOverlayRef}
-            width={512}
-            height={512}
-            className="pointer-events-none absolute inset-0 w-full h-full"
-          />
-        </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 };
