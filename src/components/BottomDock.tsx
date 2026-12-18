@@ -8,6 +8,7 @@ import {
   GitCompareArrows,
   Image,
   Layers,
+  Palette,
   Maximize2,
   MousePointer,
   Move,
@@ -1052,6 +1053,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   label: paintEnabled ? 'Paint · ON' : 'Paint',
                   icon: <Brush className="w-3.5 h-3.5" />,
                 },
+                { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5" /> },
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5" /> },
               ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
