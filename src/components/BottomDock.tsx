@@ -43,6 +43,7 @@ const MOVE_CANCEL_PX = 8;
 
 interface BottomDockProps {
   selectionMode: SelectionMode;
+  pendingTransformMode: 'translate' | 'rotate' | 'scale' | null;
   selectionToolMode: SelectionToolMode;
   autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
@@ -92,6 +93,7 @@ interface BottomDockProps {
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   selectionMode,
+  pendingTransformMode,
   selectionToolMode,
   autoSelectBeforeTransform,
   transformMode,
@@ -738,6 +740,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               return null;
             }
             const active = transformMode === tool.id;
+            const waitingForSelection = pendingTransformMode === tool.id;
             const activeStyle =
               tool.id === 'extrude'
                 ? 'bg-amber-500 text-slate-950 font-semibold'
@@ -757,15 +760,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 key={tool.id}
                 type="button"
                 title={
-                  tool.id === 'smear'
+                  waitingForSelection
+                    ? `${tool.label}: pilih komponen untuk mengaktifkan`
+                    : tool.id === 'smear'
                     ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
                     : tool.id === 'select'
                     ? 'Ketuk untuk Select · Tahan lama untuk mode seleksi'
                     : undefined
                 }
+                aria-pressed={active || waitingForSelection}
                 {...holdHandlers}
                 className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  active
+                  waitingForSelection
+                    ? 'border-2 border-amber-300 text-amber-200 motion-safe:animate-pulse'
+                    : active
                     ? activeStyle
                     : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
                 }`}

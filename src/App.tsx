@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Focus, Lock, Unlock } from 'lucide-react';
+import {
+  ArrowUp,
+  Box,
+  FlipHorizontal2,
+  Focus,
+  Lock,
+  RectangleVertical,
+  Square,
+  Unlock,
+} from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
@@ -139,6 +148,9 @@ export default function App() {
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? 'obj-1');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  const [pendingTransformMode, setPendingTransformMode] = useState<
+    'translate' | 'rotate' | 'scale' | null
+  >(null);
   const [selectionToolMode, setSelectionToolMode] = useState<SelectionToolMode>(() => {
     try {
       const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
@@ -345,8 +357,38 @@ export default function App() {
       setSelectedVerts(verts);
       setSelectedEdges(edges);
       setSelectedFaces(faces);
+      const hasModeSelection =
+        selectionMode === 'vertex'
+          ? verts.length > 0
+          : selectionMode === 'edge'
+          ? edges.length > 0
+          : selectionMode === 'face'
+          ? faces.length > 0
+          : true;
+      if (pendingTransformMode && hasModeSelection) {
+        setTransformMode(pendingTransformMode);
+        setPendingTransformMode(null);
+      } else if (
+        autoSelectBeforeTransform &&
+        !hasModeSelection &&
+        (transformMode === 'translate' ||
+          transformMode === 'rotate' ||
+          transformMode === 'scale')
+      ) {
+        setPendingTransformMode(transformMode);
+        setTransformMode('select');
+      }
     },
-    [bridgeSession, loopCutSession, objects, pushHistory]
+    [
+      bridgeSession,
+      loopCutSession,
+      objects,
+      pushHistory,
+      pendingTransformMode,
+      selectionMode,
+      autoSelectBeforeTransform,
+      transformMode,
+    ]
   );
 
   const handleChangeSelectionMode = useCallback(
@@ -354,6 +396,7 @@ export default function App() {
       setBridgeSession(null);
       setLoopCutSession(null);
       setOpenToolSettings(null);
+      setPendingTransformMode(null);
       setLoopCutPickMode(false);
       setEditMirrorPlane(false);
       setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
@@ -394,9 +437,10 @@ export default function App() {
         (mode === 'translate' || mode === 'rotate' || mode === 'scale')
       ) {
         setTransformMode('select');
-        showToast('Pilih vertex, edge, atau face terlebih dahulu');
+        setPendingTransformMode(mode);
         return;
       }
+      setPendingTransformMode(null);
       setLoopCutPickMode(false);
       setEditMirrorPlane(false);
       setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
@@ -1652,20 +1696,22 @@ export default function App() {
         <div className="absolute top-2 right-2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-x-auto no-scrollbar bg-[#161920]/90 border border-white/10 rounded-xl p-1">
           {(
             [
-              { id: 'persp', label: '3D' },
-              { id: 'front', label: 'Depan' },
-              { id: 'back', label: 'Belakang' },
-              { id: 'right', label: 'Kanan' },
-              { id: 'top', label: 'Atas' },
-            ] as { id: CameraPreset; label: string }[]
+              { id: 'persp', label: 'Perspektif', icon: <Box className="w-4 h-4" /> },
+              { id: 'front', label: 'Depan', icon: <Square className="w-4 h-4" /> },
+              { id: 'back', label: 'Belakang', icon: <FlipHorizontal2 className="w-4 h-4" /> },
+              { id: 'right', label: 'Kanan', icon: <RectangleVertical className="w-4 h-4" /> },
+              { id: 'top', label: 'Atas', icon: <ArrowUp className="w-4 h-4" /> },
+            ] as { id: CameraPreset; label: string; icon: React.ReactNode }[]
           ).map((cam) => (
             <button
               key={cam.id}
               type="button"
               onClick={() => handleCameraPreset(cam.id)}
+              title={cam.label}
+              aria-label={`View ${cam.label}`}
               className="min-h-[34px] px-2 rounded-lg text-[11px] font-semibold text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors whitespace-nowrap shrink-0"
             >
-              {cam.label}
+              {cam.icon}
             </button>
           ))}
           <div className="w-px h-5 bg-white/10 mx-0.5" />
@@ -1728,6 +1774,7 @@ export default function App() {
 
       <BottomDock
         selectionMode={selectionMode}
+        pendingTransformMode={pendingTransformMode}
         selectionToolMode={selectionToolMode}
         autoSelectBeforeTransform={autoSelectBeforeTransform}
         transformMode={transformMode}
