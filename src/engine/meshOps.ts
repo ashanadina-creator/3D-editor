@@ -29,6 +29,25 @@ export function getFaceMap(mesh: MeshData): Map<number, MeshFace> {
   return map;
 }
 
+export function findEdgeRingFromVertices(mesh: MeshData, vertexIds: number[]): EdgeKey[] {
+  const selected = new Set<EdgeKey>();
+  const edgeMap = getEdgeMap(mesh);
+  const selectedVerts = new Set(vertexIds);
+  if (selectedVerts.size === 0) return [];
+  // Seed the ring with the edge opposite each selected vertex in adjacent quad faces.
+  for (const face of mesh.faces) {
+    if (face.vertIds.length !== 4) continue;
+    for (let i = 0; i < 4; i++) {
+      if (!selectedVerts.has(face.vertIds[i])) continue;
+      const a = face.vertIds[(i + 2) % 4];
+      const b = face.vertIds[(i + 3) % 4];
+      const key = makeEdgeKey(a, b);
+      if (edgeMap.has(key)) selected.add(key);
+    }
+  }
+  return Array.from(selected);
+}
+
 export function getEdgeMap(mesh: MeshData): Map<EdgeKey, EdgeInfo> {
   const map = new Map<EdgeKey, EdgeInfo>();
   for (const f of mesh.faces) {
