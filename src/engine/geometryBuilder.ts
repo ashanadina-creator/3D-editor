@@ -5,7 +5,6 @@ import { EdgeKey, MeshData } from './types';
 export interface BuiltMeshGeometries {
   solidGeo: THREE.BufferGeometry;
   wireGeo: THREE.BufferGeometry;
-  selectedEdgeGeo: THREE.BufferGeometry;
   selectedFaceGeo: THREE.BufferGeometry;
   triToFaceId: number[];
 }
@@ -127,7 +126,6 @@ export function buildThreeGeometries(
   solidGeo.computeBoundingSphere();
 
   const wirePositions: number[] = [];
-  const selectedEdgePositions: number[] = [];
   const wireColors: number[] = [];
   const selEdgeSet = new Set(selectedEdgeKeys);
 
@@ -140,12 +138,6 @@ export function buildThreeGeometries(
       vB.pos[0], vB.pos[1], vB.pos[2]
     );
     const isSelected = selEdgeSet.has(edge.key);
-    if (isSelected) {
-      selectedEdgePositions.push(
-        vA.pos[0], vA.pos[1], vA.pos[2],
-        vB.pos[0], vB.pos[1], vB.pos[2]
-      );
-    }
     // Keep selected edges orange in the base cage; the dedicated overlay
     // supplies the extra width only to selected edges.
     const edgeColor = isSelected
@@ -161,12 +153,6 @@ export function buildThreeGeometries(
   wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wirePositions, 3));
   wireGeo.setAttribute('color', new THREE.Float32BufferAttribute(wireColors, 3));
 
-  const selectedEdgeGeo = new THREE.BufferGeometry();
-  selectedEdgeGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(selectedEdgePositions, 3)
-  );
-
   const selectedFaceGeo = new THREE.BufferGeometry();
   selectedFaceGeo.setAttribute(
     'position',
@@ -177,7 +163,6 @@ export function buildThreeGeometries(
   return {
     solidGeo,
     wireGeo,
-    selectedEdgeGeo,
     selectedFaceGeo,
     triToFaceId,
   };
