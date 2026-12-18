@@ -224,6 +224,18 @@ export default function App() {
     }
     return 'single';
   });
+  const [selectionOnlyVisible, setSelectionOnlyVisible] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { selectionOnlyVisible?: boolean };
+        if (typeof parsed.selectionOnlyVisible === 'boolean') return parsed.selectionOnlyVisible;
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return false;
+  });
   const [autoSelectBeforeTransform, setAutoSelectBeforeTransform] = useState(() => {
     try {
       const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
@@ -372,12 +384,12 @@ export default function App() {
     try {
       localStorage.setItem(
         SELECTION_SETTINGS_STORAGE_KEY,
-        JSON.stringify({ selectionToolMode, autoSelectBeforeTransform })
+        JSON.stringify({ selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [selectionToolMode, autoSelectBeforeTransform]);
+  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible]);
 
   const activeObject = useMemo(
     () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
@@ -1836,6 +1848,7 @@ export default function App() {
           activeObjectId={activeObject?.id ?? ''}
           selectionMode={selectionMode}
           selectionToolMode={selectionToolMode}
+          selectionOnlyVisible={selectionOnlyVisible}
           deleteBrushMode={deleteBrushMode}
           transformMode={transformMode}
           shadingMode={shadingMode}
@@ -2010,6 +2023,7 @@ export default function App() {
         selectionMode={selectionMode}
         pendingTransformMode={pendingTransformMode}
         selectionToolMode={selectionToolMode}
+        selectionOnlyVisible={selectionOnlyVisible}
         autoSelectBeforeTransform={autoSelectBeforeTransform}
         transformMode={transformMode}
         multiSelect={multiSelect}
@@ -2038,6 +2052,9 @@ export default function App() {
         }}
         onToggleAutoSelectBeforeTransform={() =>
           setAutoSelectBeforeTransform((enabled) => !enabled)
+        }
+        onToggleSelectionOnlyVisible={() =>
+          setSelectionOnlyVisible((enabled) => !enabled)
         }
         onOpenToolSettings={handleOpenToolSettings}
         onUpdateSmearSettings={(patch) =>
