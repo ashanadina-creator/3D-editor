@@ -1310,7 +1310,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (hitFaceId !== expectedFaceId) return false;
           } else {
             const pointDistance = raycaster.ray.origin.distanceTo(worldPoint);
-            if (firstHit.distance < pointDistance - 0.09) return false;
+            if (Math.abs(firstHit.distance - pointDistance) > 0.12) return false;
           }
           return true;
         };
