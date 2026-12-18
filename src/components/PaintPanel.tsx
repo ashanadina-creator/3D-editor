@@ -83,6 +83,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
   });
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const layersBelowRef = useRef<HTMLCanvasElement | null>(null);
+  const layersAboveRef = useRef<HTMLCanvasElement | null>(null);
   const uvOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef<{ active: boolean; lastX: number; lastY: number }>({
     active: false,
@@ -179,6 +181,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     img.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(img,0,0,1024,1024); };
     img.src = layer.dataUrl;
   }, [layers, selectedLayerId, editorOpen]);
+
+  const selectedLayer = layers.find(item => item.id === selectedLayerId);
+  useEffect(() => {
+    const below=layersBelowRef.current, above=layersAboveRef.current; if(!below||!above)return;
+    const drawStack=(target:HTMLCanvasElement, stack:typeof layers)=>{const ctx=target.getContext('2d');if(!ctx)return;ctx.clearRect(0,0,1024,1024);let i=0;const draw=()=>{const layer=stack[i++];if(!layer)return;if(!layer.visible){draw();return;}const img=new Image();img.onload=()=>{ctx.globalAlpha=layer.opacity;ctx.drawImage(img,0,0,1024,1024);ctx.globalAlpha=1;draw();};img.src=layer.dataUrl;};draw();};
+    const index=layers.findIndex(item=>item.id===selectedLayerId);drawStack(below,index<0?[]:layers.slice(0,index));drawStack(above,index<0?[]:layers.slice(index+1));
+  },[layers,selectedLayerId,editorOpen]);
 
   const commitLayers = (next: typeof layers, imageBlockId?: string) => {
     if (!activeObject) return;
@@ -321,9 +330,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.save();
-        ctx.globalAlpha = paintSettings.opacity;
-        ctx.fillStyle = paintSettings.color;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.save();
+        if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
+        ctx.globalAlpha = paintSettings.opacity; ctx.fillStyle = paintSettings.color; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.restore();
         ctx.restore();
         saveActiveLayer();
       }
@@ -589,19 +598,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             onPointerCancel={handleViewportPointerUp}
             onAuxClick={(e) => e.preventDefault()}
             style={{ touchAction: 'none',
-              backgroundColor: '#0b0e14',
-              backgroundImage: 'linear-gradient(45deg, #111722 25%, transparent 25%), linear-gradient(-45deg, #111722 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #111722 75%), linear-gradient(-45deg, transparent 75%, #111722 75%)',
-              backgroundSize: '28px 28px',
-              backgroundPosition: '0 0, 0 14px, 14px -14px, -14px 0px',
+              backgroundColor: '#777d87',
             }}>
             <div className="absolute inset-0 flex items-center justify-center overflow-visible pointer-events-none">
               <div
                 className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23] pointer-events-auto"
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center center' }}>
-                <canvas ref={paintCanvasRef} width={1024} height={1024}
+                <div className="absolute inset-0 pointer-events-none" style={{backgroundColor:'#777d87',backgroundImage:'linear-gradient(45deg,#c9cdd2 25%,transparent 25%),linear-gradient(-45deg,#c9cdd2 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#c9cdd2 75%),linear-gradient(-45deg,transparent 75%,#c9cdd2 75%)',backgroundSize:'24px 24px',backgroundPosition:'0 0,0 12px,12px -12px,-12px 0'}} />
+                <canvas ref={layersBelowRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />
+                <canvas ref={paintCanvasRef} width={1024} height={1024} style={{opacity:selectedLayer?.opacity ?? 1}}
                   onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
                   onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
                   style={{ touchAction: 'none' }} className="w-full h-full block cursor-crosshair" />
+                <canvas ref={layersAboveRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
@@ -719,9 +728,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
               </div>}
               {activeTool === 'edit' && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                <button type="button" onClick={() => { const canvas=paintCanvasRef.current; if(canvas) setClipboardImage(canvas.toDataURL('image/png')); }} className="h-9 px-3 rounded-lg bg-white/10 flex items-center gap-2"><Copy className="w-4 h-4"/> Copy Image</button>
-                <button type="button" disabled={!clipboardImage} onClick={() => { const canvas=paintCanvasRef.current; if(!canvas || !clipboardImage) return; const img=new Image(); img.onload=()=>{const ctx=canvas.getContext('2d');if(ctx){ctx.clearRect(0,0,1024,1024);ctx.drawImage(img,0,0,1024,1024);saveActiveLayer();}};img.src=clipboardImage; }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste Image</button>
-                <span className="text-slate-500">{clipboardImage ? 'Image tersalin di clipboard editor.' : 'Salin gambar aktif untuk ditempel.'}</span>
+                <button type="button" onClick={() => {
+                  const source=paintCanvasRef.current;if(!source)return;
+                  const copy=document.createElement('canvas');copy.width=1024;copy.height=1024;const ctx=copy.getContext('2d');if(!ctx)return;
+                  if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
+                  ctx.drawImage(source,0,0);setClipboardImage(copy.toDataURL('image/png'));
+                }} className="h-9 px-3 rounded-lg bg-white/10 flex items-center gap-2"><Copy className="w-4 h-4"/> Copy Selection</button>
+                <button type="button" disabled={!clipboardImage} onClick={() => {
+                  if(!clipboardImage)return;const img=new Image();img.onload=()=>{const pasted=document.createElement('canvas');pasted.width=1024;pasted.height=1024;const ctx=pasted.getContext('2d');if(!ctx)return;
+                    if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
+                    ctx.drawImage(img,0,0,1024,1024);const id='layer-paste-'+Date.now();const next=[...layers,{id,name:'Pasted Image',dataUrl:pasted.toDataURL('image/png'),visible:true,opacity:1}];setLayers(next);setSelectedLayerId(id);
+                    const output=document.createElement('canvas');output.width=1024;output.height=1024;const out=output.getContext('2d');if(!out)return;let i=0;const draw=()=>{const layer=next.filter(l=>l.visible)[i++];if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}const image=new Image();image.onload=()=>{out.globalAlpha=layer.opacity;out.drawImage(image,0,0,1024,1024);out.globalAlpha=1;draw();};image.src=layer.dataUrl;};draw();
+                  };img.src=clipboardImage;
+                }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste as New Layer</button>
+                <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
               </div>}
               {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
                 <p className="font-semibold text-slate-100">Texture digunakan oleh</p>
