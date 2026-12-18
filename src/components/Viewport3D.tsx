@@ -2499,7 +2499,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           // Unselected cage edges keep the normal one-pixel wire width.
           if (isActive && props.selectionMode === 'edge' && props.selectedEdges.length > 0) {
             const selectedPositions: number[] = [];
-            const selectedEdgeSet = new Set(props.selectedEdges);
+            const selectedEdgeSet = new Set(displaySelectedEdges);
             const selectedMesh = cageMeshData;
             const selectedVertMap = getVertMap(selectedMesh);
             for (const edge of getEdgeMap(selectedMesh).values()) {
