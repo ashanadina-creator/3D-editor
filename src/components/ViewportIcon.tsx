@@ -22,21 +22,21 @@ export function ViewportIcon({
   size = 32,
   stroke = "currentColor",
   axisColor = "#159b59",
-  hatchColor = stroke,
+  hatchColor = "#E87500",
   ...svgProps
 }: ViewportIconProps) {
   const patternId = React.useId().replace(/:/g, "");
   const hatch = `url(#viewport-hatch-${patternId})`;
 
-  // Face mapping follows the corrected naming in the agreed icon set:
-  // the former BACK and RIGHT face labels have been swapped.
+  // Each key maps to one distinct cube face in the shared axonometric view.
+  // Left and back are separate faces; back is the opposite of front.
   const faces: Record<ViewportPosition, string | null> = {
     viewport: null,
     top: "0,-44 -38,-22 0,0 38,-22",
     bottom: "0,44 -38,22 0,0 38,22",
     front: "-38,-22 0,0 0,44 -38,22",
-    back: "38,-22 0,0 0,44 38,22",
-    left: "-38,-22 0,-44 0,0 -38,22",
+    back: "-38,-22 0,-44 0,0 -38,22",
+    left: "38,-22 0,0 0,44 38,22",
     right: "0,-44 38,-22 38,22 0,0",
   };
 
@@ -54,23 +54,28 @@ export function ViewportIcon({
       <defs>
         <pattern
           id={`viewport-hatch-${patternId}`}
-          width="7"
-          height="7"
+          width="6"
+          height="6"
           patternUnits="userSpaceOnUse"
           patternTransform="rotate(-38)"
         >
-          <path d="M0 0V7" stroke={hatchColor} strokeWidth="1.6" />
+          <path
+            d="M0 0V6"
+            stroke={hatchColor}
+            strokeWidth="3"
+            strokeLinecap="square"
+          />
         </pattern>
       </defs>
 
-      {/* Flip the cube for bottom so the underside is shown as the selected face. */}
+      {/* Flip vertically for bottom so its underside is highlighted. */}
       <g transform={pos === "bottom" ? "scale(1 -1)" : undefined}>
         {faces[pos] && (
           <polygon
             points={faces[pos]!}
             fill={hatch}
-            stroke={stroke}
-            strokeWidth="1.5"
+            stroke={hatchColor}
+            strokeWidth="2.2"
             strokeLinejoin="round"
           />
         )}
@@ -86,7 +91,7 @@ export function ViewportIcon({
           strokeLinejoin="round"
         />
 
-        {/* Hidden/rear edges */}
+        {/* Hidden/rear construction edges */}
         <path
           d="M0 -44 L0 0 M-38 22 L0 0 M0 0 L38 22"
           stroke={stroke}
