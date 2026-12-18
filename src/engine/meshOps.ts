@@ -1013,21 +1013,42 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
  */
 function dissolveLoopCrossingVertices(mesh: MeshData, loopVertexIds: number[]): MeshData {
   const next = cloneMeshData(mesh);
-  const removable = new Set(loopVertexIds);
+  if (loopVertexIds.length === 0) return next;
+
+  // Only dissolve a loop vertex when the selected loop has actually been
+  // removed and exactly two crossing edges remain connected to that vertex.
+  // This prevents deleting corners, branch points, or vertices on triangles.
+  const edgeMap = getEdgeMap(next);
+  const removable = new Set<number>();
+
+  for (const vertexId of loopVertexIds) {
+    const crossingEdges = Array.from(edgeMap.values()).filter(
+      (edge) => edge.a === vertexId || edge.b === vertexId
+    );
+    if (crossingEdges.length !== 2) continue;
+
+    const incidentFaces = next.faces.filter((face) => face.vertIds.includes(vertexId));
+    if (incidentFaces.length === 0 || incidentFaces.some((face) => face.vertIds.length <= 3)) {
+      continue;
+    }
+
+    const neighbors = crossingEdges.map((edge) => edge.a === vertexId ? edge.b : edge.a);
+    if (neighbors[0] === neighbors[1]) continue;
+    removable.add(vertexId);
+  }
 
   if (removable.size === 0) return next;
 
-  next.faces = next.faces.flatMap((face) => {
-    if (!face.vertIds.some((id) => removable.has(id))) return [face];
+  next.faces = next.faces.map((face) => {
+    if (!face.vertIds.some((id) => removable.has(id))) return face;
     const kept = face.vertIds
       .map((id, index) => ({ id, uv: face.uvs?.[index] }))
       .filter((item) => !removable.has(item.id));
-    if (kept.length < 3) return [];
-    return [{
+    return {
       ...face,
       vertIds: kept.map((item) => item.id),
       uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
-    }];
+    };
   });
   next.vertices = next.vertices.filter((vertex) => !removable.has(vertex.id));
   return purgeOrphanVertices(next);
