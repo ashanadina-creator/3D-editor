@@ -1005,24 +1005,15 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
 }
 
 /**
- * Removes residual vertices along crossing edges after an edge-loop dissolve.
- * Each candidate must become a degree-2 vertex after the selected loop edges
- * have been merged. Removing it from each adjacent face independently keeps
- * the crossing edge intact while joining its two collinear segments.
+ * Removes vertices lying along a selected edge loop after its edges have been
+ * dissolved. The selected-edge valence is the reliable signal: a vertex with
+ * two selected loop edges is an interior point of that loop. Do not infer this
+ * from the post-dissolve edge valence, which varies with face merge order and
+ * adjacent topology.
  */
-function dissolveLoopCrossingVertices(mesh: MeshData, candidateVertexIds: number[]): MeshData {
+function dissolveLoopCrossingVertices(mesh: MeshData, loopVertexIds: number[]): MeshData {
   const next = cloneMeshData(mesh);
-  const edgeMap = getEdgeMap(next);
-  const removable = new Set<number>();
-
-  for (const vertexId of candidateVertexIds) {
-    const connectedEdges = Array.from(edgeMap.values()).filter(
-      (edge) => edge.a === vertexId || edge.b === vertexId
-    );
-    if (connectedEdges.length !== 2) continue;
-    if (connectedEdges.some((edge) => edge.faceIds.length !== 2)) continue;
-    removable.add(vertexId);
-  }
+  const removable = new Set(loopVertexIds);
 
   if (removable.size === 0) return next;
 
@@ -1049,17 +1040,21 @@ export function dissolveEdgesFromMesh(
   dissolveLoopCrossings = false
 ): MeshData {
   const next = cloneMeshData(mesh);
-  const candidateVertexIds = new Set<number>();
+  const selectedEdgeVertexCounts = new Map<number, number>();
   if (dissolveLoopCrossings) {
     for (const key of edgeKeys) {
       const [a, b] = parseEdgeKey(key);
-      candidateVertexIds.add(a);
-      candidateVertexIds.add(b);
+      selectedEdgeVertexCounts.set(a, (selectedEdgeVertexCounts.get(a) ?? 0) + 1);
+      selectedEdgeVertexCounts.set(b, (selectedEdgeVertexCounts.get(b) ?? 0) + 1);
     }
   }
   for (const key of edgeKeys) mergeFacesAcrossEdge(next, key);
+  // A loop's interior vertices are incident to exactly two selected edges.
+  const loopVertexIds = Array.from(selectedEdgeVertexCounts.entries())
+    .filter(([, count]) => count === 2)
+    .map(([vertexId]) => vertexId);
   const dissolved = dissolveLoopCrossings
-    ? dissolveLoopCrossingVertices(next, Array.from(candidateVertexIds))
+    ? dissolveLoopCrossingVertices(next, loopVertexIds)
     : next;
   return purgeOrphanVertices(dissolved);
 }
