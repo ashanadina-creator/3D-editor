@@ -1004,11 +1004,64 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
   return true;
 }
 
-/** Dissolves selected manifold edges by joining their adjacent faces into ngons. */
-export function dissolveEdgesFromMesh(mesh: MeshData, edgeKeys: EdgeKey[]): MeshData {
+/**
+ * Removes residual vertices along crossing edges after an edge-loop dissolve.
+ * Each candidate must become a degree-2 vertex after the selected loop edges
+ * have been merged. Removing it from each adjacent face independently keeps
+ * the crossing edge intact while joining its two collinear segments.
+ */
+function dissolveLoopCrossingVertices(mesh: MeshData, candidateVertexIds: number[]): MeshData {
   const next = cloneMeshData(mesh);
-  for (const key of edgeKeys) mergeFacesAcrossEdge(next, key);
+  const edgeMap = getEdgeMap(next);
+  const removable = new Set<number>();
+
+  for (const vertexId of candidateVertexIds) {
+    const connectedEdges = Array.from(edgeMap.values()).filter(
+      (edge) => edge.a === vertexId || edge.b === vertexId
+    );
+    if (connectedEdges.length !== 2) continue;
+    if (connectedEdges.some((edge) => edge.faceIds.length !== 2)) continue;
+    removable.add(vertexId);
+  }
+
+  if (removable.size === 0) return next;
+
+  next.faces = next.faces.flatMap((face) => {
+    if (!face.vertIds.some((id) => removable.has(id))) return [face];
+    const kept = face.vertIds
+      .map((id, index) => ({ id, uv: face.uvs?.[index] }))
+      .filter((item) => !removable.has(item.id));
+    if (kept.length < 3) return [];
+    return [{
+      ...face,
+      vertIds: kept.map((item) => item.id),
+      uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
+    }];
+  });
+  next.vertices = next.vertices.filter((vertex) => !removable.has(vertex.id));
   return purgeOrphanVertices(next);
+}
+
+/** Dissolves selected manifold edges by joining their adjacent faces into ngons. */
+export function dissolveEdgesFromMesh(
+  mesh: MeshData,
+  edgeKeys: EdgeKey[],
+  dissolveLoopCrossings = false
+): MeshData {
+  const next = cloneMeshData(mesh);
+  const candidateVertexIds = new Set<number>();
+  if (dissolveLoopCrossings) {
+    for (const key of edgeKeys) {
+      const [a, b] = parseEdgeKey(key);
+      candidateVertexIds.add(a);
+      candidateVertexIds.add(b);
+    }
+  }
+  for (const key of edgeKeys) mergeFacesAcrossEdge(next, key);
+  const dissolved = dissolveLoopCrossings
+    ? dissolveLoopCrossingVertices(next, Array.from(candidateVertexIds))
+    : next;
+  return purgeOrphanVertices(dissolved);
 }
 
 /** Dissolves selected interior vertices by replacing each incident face fan with its boundary ngon. */
