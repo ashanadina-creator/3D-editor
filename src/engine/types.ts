@@ -118,6 +118,7 @@ export interface SceneObject {
   color: string;
   roughness: number;
   metalness: number;
+  opacity?: number;
   mirror: MirrorConfig;
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
