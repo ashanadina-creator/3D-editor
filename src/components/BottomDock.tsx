@@ -281,7 +281,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               title="Pilih edge ring dari vertex atau edge yang sedang dipilih"
             >
               <Spline className="w-4 h-4" />
-              Select Edge Ring dari Vertex Terpilih
+              Select Edge Ring
             </button>
             <button
               type="button"
