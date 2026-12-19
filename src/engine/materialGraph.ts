@@ -9,6 +9,8 @@ export interface MaterialEvaluation {
   alpha?: string;
   bump?: string;
   bumpStrength: number;
+  normalMap?: string;
+  normalStrength: number;
 }
 
 export function createDefaultMaterialGraph(color = '#cbd5e1'): {
@@ -74,6 +76,8 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
   const bumpNode = normalSource?.type === 'bump' ? normalSource : undefined;
   const alphaNode = nodes.find((node) => node.type === 'imageTexture' && links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha'));
   const bumpSource = bumpNode ? input(bumpNode, 'height') : undefined;
+  const normalMapNode = normalSource?.type === 'normalMap' ? normalSource : undefined;
+  const normalMapSource = normalMapNode ? input(normalMapNode, 'color') : undefined;
   const alphaSource = alphaNode ?? input(shader, 'alpha');
   const bumpStrengthSource = bumpNode ? input(bumpNode, 'strength') : undefined;
   const strength = resolveNumber(bumpStrengthSource, bumpNode?.strength ?? object.bumpScale ?? 0.08);
@@ -85,6 +89,8 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     specular: resolveNumber(input(shader, 'specular'), shader.specular ?? 0.5),
     alpha: resolveTexture(alphaSource) ?? object.alphaMaskDataUrl,
     bump: resolveTexture(bumpSource) ?? (bumpNode ? undefined : object.bumpMapDataUrl),
-    bumpStrength: strength,
+    bumpStrength: strength * (bumpNode?.distance ?? 1),
+    normalMap: resolveTexture(normalMapSource),
+    normalStrength: normalMapNode?.strength ?? 1,
   };
 }
