@@ -137,6 +137,7 @@ export interface MaterialNode {
   distance?: number;
   operation?: 'add' | 'subtract' | 'multiply' | 'divide';
   position?: { x: number; y: number };
+  stackId?: string;
 }
 
 export interface MaterialLink {
