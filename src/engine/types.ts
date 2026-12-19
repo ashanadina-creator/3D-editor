@@ -120,6 +120,25 @@ export interface VertexGroup {
   parentGroupId?: string;
 }
 
+export type MaterialNodeType = 'solidColor' | 'imageTexture' | 'diffuse' | 'output';
+
+export interface MaterialNode {
+  id: string;
+  type: MaterialNodeType;
+  name: string;
+  color?: string;
+  imageDataUrl?: string;
+  imageName?: string;
+}
+
+export interface MaterialLink {
+  id: string;
+  fromNodeId: string;
+  fromSocket: string;
+  toNodeId: string;
+  toSocket: string;
+}
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -128,6 +147,8 @@ export interface SceneObject {
   color: string;
   roughness: number;
   metalness: number;
+  materialNodes?: MaterialNode[];
+  materialLinks?: MaterialLink[];
   opacity?: number;
   alphaMaskDataUrl?: string;
   bumpMapDataUrl?: string;
