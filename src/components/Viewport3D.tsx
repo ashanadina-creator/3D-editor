@@ -19,7 +19,14 @@ import {
   normalizeVec,
   startExtrudeSession,
 } from '../engine/meshOps';
-import { evaluateObjectModifiers, getObjectOrigin } from '../engine/meshModifiers';
+import {
+  buildShrinkwrapSurface,
+  clampVertexShrinkwrapOutside,
+  evaluateObjectModifiers,
+  getObjectOrigin,
+  getShrinkwrapConfig,
+  ShrinkwrapSurface,
+} from '../engine/meshModifiers';
 import {
   applyMirrorModifierWithOrigins,
   clampVertexMirrorCrossing,
@@ -30,6 +37,22 @@ import {
 } from '../engine/mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from '../engine/primitives';
 import {
+  cloneArmatureData,
+  computeAutoSkinWeights,
+  deformPositionsWithArmature,
+  evaluateArmaturePose,
+  EvaluatedArmature,
+  getArmatureModifierConfig,
+  weightToHeatColor,
+} from '../engine/rigging';
+import {
+  RigPickableEntry,
+  syncRigGroupVisuals,
+} from '../engine/rigViewport';
+import {
+  AnimationFramePreview,
+  ArmatureData,
+  ArmatureModifierConfig,
   CameraProjection,
   EdgeKey,
   MeshData,
@@ -39,6 +62,7 @@ import {
   ReferenceImage,
   ReferenceDisplayMode,
   ReferenceView,
+  RigSelection,
   SceneObject,
   SelectionMode,
   SelectionToolMode,
@@ -55,6 +79,9 @@ export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
   focusActiveObject: () => void;
   captureScreenshot: () => string | null;
+  previewArmaturePose: (armature: ArmatureData) => void;
+  previewAnimationFrame: (preview: AnimationFramePreview) => void;
+  resetAnimationPreview: () => void;
   getCameraState: () => { position: [number, number, number]; target: [number, number, number]; quaternion: [number, number, number, number]; projection: CameraProjection; zoom: number } | null;
   setCameraState: (state: { position: [number, number, number]; target: [number, number, number]; quaternion: [number, number, number, number]; projection: CameraProjection; zoom: number }) => void;
 }
@@ -113,6 +140,13 @@ interface Viewport3DProps {
     axisX: Vec3,
     axisZ: Vec3
   ) => void;
+  armatures: ArmatureData[];
+  activeArmatureId: string | null;
+  rigMode: boolean;
+  rigSelection: RigSelection;
+  onSelectRig: (sel: RigSelection) => void;
+  onLiveArmatureChange: (armature: ArmatureData) => void;
+  onCommitArmatureChange: (beforeArmature: ArmatureData, afterArmature: ArmatureData) => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -285,6 +319,41 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       overlayGroup: THREE.Group;
       refGroup: THREE.Group;
       mirrorGuideGroup: THREE.Group;
+      rigGroup: THREE.Group;
+      rigPickables: RigPickableEntry[];
+      rigEvaluatedById: Map<string, EvaluatedArmature>;
+      skinnedBindings: {
+        armatureId: string;
+        solidMesh: THREE.Mesh;
+        wireLines: THREE.LineSegments | null;
+        cornerVertIds: number[];
+        wireVertIds: number[];
+        preVertIds: number[];
+        preBasePos: Vec3[];
+        armConfig: ArmatureModifierConfig;
+        smoothShading: boolean;
+        preMesh: MeshData;
+      }[];
+      animatedObjectBindings: Map<
+        string,
+        {
+          solidMesh: THREE.Mesh;
+          wireLines: THREE.LineSegments | null;
+          origin: Vec3;
+          baseColor: string;
+          baseOpacity: number;
+          baseRoughness: number;
+          baseMetalness: number;
+          baseTransparent: boolean;
+          baseDepthWrite: boolean;
+          baseVisible: boolean;
+          hasPhysicalMat: boolean;
+          isXray: boolean;
+        }
+      >;
+      applyLiveArmaturePreview: (armature: ArmatureData) => void;
+      applyLiveAnimationFrame: (preview: AnimationFramePreview) => void;
+      resetLiveAnimationPreview: () => void;
       requestRender: () => void;
       syncReferenceVisibility: () => void;
       updateVertexInstances: (
@@ -295,6 +364,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       activeHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
       baseHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
       cageHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
+      cageMeshByObj: Map<string, MeshData>;
+      shrinkwrapTargetByObj: Map<string, MeshData>;
       mirrorEvalByObj: Map<string, MirrorEvalResult>;
       mirrorPickSign: MirrorSign;
       vertInstanced: THREE.InstancedMesh | null;
@@ -328,10 +399,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         lastPx: number;
         lastPy: number;
         dragPlane: THREE.Plane;
+        shrinkwrapSurface: ShrinkwrapSurface | null;
+        shrinkwrapOffset: number;
       };
       dragState: {
         dragging: boolean;
-        kind: 'mesh' | 'mirrorPlane';
+        kind: 'mesh' | 'mirrorPlane' | 'bone' | 'ikTarget' | 'ikPole';
         isExtrude: boolean;
         isObjectTransform: boolean;
         moved: boolean;
@@ -348,6 +421,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         reflectSign: MirrorSign;
         mirrorOffsets: [number, number, number];
         beforeMirror: MirrorConfig | null;
+        shrinkwrapSurface: ShrinkwrapSurface | null;
+        shrinkwrapOffset: number;
         startMirrorOffset: [number, number, number];
         latestMirrorOffset: [number, number, number] | null;
         pendingSelection: {
@@ -355,6 +430,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           edges: EdgeKey[];
           faces: number[];
         } | null;
+        beforeArmature?: ArmatureData | null;
+        latestArmature?: ArmatureData | null;
+        rigBoneId?: string | null;
+        rigIkId?: string | null;
+        startPrePoseWorldQuatInv?: THREE.Quaternion;
+        startBonePosePos?: Vec3;
       };
     } | null>(null);
 
@@ -468,6 +549,21 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rt.updateVertexInstances(rt.activeCamera);
         rt.renderer.render(rt.scene, rt.activeCamera);
         return rt.renderer.domElement.toDataURL('image/png');
+      },
+      previewArmaturePose(armature: ArmatureData) {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        rt.applyLiveArmaturePreview(armature);
+      },
+      previewAnimationFrame(preview: AnimationFramePreview) {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        rt.applyLiveAnimationFrame(preview);
+      },
+      resetAnimationPreview() {
+        const rt = runtimeRef.current;
+        if (!rt) return;
+        rt.resetLiveAnimationPreview();
       },
     }));
 
@@ -603,7 +699,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const overlayGroup = new THREE.Group();
       const refGroup = new THREE.Group();
       const mirrorGuideGroup = new THREE.Group();
-      scene.add(refGroup, objectsGroup, overlayGroup, mirrorGuideGroup);
+      const rigGroup = new THREE.Group();
+      scene.add(refGroup, objectsGroup, overlayGroup, mirrorGuideGroup, rigGroup);
 
       // OrbitControls configured for Android touch (1 finger orbit, 2 fingers pinch/pan)
       const orbit = new OrbitControls(activeCamera, renderer.domElement);
@@ -805,6 +902,290 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         overlayGroup,
         refGroup,
         mirrorGuideGroup,
+        rigGroup,
+        rigPickables: [] as RigPickableEntry[],
+        rigEvaluatedById: new Map<string, EvaluatedArmature>(),
+        skinnedBindings: [] as {
+          armatureId: string;
+          solidMesh: THREE.Mesh;
+          wireLines: THREE.LineSegments | null;
+          cornerVertIds: number[];
+          wireVertIds: number[];
+          preVertIds: number[];
+          preBasePos: Vec3[];
+          armConfig: ArmatureModifierConfig;
+          smoothShading: boolean;
+          preMesh: MeshData;
+        }[],
+        animatedObjectBindings: new Map<
+          string,
+          {
+            solidMesh: THREE.Mesh;
+            wireLines: THREE.LineSegments | null;
+            origin: Vec3;
+            baseColor: string;
+            baseOpacity: number;
+            baseRoughness: number;
+            baseMetalness: number;
+            baseTransparent: boolean;
+            baseDepthWrite: boolean;
+            baseVisible: boolean;
+            hasPhysicalMat: boolean;
+            isXray: boolean;
+          }
+        >(),
+        applyLiveArmaturePreview: (armature: ArmatureData) => {
+          const rt = runtimeRef.current;
+          if (!rt) return;
+          const p = propsRef.current;
+          const evalArm = evaluateArmaturePose(armature);
+          rt.rigEvaluatedById.set(armature.id, evalArm);
+
+          // Fast in-place vertex & normal update for all meshes bound to this armature
+          for (const binding of rt.skinnedBindings) {
+            if (binding.armatureId !== armature.id) continue;
+            const weights =
+              binding.armConfig.weights && Object.keys(binding.armConfig.weights).length > 0
+                ? binding.armConfig.weights
+                : computeAutoSkinWeights(
+                    binding.preMesh,
+                    armature,
+                    binding.armConfig.autoWeightFalloff
+                  );
+            const deformed = deformPositionsWithArmature(
+              binding.preBasePos,
+              binding.preVertIds,
+              evalArm,
+              weights,
+              binding.armConfig
+            );
+            const posById = new Map<number, Vec3>();
+            for (let i = 0; i < binding.preVertIds.length; i++) {
+              posById.set(binding.preVertIds[i], deformed[i]);
+            }
+            const posAttr = binding.solidMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+            if (posAttr) {
+              const arr = posAttr.array as Float32Array;
+              for (let i = 0; i < binding.cornerVertIds.length; i++) {
+                const pt = posById.get(binding.cornerVertIds[i]);
+                if (!pt) continue;
+                arr[i * 3] = pt[0];
+                arr[i * 3 + 1] = pt[1];
+                arr[i * 3 + 2] = pt[2];
+              }
+              posAttr.needsUpdate = true;
+              binding.solidMesh.geometry.computeVertexNormals();
+              binding.solidMesh.geometry.computeBoundingSphere();
+            }
+            if (binding.wireLines) {
+              const wAttr = binding.wireLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+              if (wAttr) {
+                const wArr = wAttr.array as Float32Array;
+                for (let i = 0; i < binding.wireVertIds.length; i++) {
+                  const pt = posById.get(binding.wireVertIds[i]);
+                  if (!pt) continue;
+                  wArr[i * 3] = pt[0];
+                  wArr[i * 3 + 1] = pt[1];
+                  wArr[i * 3 + 2] = pt[2];
+                }
+                wAttr.needsUpdate = true;
+              }
+            }
+          }
+
+          // Update bone/IK visuals in place
+          const nextArmList = p.armatures.map((a) => (a.id === armature.id ? armature : a));
+          const evalCache = new Map(rt.rigEvaluatedById);
+          evalCache.set(armature.id, evalArm);
+          const rigRes = syncRigGroupVisuals(
+            rt.rigGroup,
+            nextArmList,
+            p.activeArmatureId,
+            p.rigSelection,
+            p.rigMode,
+            evalCache
+          );
+          rt.rigPickables = rigRes.pickables;
+          rt.rigEvaluatedById = rigRes.evaluatedById;
+          rt.requestRender();
+        },
+        applyLiveAnimationFrame: (preview: AnimationFramePreview) => {
+          const rt = runtimeRef.current;
+          if (!rt) return;
+
+          // 1. Update animated armatures & bound skinned meshes
+          if (preview.armatures && preview.armatures.length > 0) {
+            const p = propsRef.current;
+            const evalCache = new Map(rt.rigEvaluatedById);
+            const armOverrideMap = new Map(preview.armatures.map((a) => [a.id, a]));
+
+            for (const arm of preview.armatures) {
+              const evalArm = evaluateArmaturePose(arm);
+              evalCache.set(arm.id, evalArm);
+              for (const binding of rt.skinnedBindings) {
+                if (binding.armatureId !== arm.id) continue;
+                const weights =
+                  binding.armConfig.weights && Object.keys(binding.armConfig.weights).length > 0
+                    ? binding.armConfig.weights
+                    : computeAutoSkinWeights(
+                        binding.preMesh,
+                        arm,
+                        binding.armConfig.autoWeightFalloff
+                      );
+                const deformed = deformPositionsWithArmature(
+                  binding.preBasePos,
+                  binding.preVertIds,
+                  evalArm,
+                  weights,
+                  binding.armConfig
+                );
+                const posById = new Map<number, Vec3>();
+                for (let i = 0; i < binding.preVertIds.length; i++) {
+                  posById.set(binding.preVertIds[i], deformed[i]);
+                }
+                const posAttr = binding.solidMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+                if (posAttr) {
+                  const arr = posAttr.array as Float32Array;
+                  for (let i = 0; i < binding.cornerVertIds.length; i++) {
+                    const pt = posById.get(binding.cornerVertIds[i]);
+                    if (!pt) continue;
+                    arr[i * 3] = pt[0];
+                    arr[i * 3 + 1] = pt[1];
+                    arr[i * 3 + 2] = pt[2];
+                  }
+                  posAttr.needsUpdate = true;
+                  binding.solidMesh.geometry.computeVertexNormals();
+                  binding.solidMesh.geometry.computeBoundingSphere();
+                }
+                if (binding.wireLines) {
+                  const wAttr = binding.wireLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+                  if (wAttr) {
+                    const wArr = wAttr.array as Float32Array;
+                    for (let i = 0; i < binding.wireVertIds.length; i++) {
+                      const pt = posById.get(binding.wireVertIds[i]);
+                      if (!pt) continue;
+                      wArr[i * 3] = pt[0];
+                      wArr[i * 3 + 1] = pt[1];
+                      wArr[i * 3 + 2] = pt[2];
+                    }
+                    wAttr.needsUpdate = true;
+                  }
+                }
+              }
+            }
+
+            const nextArmList = p.armatures.map((a) => armOverrideMap.get(a.id) ?? a);
+            const rigRes = syncRigGroupVisuals(
+              rt.rigGroup,
+              nextArmList,
+              p.activeArmatureId,
+              p.rigSelection,
+              p.rigMode,
+              evalCache
+            );
+            rt.rigPickables = rigRes.pickables;
+            rt.rigEvaluatedById = rigRes.evaluatedById;
+          }
+
+          // 2. Update animated object transforms (pivoted around origin) & material properties
+          if (preview.objects) {
+            const pivotMat = new THREE.Matrix4();
+            const invOriginMat = new THREE.Matrix4();
+            const originMat = new THREE.Matrix4();
+            const trsMat = new THREE.Matrix4();
+            const q = new THREE.Quaternion();
+            const euler = new THREE.Euler();
+            const sc = new THREE.Vector3();
+            const pos = new THREE.Vector3();
+
+            for (const [objId, binding] of rt.animatedObjectBindings.entries()) {
+              const st = preview.objects[objId];
+              if (!st) continue;
+              const [ox, oy, oz] = binding.origin;
+              invOriginMat.makeTranslation(-ox, -oy, -oz);
+              originMat.makeTranslation(ox + st.posOffset[0], oy + st.posOffset[1], oz + st.posOffset[2]);
+              euler.set(st.rotation[0], st.rotation[1], st.rotation[2], 'XYZ');
+              q.setFromEuler(euler);
+              sc.set(
+                Math.max(0.01, st.scale[0]),
+                Math.max(0.01, st.scale[1]),
+                Math.max(0.01, st.scale[2])
+              );
+              trsMat.compose(pos.set(0, 0, 0), q, sc);
+              pivotMat.multiplyMatrices(originMat, trsMat).multiply(invOriginMat);
+
+              binding.solidMesh.matrixAutoUpdate = false;
+              binding.solidMesh.matrix.copy(pivotMat);
+              binding.solidMesh.matrixWorldNeedsUpdate = true;
+              if (binding.wireLines) {
+                binding.wireLines.matrixAutoUpdate = false;
+                binding.wireLines.matrix.copy(pivotMat);
+                binding.wireLines.matrixWorldNeedsUpdate = true;
+              }
+
+              const vis = st.visible !== undefined ? st.visible : binding.baseVisible;
+              binding.solidMesh.visible = vis;
+              if (binding.wireLines) binding.wireLines.visible = vis;
+
+              if (binding.hasPhysicalMat) {
+                const mat = binding.solidMesh.material as THREE.MeshPhysicalMaterial;
+                if (st.color !== undefined) mat.color.set(st.color);
+                if (st.opacity !== undefined) {
+                  const finalOp = (binding.isXray ? 0.42 : 1.0) * Math.max(0, Math.min(1, st.opacity));
+                  mat.opacity = finalOp;
+                  mat.transparent = binding.isXray || finalOp < 0.999 || binding.baseTransparent;
+                  mat.depthWrite = !mat.transparent && binding.baseDepthWrite;
+                }
+                if (st.roughness !== undefined) mat.roughness = Math.max(0, Math.min(1, st.roughness));
+                if (st.metalness !== undefined) mat.metalness = Math.max(0, Math.min(1, st.metalness));
+              }
+            }
+          }
+
+          // 3. Update animated camera
+          if (preview.camera) {
+            rt.activeCamera.position.set(
+              preview.camera.position[0],
+              preview.camera.position[1],
+              preview.camera.position[2]
+            );
+            rt.orbit.target.set(
+              preview.camera.target[0],
+              preview.camera.target[1],
+              preview.camera.target[2]
+            );
+            rt.cameraAnim.active = false;
+            rt.orbit.update();
+          }
+
+          rt.requestRender();
+        },
+        resetLiveAnimationPreview: () => {
+          const rt = runtimeRef.current;
+          if (!rt) return;
+          for (const binding of rt.animatedObjectBindings.values()) {
+            binding.solidMesh.matrix.identity();
+            binding.solidMesh.matrixAutoUpdate = true;
+            binding.solidMesh.matrixWorldNeedsUpdate = true;
+            binding.solidMesh.visible = binding.baseVisible;
+            if (binding.wireLines) {
+              binding.wireLines.matrix.identity();
+              binding.wireLines.matrixAutoUpdate = true;
+              binding.wireLines.matrixWorldNeedsUpdate = true;
+              binding.wireLines.visible = binding.baseVisible;
+            }
+            if (binding.hasPhysicalMat) {
+              const mat = binding.solidMesh.material as THREE.MeshPhysicalMaterial;
+              mat.color.set(binding.baseColor);
+              mat.opacity = binding.baseOpacity;
+              mat.roughness = binding.baseRoughness;
+              mat.metalness = binding.baseMetalness;
+              mat.transparent = binding.baseTransparent;
+              mat.depthWrite = binding.baseDepthWrite;
+            }
+          }
+          rt.requestRender();
+        },
         requestRender,
         syncReferenceVisibility: () => {
           const camera = runtimeRef.current?.activeCamera ?? activeCamera;
@@ -844,6 +1225,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         activeHitMeshes: new Map(),
         baseHitMeshes: new Map(),
         cageHitMeshes: new Map(),
+        cageMeshByObj: new Map(),
+        shrinkwrapTargetByObj: new Map(),
         mirrorEvalByObj: new Map(),
         mirrorPickSign: [1, 1, 1] as MirrorSign,
         vertInstanced: null as THREE.InstancedMesh | null,
@@ -868,10 +1251,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           lastPx: 0,
           lastPy: 0,
           dragPlane: new THREE.Plane(),
+          shrinkwrapSurface: null as ShrinkwrapSurface | null,
+          shrinkwrapOffset: 0,
         },
         dragState: {
           dragging: false,
-          kind: 'mesh' as 'mesh' | 'mirrorPlane',
+          kind: 'mesh' as 'mesh' | 'mirrorPlane' | 'bone' | 'ikTarget' | 'ikPole',
           isExtrude: false,
           isObjectTransform: false,
           moved: false,
@@ -881,12 +1266,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           beforeOrigin: null as Vec3 | null,
           latestOrigin: null as Vec3 | null,
           affectedVerts: [] as number[],
+          proportionalWeights: undefined as Record<number, number> | undefined,
           startAnchorMatInv: new THREE.Matrix4(),
           startAnchorPos: new THREE.Vector3(),
           latestMesh: null as MeshData | null,
           reflectSign: [1, 1, 1] as MirrorSign,
           mirrorOffsets: [0, 0, 0] as [number, number, number],
           beforeMirror: null as MirrorConfig | null,
+          shrinkwrapSurface: null as ShrinkwrapSurface | null,
+          shrinkwrapOffset: 0,
           startMirrorOffset: [0, 0, 0] as [number, number, number],
           latestMirrorOffset: null as [number, number, number] | null,
           pendingSelection: null as {
@@ -894,6 +1282,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             edges: EdgeKey[];
             faces: number[];
           } | null,
+          beforeArmature: null as ArmatureData | null,
+          latestArmature: null as ArmatureData | null,
+          rigBoneId: null as string | null,
+          rigIkId: null as string | null,
+          startPrePoseWorldQuatInv: new THREE.Quaternion(),
+          startBonePosePos: [0, 0, 0] as Vec3,
         },
       };
       runtimeRef.current = runtime;
@@ -924,6 +1318,97 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const p = propsRef.current;
 
         if (isDragging) {
+          // Handle Rig Pose / IK Gizmo Drag Start
+          const rigSel = p.rigSelection;
+          if (p.rigMode && rigSel) {
+            const arm = p.armatures.find((a) => a.id === rigSel.armatureId);
+            if (arm) {
+              const evalArm = runtime.rigEvaluatedById.get(arm.id) ?? evaluateArmaturePose(arm);
+              const armSnap = cloneArmatureData(arm);
+              anchor.updateMatrixWorld();
+
+              if (rigSel.kind === 'bone') {
+                const bone = arm.bones.find((b) => b.id === rigSel.boneId);
+                const eb = bone ? evalArm.bonesById.get(bone.id) : undefined;
+                if (bone && eb) {
+                  const startWorldQuat = new THREE.Quaternion().setFromRotationMatrix(eb.worldMatrix);
+                  const startLocalQuat = new THREE.Quaternion().setFromEuler(
+                    new THREE.Euler(bone.poseRotation[0], bone.poseRotation[1], bone.poseRotation[2], 'XYZ')
+                  );
+                  const prePoseWorldQuat = startWorldQuat.clone().multiply(startLocalQuat.clone().invert());
+                  runtime.dragState = {
+                    dragging: true,
+                    kind: 'bone',
+                    isExtrude: false,
+                    isObjectTransform: false,
+                    moved: false,
+                    objectId: arm.id,
+                    beforeDragMesh: null,
+                    startMesh: null,
+                    beforeOrigin: null,
+                    latestOrigin: null,
+                    affectedVerts: [],
+                    proportionalWeights: undefined,
+                    startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+                    startAnchorPos: anchor.position.clone(),
+                    latestMesh: null,
+                    reflectSign: [1, 1, 1],
+                    mirrorOffsets: [0, 0, 0],
+                    beforeMirror: null,
+                    shrinkwrapSurface: null,
+                    shrinkwrapOffset: 0,
+                    startMirrorOffset: [0, 0, 0],
+                    latestMirrorOffset: null,
+                    pendingSelection: null,
+                    beforeArmature: armSnap,
+                    latestArmature: cloneArmatureData(armSnap),
+                    rigBoneId: bone.id,
+                    rigIkId: null,
+                    startPrePoseWorldQuatInv: prePoseWorldQuat.invert(),
+                    startBonePosePos: [...bone.posePosition] as Vec3,
+                  };
+                  return;
+                }
+              } else if (rigSel.kind === 'ikTarget' || rigSel.kind === 'ikPole') {
+                const ik = arm.ikChains.find((c) => c.id === rigSel.ikId);
+                if (ik) {
+                  runtime.dragState = {
+                    dragging: true,
+                    kind: rigSel.kind,
+                    isExtrude: false,
+                    isObjectTransform: false,
+                    moved: false,
+                    objectId: arm.id,
+                    beforeDragMesh: null,
+                    startMesh: null,
+                    beforeOrigin: null,
+                    latestOrigin: null,
+                    affectedVerts: [],
+                    proportionalWeights: undefined,
+                    startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+                    startAnchorPos: anchor.position.clone(),
+                    latestMesh: null,
+                    reflectSign: [1, 1, 1],
+                    mirrorOffsets: [0, 0, 0],
+                    beforeMirror: null,
+                    shrinkwrapSurface: null,
+                    shrinkwrapOffset: 0,
+                    startMirrorOffset: [0, 0, 0],
+                    latestMirrorOffset: null,
+                    pendingSelection: null,
+                    beforeArmature: armSnap,
+                    latestArmature: cloneArmatureData(armSnap),
+                    rigBoneId: null,
+                    rigIkId: ik.id,
+                    startPrePoseWorldQuatInv: new THREE.Quaternion(),
+                    startBonePosePos: [0, 0, 0],
+                  };
+                  return;
+                }
+              }
+            }
+          }
+
           const obj = p.objects.find((o) => o.id === p.activeObjectId);
           if (!obj) return;
 
@@ -944,15 +1429,24 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               beforeOrigin: null,
               latestOrigin: null,
               affectedVerts: [],
+              proportionalWeights: undefined,
               startAnchorMatInv: anchor.matrixWorld.clone().invert(),
               startAnchorPos: anchor.position.clone(),
               latestMesh: null,
               reflectSign: [1, 1, 1],
               mirrorOffsets: startOff,
               beforeMirror: { ...obj.mirror },
+              shrinkwrapSurface: null,
+              shrinkwrapOffset: 0,
               startMirrorOffset: startOff,
               latestMirrorOffset: null,
               pendingSelection: null,
+              beforeArmature: null,
+              latestArmature: null,
+              rigBoneId: null,
+              rigIkId: null,
+              startPrePoseWorldQuatInv: new THREE.Quaternion(),
+              startBonePosePos: [0, 0, 0],
             };
             return;
           }
@@ -962,6 +1456,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             ? [1, 1, 1]
             : getActiveMirrorSign(runtime.mirrorPickSign, obj.mirror);
           const mirrorOffsets = getMirrorWorldOffsets(obj.mirror, objOrigin);
+          const shrinkCfg = getShrinkwrapConfig(obj);
+          const targetMeshForClamp =
+            !isObjectTransform && shrinkCfg.enabled && shrinkCfg.mode === 'outside'
+              ? runtime.shrinkwrapTargetByObj.get(obj.id) ?? null
+              : null;
+          const shrinkwrapSurface = targetMeshForClamp
+            ? buildShrinkwrapSurface(targetMeshForClamp)
+            : null;
+          const shrinkwrapOffset = shrinkCfg.offset;
 
           if (
             p.transformMode === 'extrude' &&
@@ -992,12 +1495,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               beforeOrigin: objOrigin,
               latestOrigin: null,
               affectedVerts: res.session.extrudedVertIds,
+              proportionalWeights: undefined,
               startAnchorMatInv: anchor.matrixWorld.clone().invert(),
               startAnchorPos: anchor.position.clone(),
               latestMesh: null,
               reflectSign,
               mirrorOffsets,
               beforeMirror: null,
+              shrinkwrapSurface,
+              shrinkwrapOffset,
               startMirrorOffset: [0, 0, 0],
               latestMirrorOffset: null,
               pendingSelection: {
@@ -1005,6 +1511,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 edges: res.nextSelectedEdges,
                 faces: res.nextSelectedFaces,
               },
+              beforeArmature: null,
+              latestArmature: null,
+              rigBoneId: null,
+              rigIkId: null,
+              startPrePoseWorldQuatInv: new THREE.Quaternion(),
+              startBonePosePos: [0, 0, 0],
             };
           } else {
             const affected = getSelectedVertexIds(
@@ -1060,15 +1572,27 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               reflectSign,
               mirrorOffsets,
               beforeMirror: null,
+              shrinkwrapSurface,
+              shrinkwrapOffset,
               startMirrorOffset: [0, 0, 0],
               latestMirrorOffset: null,
               pendingSelection: null,
+              beforeArmature: null,
+              latestArmature: null,
+              rigBoneId: null,
+              rigIkId: null,
+              startPrePoseWorldQuatInv: new THREE.Quaternion(),
+              startBonePosePos: [0, 0, 0],
             };
           }
         } else {
           const ds = runtime.dragState;
           if (ds.dragging && ds.objectId) {
-            if (ds.kind === 'mirrorPlane') {
+            if (ds.kind === 'bone' || ds.kind === 'ikTarget' || ds.kind === 'ikPole') {
+              if (ds.moved && ds.beforeArmature && ds.latestArmature) {
+                p.onCommitArmatureChange(ds.beforeArmature, ds.latestArmature);
+              }
+            } else if (ds.kind === 'mirrorPlane') {
               if (ds.moved && ds.beforeMirror && ds.latestMirrorOffset) {
                 p.onCommitMirrorOffset(
                   ds.objectId,
@@ -1120,8 +1644,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.latestOrigin = null;
           runtime.dragState.latestMesh = null;
           runtime.dragState.beforeMirror = null;
+          runtime.dragState.shrinkwrapSurface = null;
+          runtime.dragState.shrinkwrapOffset = 0;
+          runtime.dragState.proportionalWeights = undefined;
           runtime.dragState.latestMirrorOffset = null;
           runtime.dragState.pendingSelection = null;
+          runtime.dragState.beforeArmature = null;
+          runtime.dragState.latestArmature = null;
+          runtime.dragState.rigBoneId = null;
+          runtime.dragState.rigIkId = null;
         }
         requestRender();
       });
@@ -1129,6 +1660,50 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       transform.addEventListener('objectChange', () => {
         const ds = runtime.dragState;
         if (!ds.dragging || !ds.objectId) return;
+
+        if (ds.kind === 'bone' && ds.beforeArmature && ds.rigBoneId) {
+          const nextArm = cloneArmatureData(ds.beforeArmature);
+          const bone = nextArm.bones.find((b) => b.id === ds.rigBoneId);
+          if (bone) {
+            const qInv = ds.startPrePoseWorldQuatInv ?? new THREE.Quaternion();
+            const newLocalQuat = qInv.clone().multiply(anchor.quaternion);
+            const euler = new THREE.Euler().setFromQuaternion(newLocalQuat, 'XYZ');
+            bone.poseRotation = [euler.x, euler.y, euler.z];
+
+            const deltaWorld = anchor.position.clone().sub(ds.startAnchorPos);
+            if (!bone.parentId && deltaWorld.lengthSq() > 1e-8) {
+              const localDelta = deltaWorld.applyQuaternion(qInv);
+              const basePos = ds.startBonePosePos ?? [0, 0, 0];
+              bone.posePosition = [
+                basePos[0] + localDelta.x,
+                basePos[1] + localDelta.y,
+                basePos[2] + localDelta.z,
+              ];
+            }
+            ds.moved = true;
+            ds.latestArmature = nextArm;
+            runtime.applyLiveArmaturePreview(nextArm);
+          }
+          return;
+        }
+
+        if ((ds.kind === 'ikTarget' || ds.kind === 'ikPole') && ds.beforeArmature && ds.rigIkId) {
+          const nextArm = cloneArmatureData(ds.beforeArmature);
+          const ik = nextArm.ikChains.find((c) => c.id === ds.rigIkId);
+          if (ik) {
+            const pos: Vec3 = [
+              Number(anchor.position.x.toFixed(4)),
+              Number(anchor.position.y.toFixed(4)),
+              Number(anchor.position.z.toFixed(4)),
+            ];
+            if (ds.kind === 'ikTarget') ik.targetPos = pos;
+            else ik.polePos = pos;
+            ds.moved = true;
+            ds.latestArmature = nextArm;
+            runtime.applyLiveArmaturePreview(nextArm);
+          }
+          return;
+        }
 
         if (ds.kind === 'mirrorPlane') {
           const dx = anchor.position.x - ds.startAnchorPos.x;
@@ -1188,10 +1763,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             original[1] + (transformed[1] - original[1]) * weight,
             original[2] + (transformed[2] - original[2]) * weight,
           ];
+          const shrinkClamped =
+            ds.shrinkwrapSurface && !ds.isObjectTransform
+              ? clampVertexShrinkwrapOutside(
+                  original,
+                  candidate,
+                  ds.shrinkwrapSurface,
+                  ds.shrinkwrapOffset
+                )
+              : candidate;
           v.pos =
             curObj && !ds.isObjectTransform
-              ? clampVertexMirrorCrossing(original, candidate, curObj.mirror, curOrigin)
-              : candidate;
+              ? clampVertexMirrorCrossing(original, shrinkClamped, curObj.mirror, curOrigin)
+              : shrinkClamped;
         }
 
         if (ds.isObjectTransform && ds.beforeOrigin) {
@@ -1312,8 +1896,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!ring) return;
         const settings = propsRef.current.smearSettings;
         const camera = runtime.activeCamera;
-        const zoomScale = camera.isOrthographicCamera
-          ? (camera as THREE.OrthographicCamera).zoom
+        const zoomScale = camera instanceof THREE.OrthographicCamera
+          ? camera.zoom
           : 5 / Math.max(0.1, camera.position.distanceTo(runtime.orbit.target));
         const r = Math.max(12, settings.radius * (settings.constantScreenSize !== false ? 1 : zoomScale));
         if (!visible) {
@@ -1341,6 +1925,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         st.pointerId = null;
         st.beforeMesh = null;
         st.workingMesh = null;
+        st.shrinkwrapSurface = null;
+        st.shrinkwrapOffset = 0;
 
         if (moved && objId && beforeMesh && workingMesh) {
           propsRef.current.onCommitMeshTransform(
@@ -1425,7 +2011,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             (activeObj.mirror.axisX || activeObj.mirror.axisY || activeObj.mirror.axisZ)
         );
         const candidateMesh: MeshData =
-          hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh;
+          runtime.cageMeshByObj.get(activeObj.id) ??
+          (hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh);
         const originalEdges = getEdgeMap(activeObj.mesh);
         const occlusionEntry = runtime.cageHitMeshes.get(activeObj.id) ??
           (hasMirror ? runtime.baseHitMeshes.get(activeObj.id) : runtime.baseHitMeshes.get(activeObj.id));
@@ -1715,7 +2302,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                   activeObj.mirror.axisZ)
             );
             const refVerts =
-              hasMirror && mirrorEval ? mirrorEval.mesh.vertices : activeObj.mesh.vertices;
+              runtime.cageMeshByObj.get(activeObj.id)?.vertices ??
+              (hasMirror && mirrorEval ? mirrorEval.mesh.vertices : activeObj.mesh.vertices);
 
             let bestVertDist = Infinity;
             _vec3D.copy(orbit.target);
@@ -1732,6 +2320,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               }
             }
 
+            const smearShrinkCfg = getShrinkwrapConfig(activeObj);
+            const smearTargetMesh =
+              smearShrinkCfg.enabled && smearShrinkCfg.mode === 'outside'
+                ? runtime.shrinkwrapTargetByObj.get(activeObj.id) ?? null
+                : null;
+
             _planeA.setFromNormalAndCoplanarPoint(_vec3C, _vec3D);
             runtime.smearState = {
               active: true,
@@ -1743,6 +2337,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               lastPx: px,
               lastPy: py,
               dragPlane: _planeA.clone(),
+              shrinkwrapSurface: smearTargetMesh
+                ? buildShrinkwrapSurface(smearTargetMesh)
+                : null,
+              shrinkwrapOffset: smearShrinkCfg.offset,
             };
             updateSmearRing(true, px, py);
           }
@@ -1928,8 +2526,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             Boolean(pickMesh) &&
             candidateVerts.length <= 1200;
 
-          const cameraZoomScale = curCam.isOrthographicCamera
-            ? (curCam as THREE.OrthographicCamera).zoom
+          const cameraZoomScale = curCam instanceof THREE.OrthographicCamera
+            ? curCam.zoom
             : 5 / Math.max(0.1, curCam.position.distanceTo(runtime.orbit.target));
           const radius = Math.max(12, p.smearSettings.radius * (p.smearSettings.constantScreenSize !== false ? 1 : cameraZoomScale));
           const strength = p.smearSettings.strength;
@@ -1988,9 +2586,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 v.pos[1] + _vec3D.y * info.weight * info.sign[1],
                 v.pos[2] + _vec3D.z * info.weight * info.sign[2],
               ];
+              const shrinkClampedPos = st.shrinkwrapSurface
+                ? clampVertexShrinkwrapOutside(
+                    v.pos,
+                    candidatePos,
+                    st.shrinkwrapSurface,
+                    st.shrinkwrapOffset
+                  )
+                : candidatePos;
               const clampedPos = clampVertexMirrorCrossing(
                 beforePos,
-                candidatePos,
+                shrinkClampedPos,
                 activeObj.mirror,
                 activeObjOrigin
               );
@@ -2160,6 +2766,26 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const curCam = runtime.activeCamera;
 
+        // Prioritize picking bones & IK handles when Rig/Pose Mode is active
+        if (p.rigMode && runtime.rigPickables.length > 0) {
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const pickObjs = runtime.rigPickables.map((entry) => entry.object);
+          const hits = raycaster.intersectObjects(pickObjs, false);
+          if (hits.length > 0) {
+            // Prefer IK handles over bones if overlapping
+            const ikHit = hits.find((h) => {
+              const entry = runtime.rigPickables.find((rp) => rp.object === h.object);
+              return entry && (entry.selection.kind === 'ikTarget' || entry.selection.kind === 'ikPole');
+            });
+            const chosenObj = (ikHit ?? hits[0]).object;
+            const chosen = runtime.rigPickables.find((rp) => rp.object === chosenObj);
+            if (chosen) {
+              p.onSelectRig(chosen.selection);
+              return;
+            }
+          }
+        }
+
         if (p.selectionMode === 'object') {
           raycaster.setFromCamera(pointerNdc, curCam);
           const targets: THREE.Object3D[] = [];
@@ -2232,9 +2858,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           let bestScore = Infinity;
 
           const candidateVerts =
-            hasMirrorEval && mirrorEval
+            runtime.cageMeshByObj.get(activeObj.id)?.vertices ??
+            (hasMirrorEval && mirrorEval
               ? mirrorEval.mesh.vertices
-              : activeObj.mesh.vertices;
+              : activeObj.mesh.vertices);
 
           for (const v of candidateVerts) {
             let origVertId: number | null = v.id;
@@ -2513,7 +3140,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.activeHitMeshes.clear();
       rt.baseHitMeshes.clear();
       rt.cageHitMeshes.clear();
+      rt.cageMeshByObj.clear();
+      rt.shrinkwrapTargetByObj.clear();
       rt.mirrorEvalByObj.clear();
+      rt.skinnedBindings = [];
+      rt.animatedObjectBindings.clear();
       rt.vertInstanced = null;
       rt.vertRenderMeta = [];
       rt.lastVertDisplayKey = '';
@@ -2536,7 +3167,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ? { ...obj.mesh, faces: obj.mesh.faces.filter((face) => !face.vertIds.some((id) => hiddenVertexIds.has(id))) }
           : obj.mesh;
         const displayObject = displayMesh === obj.mesh ? obj : { ...obj, mesh: displayMesh };
-        const evalStack = evaluateObjectModifiers(displayObject, props.objects);
+        const evalStack = evaluateObjectModifiers(displayObject, props.objects, undefined, props.armatures);
         const hasMirror = evalStack.hasMirror;
         const mirrorEval = evalStack.mirrorEval;
         if (mirrorEval) {
@@ -2577,8 +3208,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
-        // Build base/cage geometry (after Mirror, before Subdivide/Smooth) for editable control cage picking & highlights
-        const cageMeshData = mirrorEval ? mirrorEval.mesh : displayMesh;
+        // Build base/cage geometry (after Mirror, and Shrinkwrap if active so edit overlays stay outside target)
+        const rawCageMesh = mirrorEval ? mirrorEval.mesh : displayMesh;
+        const cageMeshData =
+          evalStack.hasShrinkwrap && evalStack.shrinkwrapCageMesh
+            ? evalStack.shrinkwrapCageMesh
+            : rawCageMesh;
+        rt.cageMeshByObj.set(obj.id, cageMeshData);
+        if (evalStack.hasShrinkwrap && evalStack.shrinkwrapTargetMesh) {
+          rt.shrinkwrapTargetByObj.set(obj.id, evalStack.shrinkwrapTargetMesh);
+        }
         const cageBuilt = buildThreeGeometries(
           cageMeshData,
           evalStack.hasPostMirrorModifiers ? false : obj.smoothShading,
@@ -2601,9 +3240,38 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           triToFaceId: cageBuilt.triToFaceId,
         });
 
-        // Build final evaluated display geometry (Mirror -> Subdivide -> Smooth)
+        // Optional Bone Weight Heatmap when rig weight preview is active
+        const armCfg = getArmatureModifierConfig(obj);
+        const boundArm =
+          evalStack.hasArmature && evalStack.armatureId
+            ? props.armatures.find((a) => a.id === evalStack.armatureId)
+            : undefined;
+        let weightColorsByVertId: Map<number, [number, number, number]> | undefined;
+        if (
+          boundArm &&
+          boundArm.showWeights &&
+          props.rigSelection?.kind === 'bone' &&
+          props.rigSelection.armatureId === boundArm.id
+        ) {
+          const selBoneId = props.rigSelection.boneId;
+          const weightsMap =
+            armCfg.weights && Object.keys(armCfg.weights).length > 0
+              ? armCfg.weights
+              : computeAutoSkinWeights(
+                  evalStack.preArmatureMesh,
+                  boundArm,
+                  armCfg.autoWeightFalloff
+                );
+          weightColorsByVertId = new Map();
+          for (const v of evalStack.preArmatureMesh.vertices) {
+            const entry = weightsMap[v.id]?.find((e) => e.boneId === selBoneId);
+            weightColorsByVertId.set(v.id, weightToHeatColor(entry?.weight ?? 0));
+          }
+        }
+
+        // Build final evaluated display geometry (Mirror -> Subdivide -> Smooth -> Shrinkwrap -> Armature)
         const displayBuilt = evalStack.hasPostMirrorModifiers
-          ? buildThreeGeometries(evalStack.mesh, obj.smoothShading, [], [])
+          ? buildThreeGeometries(evalStack.mesh, obj.smoothShading, [], [], weightColorsByVertId)
           : cageBuilt;
 
         // Ensure per-object Paint CanvasTexture exists when textureDataUrl is set or painting active
@@ -2678,8 +3346,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           bumpMapTexture.wrapT = THREE.RepeatWrapping;
         }
         const solidMat = new THREE.MeshPhysicalMaterial({
-          color: new THREE.Color(nodeColorTexture || (useMap && paintEntry) ? '#ffffff' : materialGraph.color),
-          map: nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
+          color: new THREE.Color(
+            weightColorsByVertId || nodeColorTexture || (useMap && paintEntry)
+              ? '#ffffff'
+              : materialGraph.color
+          ),
+          vertexColors: Boolean(weightColorsByVertId),
+          map: weightColorsByVertId ? null : nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
           alphaMap: alphaMaskTexture,
           alphaTest: alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
@@ -2698,6 +3371,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           polygonOffsetUnits: 1,
         });
 
+        let activeDisplayMesh: THREE.Mesh;
         if (props.shadingMode !== 'wireframe') {
           const solidMesh = new THREE.Mesh(displayBuilt.solidGeo, solidMat);
           solidMesh.castShadow = !rt.isSoftwareGl && props.shadingMode === 'solid';
@@ -2707,6 +3381,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             mesh: solidMesh,
             triToFaceId: displayBuilt.triToFaceId,
           });
+          activeDisplayMesh = solidMesh;
         } else {
           const wfHitMesh = new THREE.Mesh(
             displayBuilt.solidGeo,
@@ -2717,12 +3392,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             mesh: wfHitMesh,
             triToFaceId: displayBuilt.triToFaceId,
           });
+          activeDisplayMesh = wfHitMesh;
           solidMat.dispose();
           alphaMaskTexture?.dispose();
           bumpMapTexture?.dispose();
           normalMapTexture?.dispose();
         }
 
+        let activeWireLines: THREE.LineSegments | null = null;
         // Wireframe edges (evaluated surface + control cage overlay when modifiers active)
         const showWire =
           props.shadingMode === 'wireframe' ||
@@ -2748,6 +3425,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             wireMat
           );
           rt.objectsGroup.add(wireLines);
+          if (!(isActive && props.selectionMode === 'edge')) {
+            activeWireLines = wireLines;
+          }
 
           // Use a dedicated wide-line overlay only for selected edges.
           // Unselected cage edges keep the normal one-pixel wire width.
@@ -2831,14 +3511,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
           // Edge selection color is applied directly to the existing cage wire geometry.
 
-          // Vertex points (InstancedMesh) in vertex mode across base & mirrored cage
+          // Vertex points (InstancedMesh) in vertex mode across base, mirrored, & shrinkwrapped cage
           const vertSource =
             hasMirror && mirrorEval
-              ? mirrorEval.mesh.vertices.filter((v) => {
+              ? cageMeshData.vertices.filter((v) => {
                   const org = mirrorEval.vertOrigins.get(v.id);
                   return org && org.origVertId !== null && !hiddenVertexIds.has(org.origVertId);
                 })
-              : displayMesh.vertices.filter((vertex) => !hiddenVertexIds.has(vertex.id));
+              : cageMeshData.vertices.filter((vertex) => !hiddenVertexIds.has(vertex.id));
 
           if (
             (props.selectionMode === 'vertex' || props.transformMode === 'smear') &&
@@ -2933,12 +3613,99 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           cageBuilt.solidGeo.dispose();
           displayBuilt.selectedFaceGeo.dispose();
         }
+        if (evalStack.hasArmature && evalStack.armatureId) {
+          rt.skinnedBindings.push({
+            armatureId: evalStack.armatureId,
+            solidMesh: activeDisplayMesh,
+            wireLines: activeWireLines,
+            cornerVertIds: displayBuilt.cornerVertIds,
+            wireVertIds: displayBuilt.wireVertIds,
+            preVertIds: evalStack.preArmatureMesh.vertices.map((v) => v.id),
+            preBasePos: evalStack.preArmatureMesh.vertices.map((v) => [v.pos[0], v.pos[1], v.pos[2]] as Vec3),
+            armConfig: getArmatureModifierConfig(obj),
+            smoothShading: obj.smoothShading,
+            preMesh: evalStack.preArmatureMesh,
+          });
+        }
+        const physMat =
+          props.shadingMode !== 'wireframe'
+            ? (activeDisplayMesh.material as THREE.MeshPhysicalMaterial)
+            : null;
+        rt.animatedObjectBindings.set(obj.id, {
+          solidMesh: activeDisplayMesh,
+          wireLines: activeWireLines,
+          origin: getObjectOrigin(obj),
+          baseColor: physMat ? `#${physMat.color.getHexString()}` : obj.color,
+          baseOpacity: physMat ? physMat.opacity : obj.opacity ?? 1,
+          baseRoughness: physMat ? physMat.roughness : obj.roughness,
+          baseMetalness: physMat ? physMat.metalness : obj.metalness,
+          baseTransparent: physMat ? physMat.transparent : false,
+          baseDepthWrite: physMat ? physMat.depthWrite : true,
+          baseVisible: obj.visible,
+          hasPhysicalMat: Boolean(physMat),
+          isXray: props.shadingMode === 'xray',
+        });
       }
 
-      // Attach or detach TransformControls gizmo (either Mirror Plane gizmo OR Mesh Edit gizmo)
+      // Sync Armatures / Bones / IK Handles
+      const rigRes = syncRigGroupVisuals(
+        rt.rigGroup,
+        props.armatures,
+        props.activeArmatureId,
+        props.rigSelection,
+        props.rigMode
+      );
+      rt.rigPickables = rigRes.pickables;
+      rt.rigEvaluatedById = rigRes.evaluatedById;
+
+      // Attach or detach TransformControls gizmo (Rig Pose / IK, Mirror Plane, OR Mesh Edit gizmo)
       const activeObj = props.objects.find((o) => o.id === props.activeObjectId);
 
-      if (
+      const rigHandled = (() => {
+        if (!props.rigMode || !props.rigSelection || rt.dragState.dragging || props.navigationOnly) {
+          return false;
+        }
+        const arm = props.armatures.find((a) => a.id === props.rigSelection!.armatureId);
+        if (!arm || !arm.visible) return false;
+        const evalArm = rt.rigEvaluatedById.get(arm.id);
+        if (!evalArm) return false;
+
+        if (props.rigSelection.kind === 'bone') {
+          const eb = evalArm.bonesById.get(props.rigSelection.boneId);
+          if (!eb) return false;
+          rt.anchor.position.copy(eb.head);
+          rt.anchor.quaternion.setFromRotationMatrix(eb.worldMatrix);
+          rt.anchor.scale.set(1, 1, 1);
+          const isRoot = !eb.bone.parentId;
+          const gizmoMode =
+            isRoot && props.transformMode === 'translate' ? 'translate' : 'rotate';
+          rt.transform.setSpace(gizmoMode === 'rotate' ? 'local' : 'world');
+          rt.transform.setMode(gizmoMode);
+          rt.anchor.updateMatrixWorld();
+          rt.transform.attach(rt.anchor);
+          return true;
+        }
+        const sel = props.rigSelection;
+        if (sel && (sel.kind === 'ikTarget' || sel.kind === 'ikPole')) {
+          const ik = arm.ikChains.find((c) => c.id === sel.ikId);
+          if (!ik) return false;
+          const pos = sel.kind === 'ikTarget' ? ik.targetPos : ik.polePos;
+          if (!pos) return false;
+          rt.anchor.position.set(pos[0], pos[1], pos[2]);
+          rt.anchor.rotation.set(0, 0, 0);
+          rt.anchor.scale.set(1, 1, 1);
+          rt.transform.setSpace('world');
+          rt.transform.setMode('translate');
+          rt.anchor.updateMatrixWorld();
+          rt.transform.attach(rt.anchor);
+          return true;
+        }
+        return false;
+      })();
+
+      if (rigHandled) {
+        // Gizmo already attached to selected bone / IK handle
+      } else if (
         props.editMirrorPlane &&
         activeObj &&
         activeObj.visible &&
@@ -2992,10 +3759,37 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             ? [1, 1, 1]
             : getActiveMirrorSign(rt.mirrorPickSign, activeObj.mirror);
           const mirrorOff = getMirrorWorldOffsets(activeObj.mirror, objOrigin);
-          const c = isObjMode ? objOrigin : computeVerticesCentroid(activeObj.mesh, affected);
-          const gx = activeSign[0] === -1 ? 2 * mirrorOff[0] - c[0] : c[0];
-          const gy = activeSign[1] === -1 ? 2 * mirrorOff[1] - c[1] : c[1];
-          const gz = activeSign[2] === -1 ? 2 * mirrorOff[2] - c[2] : c[2];
+          const cageForGizmo = rt.cageMeshByObj.get(activeObj.id);
+          const mirrorEvalForGizmo = rt.mirrorEvalByObj.get(activeObj.id);
+          const affectedForGizmo = (() => {
+            if (isObjMode || !cageForGizmo) return affected;
+            if (!mirrorEvalForGizmo) return affected;
+            const affectedSet = new Set(affected);
+            const mapped = cageForGizmo.vertices
+              .filter((v) => {
+                const org = mirrorEvalForGizmo.vertOrigins.get(v.id);
+                return (
+                  org &&
+                  org.origVertId !== null &&
+                  affectedSet.has(org.origVertId) &&
+                  org.sign[0] === activeSign[0] &&
+                  org.sign[1] === activeSign[1] &&
+                  org.sign[2] === activeSign[2]
+                );
+              })
+              .map((v) => v.id);
+            return mapped.length > 0 ? mapped : affected;
+          })();
+          const useCageCentroid =
+            !isObjMode && Boolean(cageForGizmo) && (!mirrorEvalForGizmo || affectedForGizmo !== affected);
+          const c = isObjMode
+            ? objOrigin
+            : useCageCentroid && cageForGizmo
+            ? computeVerticesCentroid(cageForGizmo, affectedForGizmo)
+            : computeVerticesCentroid(activeObj.mesh, affected);
+          const gx = useCageCentroid ? c[0] : activeSign[0] === -1 ? 2 * mirrorOff[0] - c[0] : c[0];
+          const gy = useCageCentroid ? c[1] : activeSign[1] === -1 ? 2 * mirrorOff[1] - c[1] : c[1];
+          const gz = useCageCentroid ? c[2] : activeSign[2] === -1 ? 2 * mirrorOff[2] - c[2] : c[2];
           rt.anchor.position.set(gx, gy, gz);
           rt.anchor.scale.set(1, 1, 1);
 
@@ -3050,6 +3844,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.selectedFaces,
       props.paintSettings.enabled,
       props.navigationOnly,
+      props.armatures,
+      props.activeArmatureId,
+      props.rigMode,
+      props.rigSelection,
     ]);
 
     // 3. Sync Reference Images

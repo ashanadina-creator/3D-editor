@@ -47,8 +47,37 @@ import {
   mergeMeshesIntoOne,
 } from './engine/primitives';
 import {
+  applyArmatureModifier,
+  captureArmatureKeyframe,
+  cloneArmatureData,
+  computeAutoSkinWeights,
+  createHumanoidArmature,
+  createHumanoidMannequinMesh,
+  fitArmatureToMesh,
+  getArmatureModifierConfig,
+  resetArmaturePose,
+  sampleArmatureAnimation,
+  snapIKTargetsToCurrentPose,
+} from './engine/rigging';
+import {
+  createArmatureClipTrack,
+  createCameraOrbitPreset,
+  createDefaultSceneAnimation,
+  createMaterialPulsePreset,
+  createObjectBouncePreset,
+  createObjectFloatPreset,
+  createObjectTurntablePreset,
+  deleteTrackKeyframe,
+  evaluateSceneAnimation,
+  replaceTrackByKindAndTarget,
+  upsertTrackKeyframe,
+} from './engine/animationEngine';
+import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  ArmatureData,
+  ArmatureModifierConfig,
+  BoneData,
   BridgeSettings,
   CameraProjection,
   EdgeKey,
@@ -60,11 +89,14 @@ import {
   PrimitiveType,
   ReferenceImage,
   ReferencePlaneType,
+  RigSelection,
+  SceneAnimationState,
   SceneObject,
   SelectionMode,
   SelectionToolMode,
   ShadingMode,
   ShrinkwrapModifierConfig,
+  SkeletalAnimationClip,
   SmearSettings,
   SmoothModifierConfig,
   SubdivideModifierConfig,
@@ -303,6 +335,9 @@ function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
     subdivide: getSubdivideConfig(o),
     smoothMod: getSmoothModifierConfig(o),
     shrinkwrap: getShrinkwrapConfig(o),
+    armature: o.armature
+      ? { ...o.armature, weights: o.armature.weights }
+      : undefined,
   }));
 }
 
@@ -408,6 +443,69 @@ export default function App() {
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
   const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
+  const [armatures, setArmatures] = useState<ArmatureData[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { armatures?: ArmatureData[] };
+        if (Array.isArray(parsed.armatures)) return parsed.armatures;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
+  const [activeArmatureId, setActiveArmatureId] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as {
+          activeArmatureId?: string | null;
+          armatures?: ArmatureData[];
+        };
+        if (parsed.activeArmatureId) return parsed.activeArmatureId;
+        if (Array.isArray(parsed.armatures) && parsed.armatures.length > 0) {
+          return parsed.armatures[0].id;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return null;
+  });
+  const [rigSelection, setRigSelection] = useState<RigSelection>(null);
+  const [rigPlaying, setRigPlaying] = useState(false);
+  const [rigTime, setRigTime] = useState(0);
+  const armaturesRef = useRef<ArmatureData[]>(armatures);
+  useEffect(() => {
+    armaturesRef.current = armatures;
+  }, [armatures]);
+  const rigPlaybackBaseRef = useRef<ArmatureData | null>(null);
+  const rigLastSampledRef = useRef<ArmatureData | null>(null);
+  const [sceneAnimation, setSceneAnimation] = useState<SceneAnimationState>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { sceneAnimation?: SceneAnimationState };
+        if (parsed.sceneAnimation && Array.isArray(parsed.sceneAnimation.tracks)) {
+          return { ...createDefaultSceneAnimation(), ...parsed.sceneAnimation };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return createDefaultSceneAnimation();
+  });
+  const [sceneAnimPlaying, setSceneAnimPlaying] = useState(false);
+  const [sceneAnimTime, setSceneAnimTime] = useState(0);
+  const sceneAnimRef = useRef<SceneAnimationState>(sceneAnimation);
+  useEffect(() => {
+    sceneAnimRef.current = sceneAnimation;
+  }, [sceneAnimation]);
+  const sceneAnimTimeRef = useRef<number>(sceneAnimTime);
+  useEffect(() => {
+    sceneAnimTimeRef.current = sceneAnimTime;
+  }, [sceneAnimTime]);
   const [paintSettings, setPaintSettings] = useState<PaintSettings>({
     enabled: false,
     tool: 'brush',
@@ -565,6 +663,15 @@ export default function App() {
       setLoopCutPickMode(Boolean(state.loopCutPickMode));
       setLoopCutSession(state.loopCutSession || null);
       setEditMirrorPlane(Boolean(state.editMirrorPlane));
+      if (Array.isArray(state.armatures)) {
+        setArmatures(state.armatures);
+        setActiveArmatureId(
+          state.activeArmatureId ?? (state.armatures.length > 0 ? state.armatures[0].id : null)
+        );
+      }
+      if (state.sceneAnimation && Array.isArray(state.sceneAnimation.tracks)) {
+        setSceneAnimation({ ...createDefaultSceneAnimation(), ...state.sceneAnimation });
+      }
       if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
       if (state.camera) {
         // Let the viewport finish mounting before applying the persisted camera.
@@ -603,6 +710,7 @@ export default function App() {
           drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
+          armatures, activeArmatureId, sceneAnimation,
           history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
         },
       };
@@ -626,19 +734,22 @@ export default function App() {
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer, materialWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
-    loopCutSession, editMirrorPlane, history, historyIndex, dataBlocks]);
+    loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, history, historyIndex, dataBlocks]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
     const t = window.setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ objects }));
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ objects, armatures, activeArmatureId, sceneAnimation })
+        );
       } catch {
         // Ignore quota exceeded
       }
     }, 450);
     return () => window.clearTimeout(t);
-  }, [objects]);
+  }, [objects, armatures, activeArmatureId, sceneAnimation]);
 
   useEffect(() => {
     try {
@@ -669,13 +780,13 @@ export default function App() {
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
-    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks,
+    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
-    loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks]);
+    loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, dataBlocks]);
   useEffect(() => {
     if (!dataBlocksReady) return;
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
@@ -1875,7 +1986,8 @@ export default function App() {
 
   const handleApplyAllModifiers = useCallback(() => {
     if (!activeObject) return;
-    const evaluated = evaluateObjectModifiers(activeObject, objects).mesh;
+    setRigPlaying(false);
+    const evaluated = evaluateObjectModifiers(activeObject, objects, undefined, armatures).mesh;
     setEditMirrorPlane(false);
     const next = objects.map((o) =>
       o.id === activeObject.id
@@ -1892,6 +2004,7 @@ export default function App() {
             subdivide: { ...getSubdivideConfig(o), enabled: false },
             smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
             shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
+            armature: o.armature ? { ...o.armature, enabled: false } : undefined,
           }
         : o
     );
@@ -1900,7 +2013,7 @@ export default function App() {
     setSelectedEdges([]);
     setSelectedFaces([]);
     showToast('Semua modifier diterapkan permanen');
-  }, [activeObject, objects, pushHistory, showToast]);
+  }, [activeObject, objects, armatures, pushHistory, showToast]);
 
   // Reference Images
   const handleImportReferenceFile = useCallback(
@@ -2086,12 +2199,830 @@ export default function App() {
     showToast('Texture PNG berhasil diunduh');
   }, [activeObject, showToast]);
 
+  const activeArmature = useMemo(
+    () => armatures.find((a) => a.id === activeArmatureId) ?? armatures[0] ?? null,
+    [armatures, activeArmatureId]
+  );
+
+  // Smooth 60fps skeletal animation playback without rebuilding Three.js materials/textures
+  useEffect(() => {
+    if (!rigPlaying) return;
+    const arm = armaturesRef.current.find((a) => a.id === activeArmatureId) ?? armaturesRef.current[0];
+    if (!arm) {
+      setRigPlaying(false);
+      return;
+    }
+    const clip = arm.animations.find((c) => c.id === arm.activeAnimationId) ?? arm.animations[0];
+    if (!clip || clip.keyframes.length === 0) {
+      setRigPlaying(false);
+      return;
+    }
+
+    const baseArm = cloneArmatureData(arm);
+    rigPlaybackBaseRef.current = baseArm;
+    const duration = Math.max(0.05, clip.duration);
+    const startWall = performance.now();
+    const startTime = rigTime >= duration && !clip.loop ? 0 : rigTime;
+    let rafId = 0;
+    let lastUiUpdate = 0;
+    let stopped = false;
+
+    const tick = (now: number) => {
+      if (stopped) return;
+      const elapsed = (now - startWall) / 1000;
+      const rawT = startTime + elapsed;
+      const t = clip.loop ? ((rawT % duration) + duration) % duration : Math.min(duration, rawT);
+      const sampled = sampleArmatureAnimation(baseArm, clip, t);
+      rigLastSampledRef.current = sampled;
+      viewportRef.current?.previewArmaturePose(sampled);
+
+      if (now - lastUiUpdate > 80) {
+        lastUiUpdate = now;
+        setRigTime(t);
+      }
+
+      if (!clip.loop && rawT >= duration) {
+        setRigTime(duration);
+        setArmatures((prev) => prev.map((a) => (a.id === sampled.id ? sampled : a)));
+        setRigPlaying(false);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+      const last = rigLastSampledRef.current;
+      if (last) {
+        setArmatures((prev) => prev.map((a) => (a.id === last.id ? last : a)));
+      }
+      rigPlaybackBaseRef.current = null;
+      rigLastSampledRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rigPlaying, activeArmatureId, activeArmature?.activeAnimationId]);
+
+  const handleUpdateArmature = useCallback((nextArm: ArmatureData, commit = true) => {
+    if (!commit) {
+      viewportRef.current?.previewArmaturePose(nextArm);
+      return;
+    }
+    setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+  }, []);
+
+  const handleLiveArmatureChange = useCallback((nextArm: ArmatureData) => {
+    viewportRef.current?.previewArmaturePose(nextArm);
+  }, []);
+
+  const handleCommitArmatureChange = useCallback(
+    (_beforeArm: ArmatureData, afterArm: ArmatureData) => {
+      let committed = afterArm;
+      if (sceneAnimRef.current.autoKey) {
+        const clipId = afterArm.activeAnimationId ?? afterArm.animations[0]?.id;
+        if (clipId) {
+          const kf = captureArmatureKeyframe(afterArm, sceneAnimTimeRef.current || rigTime);
+          committed = {
+            ...afterArm,
+            animations: afterArm.animations.map((clip) => {
+              if (clip.id !== clipId) return clip;
+              const filtered = clip.keyframes.filter((k) => Math.abs(k.time - kf.time) > 0.03);
+              return {
+                ...clip,
+                duration: Math.max(clip.duration, kf.time),
+                keyframes: [...filtered, kf].sort((a, b) => a.time - b.time),
+              };
+            }),
+          };
+        }
+      }
+      setArmatures((prev) => prev.map((a) => (a.id === committed.id ? committed : a)));
+    },
+    [rigTime]
+  );
+
+  const handleBindArmatureToActive = useCallback(
+    (armatureId: string) => {
+      if (!activeObject) return;
+      const arm = armatures.find((a) => a.id === armatureId);
+      if (!arm) return;
+      const preEval = evaluateObjectModifiers(activeObject, objects);
+      const prevCfg = getArmatureModifierConfig(activeObject);
+      const weights = computeAutoSkinWeights(preEval.mesh, arm, prevCfg.autoWeightFalloff);
+      const nextCfg: ArmatureModifierConfig = {
+        ...prevCfg,
+        enabled: true,
+        armatureId: arm.id,
+        weights,
+      };
+      pushHistory(
+        objects.map((o) => (o.id === activeObject.id ? { ...o, armature: nextCfg } : o))
+      );
+      setActiveArmatureId(arm.id);
+      showToast(`"${activeObject.name}" terikat ke ${arm.name} (Auto Weights)`);
+    },
+    [activeObject, armatures, objects, pushHistory, showToast]
+  );
+
+  const handleCreateHumanoid = useCallback(
+    (bindToActive: boolean) => {
+      setRigPlaying(false);
+      let newArm = createHumanoidArmature(
+        `rig-${Date.now()}`,
+        `Humanoid ${armatures.length + 1}`
+      );
+      if (bindToActive && activeObject) {
+        const preEval = evaluateObjectModifiers(activeObject, objects);
+        newArm = fitArmatureToMesh(newArm, preEval.mesh);
+        const weights = computeAutoSkinWeights(preEval.mesh, newArm, 2.2);
+        const nextCfg: ArmatureModifierConfig = {
+          enabled: true,
+          armatureId: newArm.id,
+          skinningMode: 'linear',
+          preserveVolume: false,
+          autoWeightFalloff: 2.2,
+          weights,
+        };
+        setArmatures((prev) => [...prev, newArm]);
+        setActiveArmatureId(newArm.id);
+        setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: 'hips' });
+        pushHistory(
+          objects.map((o) => (o.id === activeObject.id ? { ...o, armature: nextCfg } : o))
+        );
+        setActiveDrawer('rig');
+        setEditMirrorPlane(false);
+        setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+        showToast(`Humanoid Rig dibuat & di-bind ke "${activeObject.name}"`);
+      } else {
+        setArmatures((prev) => [...prev, newArm]);
+        setActiveArmatureId(newArm.id);
+        setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: 'hips' });
+        setActiveDrawer('rig');
+        setEditMirrorPlane(false);
+        setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+        showToast('Preset Humanoid Skeleton ditambahkan');
+      }
+      setRigTime(0);
+    },
+    [armatures.length, activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleSpawnRiggedMannequin = useCallback(() => {
+    setRigPlaying(false);
+    const id = `obj-mannequin-${Date.now()}`;
+    const arm = createHumanoidArmature(`rig-${Date.now()}`, `Humanoid Rig ${armatures.length + 1}`);
+    const mesh = createHumanoidMannequinMesh();
+    const weights = computeAutoSkinWeights(mesh, arm, 2.2);
+    const newObj: SceneObject = {
+      id,
+      name: `Mannequin ${objects.length + 1}`,
+      color: '#cbd5e1',
+      visible: true,
+      roughness: 0.55,
+      metalness: 0.08,
+      opacity: 1,
+      smoothShading: true,
+      mirror: {
+        enabled: false,
+        axisX: true,
+        axisY: false,
+        axisZ: false,
+        mergeCenter: true,
+        mergeThreshold: 0.01,
+        bisect: false,
+        preventCrossing: true,
+        offsetX: 0,
+        offsetY: 0,
+        offsetZ: 0,
+      },
+      armature: {
+        enabled: true,
+        armatureId: arm.id,
+        skinningMode: 'linear',
+        preserveVolume: false,
+        autoWeightFalloff: 2.2,
+        weights,
+      },
+      origin: computeMeshOrigin(mesh),
+      mesh,
+    };
+    setArmatures((prev) => [...prev, arm]);
+    setActiveArmatureId(arm.id);
+    setRigSelection({ kind: 'ikTarget', armatureId: arm.id, ikId: 'arm_ik_R' });
+    setRigTime(0);
+    pushHistory([...objects, newObj]);
+    setActiveObjectId(id);
+    setSelectionMode('object');
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setActiveDrawer('rig');
+    setEditMirrorPlane(false);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+    window.setTimeout(() => viewportRef.current?.focusActiveObject(), 80);
+    showToast('Mannequin Humanoid + Rig IK siap digunakan!');
+  }, [armatures.length, objects, pushHistory, showToast]);
+
+  const handleDeleteArmature = useCallback(
+    (id: string) => {
+      setRigPlaying(false);
+      setArmatures((prev) => {
+        const next = prev.filter((a) => a.id !== id);
+        if (activeArmatureId === id) {
+          setActiveArmatureId(next[0]?.id ?? null);
+          setRigSelection(null);
+        }
+        return next;
+      });
+      const touchesObject = objects.some((o) => o.armature?.armatureId === id);
+      if (touchesObject) {
+        pushHistory(
+          objects.map((o) =>
+            o.armature?.armatureId === id
+              ? { ...o, armature: { ...o.armature, enabled: false, armatureId: null } }
+              : o
+          )
+        );
+      }
+      showToast('Armature dihapus');
+    },
+    [activeArmatureId, objects, pushHistory, showToast]
+  );
+
+  const handleUpdateArmatureMod = useCallback(
+    (patch: Partial<ArmatureModifierConfig>) => {
+      if (!activeObject) return;
+      const prevCfg = getArmatureModifierConfig(activeObject);
+      const nextCfg: ArmatureModifierConfig = { ...prevCfg, ...patch };
+      if (nextCfg.enabled && !nextCfg.armatureId) {
+        if (activeArmature) {
+          const preEval = evaluateObjectModifiers(activeObject, objects);
+          nextCfg.armatureId = activeArmature.id;
+          nextCfg.weights = computeAutoSkinWeights(
+            preEval.mesh,
+            activeArmature,
+            nextCfg.autoWeightFalloff
+          );
+        } else {
+          // Auto-create and fit humanoid skeleton when enabling Armature Modifier with no rig yet
+          const preEval = evaluateObjectModifiers(activeObject, objects);
+          const fitted = fitArmatureToMesh(
+            createHumanoidArmature(`rig-${Date.now()}`, 'Humanoid Rig'),
+            preEval.mesh
+          );
+          const weights = computeAutoSkinWeights(preEval.mesh, fitted, nextCfg.autoWeightFalloff);
+          setArmatures((prev) => [...prev, fitted]);
+          setActiveArmatureId(fitted.id);
+          setRigSelection({ kind: 'bone', armatureId: fitted.id, boneId: 'hips' });
+          nextCfg.armatureId = fitted.id;
+          nextCfg.weights = weights;
+          showToast('Humanoid Rig otomatis dibuat & di-bind');
+        }
+      }
+      pushHistory(
+        objects.map((o) => (o.id === activeObject.id ? { ...o, armature: nextCfg } : o))
+      );
+    },
+    [activeObject, activeArmature, objects, pushHistory, showToast]
+  );
+
+  const handleApplyArmatureMod = useCallback(() => {
+    if (!activeObject) return;
+    const cfg = getArmatureModifierConfig(activeObject);
+    if (!cfg.enabled || !cfg.armatureId) return;
+    const arm = armatures.find((a) => a.id === cfg.armatureId);
+    if (!arm) return;
+    setRigPlaying(false);
+    const baked = applyArmatureModifier(activeObject.mesh, arm, cfg);
+    pushHistory(
+      objects.map((o) =>
+        o.id === activeObject.id
+          ? { ...o, mesh: baked, armature: { ...cfg, enabled: false } }
+          : o
+      )
+    );
+    showToast('Armature Modifier diterapkan permanen');
+  }, [activeObject, armatures, objects, pushHistory, showToast]);
+
+  const handleResetPose = useCallback(() => {
+    if (!activeArmature) return;
+    setRigPlaying(false);
+    const reset = resetArmaturePose(activeArmature);
+    setArmatures((prev) => prev.map((a) => (a.id === reset.id ? reset : a)));
+    showToast('Pose di-reset ke T-Pose');
+  }, [activeArmature, showToast]);
+
+  const handleSnapIKToPose = useCallback(() => {
+    if (!activeArmature) return;
+    const snapped = snapIKTargetsToCurrentPose(activeArmature);
+    setArmatures((prev) => prev.map((a) => (a.id === snapped.id ? snapped : a)));
+    showToast('Target IK diselaraskan ke pose saat ini');
+  }, [activeArmature, showToast]);
+
+  const handleAddChildBone = useCallback(
+    (parentBoneId: string) => {
+      if (!activeArmature) return;
+      const parent = activeArmature.bones.find((b) => b.id === parentBoneId);
+      if (!parent) return;
+      const dx = parent.tail[0] - parent.head[0];
+      const dy = parent.tail[1] - parent.head[1];
+      const dz = parent.tail[2] - parent.head[2];
+      const len = Math.max(0.08, Math.hypot(dx, dy, dz) * 0.75);
+      const inv = 1 / Math.max(1e-5, Math.hypot(dx, dy, dz));
+      const newBone: BoneData = {
+        id: `bone-${Date.now()}`,
+        name: `Bone ${activeArmature.bones.length + 1}`,
+        parentId: parent.id,
+        head: [...parent.tail] as Vec3,
+        tail: [
+          parent.tail[0] + dx * inv * len,
+          parent.tail[1] + dy * inv * len,
+          parent.tail[2] + dz * inv * len,
+        ],
+        side: parent.side,
+        poseRotation: [0, 0, 0],
+        posePosition: [0, 0, 0],
+        poseScale: [1, 1, 1],
+      };
+      const nextArm: ArmatureData = {
+        ...activeArmature,
+        bones: [...activeArmature.bones, newBone],
+      };
+      setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+      setRigSelection({ kind: 'bone', armatureId: nextArm.id, boneId: newBone.id });
+      showToast(`Bone "${newBone.name}" ditambahkan`);
+    },
+    [activeArmature, showToast]
+  );
+
+  const handleToggleRigPlay = useCallback(() => {
+    setRigPlaying((p) => !p);
+  }, []);
+
+  const handleScrubRigTime = useCallback(
+    (time: number) => {
+      setRigPlaying(false);
+      setRigTime(time);
+      if (!activeArmature) return;
+      const clip =
+        activeArmature.animations.find((c) => c.id === activeArmature.activeAnimationId) ??
+        activeArmature.animations[0];
+      if (!clip || clip.keyframes.length === 0) return;
+      const sampled = sampleArmatureAnimation(activeArmature, clip, time);
+      viewportRef.current?.previewArmaturePose(sampled);
+      setArmatures((prev) => prev.map((a) => (a.id === sampled.id ? sampled : a)));
+    },
+    [activeArmature]
+  );
+
+  const handleSelectRigClip = useCallback(
+    (clipId: string) => {
+      if (!activeArmature) return;
+      setRigPlaying(false);
+      setRigTime(0);
+      const clip = activeArmature.animations.find((c) => c.id === clipId);
+      const updated: ArmatureData = { ...activeArmature, activeAnimationId: clipId };
+      const sampled =
+        clip && clip.keyframes.length > 0
+          ? sampleArmatureAnimation(updated, clip, 0)
+          : updated;
+      setArmatures((prev) => prev.map((a) => (a.id === sampled.id ? sampled : a)));
+    },
+    [activeArmature]
+  );
+
+  const handleAddRigKeyframe = useCallback(() => {
+    if (!activeArmature) return;
+    setRigPlaying(false);
+    const clipId = activeArmature.activeAnimationId ?? activeArmature.animations[0]?.id;
+    if (!clipId) return;
+    const kf = captureArmatureKeyframe(activeArmature, rigTime);
+    const nextArm: ArmatureData = {
+      ...activeArmature,
+      animations: activeArmature.animations.map((clip) => {
+        if (clip.id !== clipId) return clip;
+        const filtered = clip.keyframes.filter((existing) => Math.abs(existing.time - kf.time) > 0.03);
+        const keyframes = [...filtered, kf].sort((a, b) => a.time - b.time);
+        return { ...clip, duration: Math.max(clip.duration, kf.time), keyframes };
+      }),
+    };
+    setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+    showToast(`Keyframe disimpan di ${kf.time.toFixed(2)}s`);
+  }, [activeArmature, rigTime, showToast]);
+
+  const handleDeleteRigKeyframe = useCallback(
+    (kfId: string) => {
+      if (!activeArmature) return;
+      const clipId = activeArmature.activeAnimationId ?? activeArmature.animations[0]?.id;
+      if (!clipId) return;
+      const nextArm: ArmatureData = {
+        ...activeArmature,
+        animations: activeArmature.animations.map((clip) =>
+          clip.id === clipId
+            ? { ...clip, keyframes: clip.keyframes.filter((k) => k.id !== kfId) }
+            : clip
+        ),
+      };
+      setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+      showToast('Keyframe dihapus');
+    },
+    [activeArmature, showToast]
+  );
+
+  const handleCreateNewRigClip = useCallback(() => {
+    if (!activeArmature) return;
+    setRigPlaying(false);
+    const newClip: SkeletalAnimationClip = {
+      id: `clip-${Date.now()}`,
+      name: `Anim ${activeArmature.animations.length + 1}`,
+      duration: 2.0,
+      loop: true,
+      interpolation: 'smooth',
+      keyframes: [captureArmatureKeyframe(activeArmature, 0)],
+    };
+    const nextArm: ArmatureData = {
+      ...activeArmature,
+      animations: [...activeArmature.animations, newClip],
+      activeAnimationId: newClip.id,
+    };
+    setRigTime(0);
+    setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+    showToast(`Clip "${newClip.name}" dibuat`);
+  }, [activeArmature, showToast]);
+
+  // Unified 60fps Scene Animation Engine playback loop (skeletal + object + material + modifier + camera)
+  useEffect(() => {
+    if (!sceneAnimPlaying) return;
+    const baseAnim = sceneAnimRef.current;
+    const baseArms = armaturesRef.current.map((a) => cloneArmatureData(a));
+    const duration = Math.max(0.1, baseAnim.duration);
+    const startWall = performance.now();
+    const startTime = sceneAnimTimeRef.current >= duration && !baseAnim.loop ? 0 : sceneAnimTimeRef.current;
+    let rafId = 0;
+    let lastUiUpdate = 0;
+    let stopped = false;
+
+    const tick = (now: number) => {
+      if (stopped) return;
+      const curAnim = sceneAnimRef.current;
+      const curDuration = Math.max(0.1, curAnim.duration);
+      const elapsed = ((now - startWall) / 1000) * Math.max(0.1, curAnim.speed);
+      const rawT = startTime + elapsed;
+      const t = curAnim.loop
+        ? ((rawT % curDuration) + curDuration) % curDuration
+        : Math.min(curDuration, rawT);
+
+      const evaluated = evaluateSceneAnimation(curAnim, t, baseArms, objects);
+      viewportRef.current?.previewAnimationFrame(evaluated.preview);
+
+      if (now - lastUiUpdate > 65) {
+        lastUiUpdate = now;
+        setSceneAnimTime(t);
+      }
+
+      if (!curAnim.loop && rawT >= curDuration) {
+        setSceneAnimTime(curDuration);
+        setSceneAnimPlaying(false);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [sceneAnimPlaying, objects]);
+
+  const handleToggleSceneAnimPlay = useCallback(() => {
+    setRigPlaying(false);
+    setSceneAnimPlaying((p) => !p);
+  }, []);
+
+  const handleScrubSceneAnimTime = useCallback(
+    (time: number) => {
+      setRigPlaying(false);
+      setSceneAnimPlaying(false);
+      setSceneAnimTime(time);
+      const evaluated = evaluateSceneAnimation(sceneAnimRef.current, time, armaturesRef.current, objects);
+      viewportRef.current?.previewAnimationFrame(evaluated.preview);
+    },
+    [objects]
+  );
+
+  const handleResetSceneAnimPreview = useCallback(() => {
+    setRigPlaying(false);
+    setSceneAnimPlaying(false);
+    setSceneAnimTime(0);
+    viewportRef.current?.resetAnimationPreview();
+    if (activeArmature) {
+      viewportRef.current?.previewArmaturePose(activeArmature);
+    }
+    showToast('Preview animasi dikembalikan ke posisi asal');
+  }, [activeArmature, showToast]);
+
+  const handleKeyframeObject = useCallback(() => {
+    if (!activeObject) return;
+    setSceneAnimPlaying(false);
+    const t = sceneAnimTime;
+    const next = upsertTrackKeyframe(
+      sceneAnimation,
+      'object',
+      activeObject.id,
+      activeObject.name,
+      {
+        time: t,
+        object: {
+          posOffset: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          visible: activeObject.visible,
+        },
+      }
+    );
+    setSceneAnimation(next);
+    showToast(`Keyframe objek "${activeObject.name}" disimpan @ ${t.toFixed(2)}s`);
+  }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
+
+  const handleKeyframeMaterial = useCallback(() => {
+    if (!activeObject) return;
+    setSceneAnimPlaying(false);
+    const t = sceneAnimTime;
+    const next = upsertTrackKeyframe(
+      sceneAnimation,
+      'material',
+      activeObject.id,
+      `${activeObject.name} (Mat)`,
+      {
+        time: t,
+        material: {
+          color: activeObject.color,
+          opacity: activeObject.opacity ?? 1,
+          roughness: activeObject.roughness,
+          metalness: activeObject.metalness,
+        },
+      }
+    );
+    setSceneAnimation(next);
+    showToast(`Keyframe material disimpan @ ${t.toFixed(2)}s`);
+  }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
+
+  const handleKeyframeModifier = useCallback(() => {
+    if (!activeObject) return;
+    setSceneAnimPlaying(false);
+    const t = sceneAnimTime;
+    const next = upsertTrackKeyframe(
+      sceneAnimation,
+      'modifier',
+      activeObject.id,
+      `${activeObject.name} (Mod)`,
+      {
+        time: t,
+        modifier: {
+          smoothFactor: getSmoothModifierConfig(activeObject).factor,
+          shrinkwrapOffset: getShrinkwrapConfig(activeObject).offset,
+        },
+      }
+    );
+    setSceneAnimation(next);
+    showToast(`Keyframe modifier disimpan @ ${t.toFixed(2)}s`);
+  }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
+
+  const handleKeyframeCamera = useCallback(() => {
+    setSceneAnimPlaying(false);
+    const cam = viewportRef.current?.getCameraState();
+    if (!cam) return;
+    const t = sceneAnimTime;
+    const next = upsertTrackKeyframe(
+      sceneAnimation,
+      'camera',
+      'active-camera',
+      'Kamera',
+      {
+        time: t,
+        camera: {
+          position: [...cam.position] as Vec3,
+          target: [...cam.target] as Vec3,
+        },
+      }
+    );
+    setSceneAnimation(next);
+    showToast(`Keyframe kamera disimpan @ ${t.toFixed(2)}s`);
+  }, [sceneAnimation, sceneAnimTime, showToast]);
+
+  const handleKeyframeArmature = useCallback(() => {
+    if (!activeArmature) return;
+    setSceneAnimPlaying(false);
+    const clipId = activeArmature.activeAnimationId ?? activeArmature.animations[0]?.id;
+    if (!clipId) return;
+    const kf = captureArmatureKeyframe(activeArmature, sceneAnimTime);
+    const nextArm: ArmatureData = {
+      ...activeArmature,
+      animations: activeArmature.animations.map((clip) => {
+        if (clip.id !== clipId) return clip;
+        const filtered = clip.keyframes.filter((k) => Math.abs(k.time - kf.time) > 0.03);
+        return {
+          ...clip,
+          duration: Math.max(clip.duration, kf.time),
+          keyframes: [...filtered, kf].sort((a, b) => a.time - b.time),
+        };
+      }),
+    };
+    setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+    if (!sceneAnimation.tracks.some((tr) => tr.kind === 'armature' && tr.targetId === nextArm.id)) {
+      setSceneAnimation((prev) => ({
+        ...prev,
+        tracks: [...prev.tracks, createArmatureClipTrack(nextArm, clipId)],
+      }));
+    }
+    showToast(`Keyframe pose ${nextArm.name} disimpan @ ${kf.time.toFixed(2)}s`);
+  }, [activeArmature, sceneAnimTime, sceneAnimation.tracks, showToast]);
+
+  const handleSelectAnimRigClip = useCallback(
+    (armatureId: string, clipId: string) => {
+      setArmatures((prev) =>
+        prev.map((a) => (a.id === armatureId ? { ...a, activeAnimationId: clipId } : a))
+      );
+      setSceneAnimation((prev) => {
+        const exists = prev.tracks.some((t) => t.kind === 'armature' && t.targetId === armatureId);
+        if (exists) {
+          return {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.kind === 'armature' && t.targetId === armatureId ? { ...t, clipId } : t
+            ),
+          };
+        }
+        const arm = armaturesRef.current.find((a) => a.id === armatureId);
+        if (!arm) return prev;
+        return { ...prev, tracks: [...prev.tracks, createArmatureClipTrack(arm, clipId)] };
+      });
+      setSceneAnimTime(0);
+    },
+    []
+  );
+
+  const handleAddArmatureTrack = useCallback((armatureId: string) => {
+    const arm = armaturesRef.current.find((a) => a.id === armatureId);
+    if (!arm) return;
+    setSceneAnimation((prev) =>
+      prev.tracks.some((t) => t.kind === 'armature' && t.targetId === armatureId)
+        ? prev
+        : { ...prev, tracks: [...prev.tracks, createArmatureClipTrack(arm)] }
+    );
+    showToast(`Track "${arm.name}" ditambahkan ke timeline`);
+  }, [showToast]);
+
+  const handleApplyAnimPreset = useCallback(
+    (preset: 'turntable' | 'bounce' | 'float' | 'materialPulse' | 'cameraOrbit' | 'mannequinWalk') => {
+      setRigPlaying(false);
+      if (preset === 'mannequinWalk') {
+        const existingArm = armaturesRef.current[0];
+        if (existingArm) {
+          const walkClip = existingArm.animations.find((c) => c.name.toLowerCase().includes('walk')) ?? existingArm.animations[0];
+          const clipId = walkClip?.id ?? null;
+          setArmatures((prev) =>
+            prev.map((a) => (a.id === existingArm.id ? { ...a, activeAnimationId: clipId } : a))
+          );
+          setSceneAnimation((prev) => ({
+            ...prev,
+            loop: true,
+            duration: Math.max(prev.duration, walkClip?.duration ?? 2.0),
+            tracks: [
+              ...prev.tracks.filter((t) => !(t.kind === 'armature' && t.targetId === existingArm.id)),
+              createArmatureClipTrack(existingArm, clipId),
+            ],
+          }));
+          setSceneAnimTime(0);
+          setSceneAnimPlaying(true);
+          showToast(`Memutar animasi ${walkClip?.name ?? 'Walk'}`);
+          return;
+        }
+        // Spawn a fresh mannequin + walk animation right away!
+        const id = `obj-mannequin-${Date.now()}`;
+        const arm = createHumanoidArmature(`rig-${Date.now()}`, 'Humanoid Rig 1');
+        const walkClip = arm.animations.find((c) => c.name.toLowerCase().includes('walk')) ?? arm.animations[0];
+        arm.activeAnimationId = walkClip?.id ?? null;
+        const mesh = createHumanoidMannequinMesh();
+        const weights = computeAutoSkinWeights(mesh, arm, 2.2);
+        const newObj: SceneObject = {
+          id,
+          name: `Mannequin ${objects.length + 1}`,
+          color: '#cbd5e1',
+          visible: true,
+          roughness: 0.55,
+          metalness: 0.08,
+          opacity: 1,
+          smoothShading: true,
+          mirror: {
+            enabled: false,
+            axisX: true,
+            axisY: false,
+            axisZ: false,
+            mergeCenter: true,
+            mergeThreshold: 0.01,
+            bisect: false,
+            preventCrossing: true,
+            offsetX: 0,
+            offsetY: 0,
+            offsetZ: 0,
+          },
+          armature: {
+            enabled: true,
+            armatureId: arm.id,
+            skinningMode: 'linear',
+            preserveVolume: false,
+            autoWeightFalloff: 2.2,
+            weights,
+          },
+          origin: computeMeshOrigin(mesh),
+          mesh,
+        };
+        setArmatures((prev) => [...prev, arm]);
+        setActiveArmatureId(arm.id);
+        pushHistory([...objects, newObj]);
+        setActiveObjectId(id);
+        setSelectionMode('object');
+        setSceneAnimation((prev) => ({
+          ...prev,
+          loop: true,
+          duration: Math.max(2.0, walkClip?.duration ?? 2.0),
+          tracks: [...prev.tracks, createArmatureClipTrack(arm, arm.activeAnimationId)],
+        }));
+        setSceneAnimTime(0);
+        window.setTimeout(() => {
+          viewportRef.current?.focusActiveObject();
+          setSceneAnimPlaying(true);
+        }, 120);
+        showToast('Mannequin + Animasi Walk aktif!');
+        return;
+      }
+
+      if (preset === 'cameraOrbit') {
+        const cam = viewportRef.current?.getCameraState();
+        const track = createCameraOrbitPreset(activeObject, cam?.position ?? null, Math.max(3, sceneAnimation.duration));
+        setSceneAnimation((prev) => replaceTrackByKindAndTarget(prev, track));
+        setSceneAnimTime(0);
+        setSceneAnimPlaying(true);
+        showToast('Preset Orbit Kamera 360° aktif');
+        return;
+      }
+
+      if (!activeObject) return;
+      const track =
+        preset === 'turntable'
+          ? createObjectTurntablePreset(activeObject, sceneAnimation.duration)
+          : preset === 'bounce'
+          ? createObjectBouncePreset(activeObject, 2.0)
+          : preset === 'float'
+          ? createObjectFloatPreset(activeObject, 3.0)
+          : createMaterialPulsePreset(activeObject, 2.4);
+
+      setSceneAnimation((prev) => replaceTrackByKindAndTarget(prev, track));
+      setSceneAnimTime(0);
+      setSceneAnimPlaying(true);
+      showToast(`Preset "${track.name}" aktif`);
+    },
+    [activeObject, objects, pushHistory, sceneAnimation.duration, showToast]
+  );
+
+  const handleDeleteAnimTrack = useCallback((trackId: string) => {
+    setSceneAnimPlaying(false);
+    setSceneAnimation((prev) => ({
+      ...prev,
+      tracks: prev.tracks.filter((t) => t.id !== trackId),
+    }));
+    viewportRef.current?.resetAnimationPreview();
+    showToast('Track animasi dihapus');
+  }, [showToast]);
+
+  const handleDeleteAnimKeyframe = useCallback((trackId: string, keyframeId: string) => {
+    setSceneAnimation((prev) => deleteTrackKeyframe(prev, trackId, keyframeId));
+    showToast('Keyframe dihapus');
+  }, [showToast]);
+
+  const handleClearAllAnimTracks = useCallback(() => {
+    setSceneAnimPlaying(false);
+    setSceneAnimTime(0);
+    setSceneAnimation((prev) => ({ ...prev, tracks: [] }));
+    viewportRef.current?.resetAnimationPreview();
+    showToast('Semua track timeline dihapus');
+  }, [showToast]);
+
   const handleToggleDrawer = useCallback(
     (tab: DrawerTab) => {
       const nextTab = activeDrawer === tab ? null : tab;
       setActiveDrawer(nextTab);
       if (nextTab) {
         setOpenToolSettings(null);
+      }
+      if (nextTab !== 'rig') {
+        setRigPlaying(false);
+      }
+      if (nextTab !== 'anim') {
+        setSceneAnimPlaying(false);
       }
       if (nextTab === 'paint' && activeObject) {
         // Opening the UV editor is a view-only action; UVs are generated only on explicit request.
@@ -2104,11 +3035,20 @@ export default function App() {
         setEditMirrorPlane(false);
       }
     },
-    [activeDrawer, activeObject, objects, pushHistory, showToast]
+    [activeDrawer, activeObject]
   );
 
   const handleResetScene = useCallback(() => {
     const init = createInitialObjects();
+    setRigPlaying(false);
+    setRigTime(0);
+    setSceneAnimPlaying(false);
+    setSceneAnimTime(0);
+    setSceneAnimation(createDefaultSceneAnimation());
+    viewportRef.current?.resetAnimationPreview();
+    setArmatures([]);
+    setActiveArmatureId(null);
+    setRigSelection(null);
     setBridgeSession(null);
     setLoopCutSession(null);
     setLoopCutPickMode(false);
@@ -2138,6 +3078,8 @@ export default function App() {
         setHistory([cloneSceneObjects(loaded)]); setHistoryIndex(0);
         setBridgeSession(null); setLoopCutSession(null); setLoopCutPickMode(false); setEditMirrorPlane(false);
         setReferenceImages([]);
+        setRigPlaying(false); setRigTime(0); setArmatures([]); setActiveArmatureId(null); setRigSelection(null);
+        setSceneAnimPlaying(false); setSceneAnimTime(0); setSceneAnimation(createDefaultSceneAnimation());
         showToast('OBJ berhasil dibuka');
       } else if (extension === 'zeliya') {
         const project = JSON.parse(fileText) as { format?: string; version?: number; state?: Record<string, any> };
@@ -2167,6 +3109,22 @@ export default function App() {
         if (state.vertexDisplay) setVertexDisplay(state.vertexDisplay); setOpenToolSettings(state.openToolSettings || null);
         setBridgeSession(state.bridgeSession || null); setLoopCutPickMode(Boolean(state.loopCutPickMode));
         setLoopCutSession(state.loopCutSession || null); setEditMirrorPlane(Boolean(state.editMirrorPlane));
+        setRigPlaying(false); setRigTime(0); setRigSelection(null);
+        if (Array.isArray(state.armatures)) {
+          setArmatures(state.armatures);
+          setActiveArmatureId(
+            state.activeArmatureId ?? (state.armatures.length > 0 ? state.armatures[0].id : null)
+          );
+        } else {
+          setArmatures([]);
+          setActiveArmatureId(null);
+        }
+        setSceneAnimPlaying(false); setSceneAnimTime(0);
+        if (state.sceneAnimation && Array.isArray(state.sceneAnimation.tracks)) {
+          setSceneAnimation({ ...createDefaultSceneAnimation(), ...state.sceneAnimation });
+        } else {
+          setSceneAnimation(createDefaultSceneAnimation());
+        }
         const loadedHistory = Array.isArray(state.history) && state.history.length ? state.history : [cloneSceneObjects(loaded)];
         setHistory(loadedHistory); setHistoryIndex(typeof state.historyIndex === 'number' ? Math.min(state.historyIndex, loadedHistory.length - 1) : loadedHistory.length - 1);
         if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
@@ -2194,6 +3152,7 @@ export default function App() {
         materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
+        armatures, activeArmatureId, sceneAnimation,
         history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
       },
     };
@@ -2216,14 +3175,14 @@ export default function App() {
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-    history, historyIndex, projectFingerprint, showToast]);
+    armatures, activeArmatureId, sceneAnimation, history, historyIndex, projectFingerprint, showToast]);
 
   const handleExportObj = useCallback(() => {
     const exportList = objects
       .filter((o) => o.visible)
       .map((o) => ({
         name: o.name,
-        mesh: evaluateObjectModifiers(o, objects).mesh,
+        mesh: evaluateObjectModifiers(o, objects, undefined, armatures).mesh,
       }));
     const objContent = exportMeshesToOBJ(exportList);
     const blob = new Blob([objContent], { type: 'text/plain;charset=utf-8' });
@@ -2236,7 +3195,7 @@ export default function App() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast('File OBJ berhasil diunduh');
-  }, [objects, showToast]);
+  }, [objects, armatures, showToast]);
 
   const activeModifierCount = useMemo(() => {
     if (!activeObject) return 0;
@@ -2244,7 +3203,8 @@ export default function App() {
       (activeObject.mirror.enabled ? 1 : 0) +
       (getSubdivideConfig(activeObject).enabled ? 1 : 0) +
       (getSmoothModifierConfig(activeObject).enabled ? 1 : 0) +
-      (getShrinkwrapConfig(activeObject).enabled ? 1 : 0)
+      (getShrinkwrapConfig(activeObject).enabled ? 1 : 0) +
+      (getArmatureModifierConfig(activeObject).enabled ? 1 : 0)
     );
   }, [activeObject]);
 
@@ -2332,6 +3292,13 @@ export default function App() {
           onCommitMirrorOffset={handleCommitMirrorOffset}
           onCommitTexture={handleCommitTexture}
           onDrawObject={handleDrawObject}
+          armatures={armatures}
+          activeArmatureId={activeArmatureId}
+          rigMode={activeDrawer === 'rig'}
+          rigSelection={rigSelection}
+          onSelectRig={setRigSelection}
+          onLiveArmatureChange={handleLiveArmatureChange}
+          onCommitArmatureChange={handleCommitArmatureChange}
         />
 
         {drawMode && (
@@ -2354,6 +3321,18 @@ export default function App() {
           <div className="pointer-events-none absolute top-2.5 left-3 z-10 text-xs font-medium text-slate-300 font-mono-num">
             {editMirrorPlane
               ? 'Geser Bidang Mirror · Seret panah gizmo 3D'
+              : activeDrawer === 'rig'
+              ? activeArmature
+                ? rigSelection?.kind === 'bone'
+                  ? `Rig Pose · Bone: ${activeArmature.bones.find((b) => b.id === rigSelection.boneId)?.name ?? rigSelection.boneId}`
+                  : rigSelection?.kind === 'ikTarget'
+                  ? `Rig IK · Target: ${activeArmature.ikChains.find((c) => c.id === rigSelection.ikId)?.name ?? rigSelection.ikId}`
+                  : rigSelection?.kind === 'ikPole'
+                  ? `Rig IK · Pole: ${activeArmature.ikChains.find((c) => c.id === rigSelection.ikId)?.name ?? rigSelection.ikId}`
+                  : `Rig Mode · ${activeArmature.name} · Ketuk bone/IK`
+                : 'Rig Mode · Buat Humanoid Preset atau Mannequin'
+              : activeDrawer === 'anim'
+              ? `${sceneAnimPlaying ? '▶ Animasi Berjalan' : 'Timeline Animasi'} · ${sceneAnimTime.toFixed(2)}s / ${sceneAnimation.duration.toFixed(1)}s`
               : loopCutPickMode
               ? 'Loop Cut · Ketuk Edge yang ingin dipotong'
               : paintSettings.enabled
@@ -2482,6 +3461,8 @@ export default function App() {
         materialWorkspaceOpen={materialWorkspaceOpen}
         onOpenMaterialWorkspace={() => { setActiveDrawer(null); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
         activeModifierCount={activeModifierCount}
+        armatureCount={armatures.length}
+        animTrackCount={sceneAnimation.tracks.length}
         paintEnabled={paintSettings.enabled}
         refCount={referenceImages.length}
         hasSelection={hasSelection}
@@ -2600,6 +3581,8 @@ export default function App() {
         onToggleDrawer={handleToggleDrawer}
         onCloseDrawer={() => {
           setActiveDrawer(null);
+          setRigPlaying(false);
+          setSceneAnimPlaying(false);
           setEditMirrorPlane(false);
           setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
         }}
@@ -2667,6 +3650,55 @@ export default function App() {
             onUpdateVertexDisplay={(patch) =>
               setVertexDisplay((prev) => ({ ...prev, ...patch }))
             }
+            armatures={armatures}
+            activeArmatureId={activeArmatureId}
+            rigSelection={rigSelection}
+            rigPlaying={rigPlaying}
+            rigTime={rigTime}
+            onUpdateArmatureMod={handleUpdateArmatureMod}
+            onApplyArmatureMod={handleApplyArmatureMod}
+            onSelectArmature={(id) => {
+              setRigPlaying(false);
+              setActiveArmatureId(id);
+              setRigSelection(null);
+            }}
+            onCreateHumanoid={handleCreateHumanoid}
+            onSpawnRiggedMannequin={handleSpawnRiggedMannequin}
+            onDeleteArmature={handleDeleteArmature}
+            onUpdateArmature={handleUpdateArmature}
+            onBindArmatureToActive={handleBindArmatureToActive}
+            onResetPose={handleResetPose}
+            onSnapIKToPose={handleSnapIKToPose}
+            onSelectRig={setRigSelection}
+            onAddChildBone={handleAddChildBone}
+            onToggleRigPlay={handleToggleRigPlay}
+            onScrubRigTime={handleScrubRigTime}
+            onSelectRigClip={handleSelectRigClip}
+            onAddRigKeyframe={handleAddRigKeyframe}
+            onDeleteRigKeyframe={handleDeleteRigKeyframe}
+            onCreateNewRigClip={handleCreateNewRigClip}
+            sceneAnimation={sceneAnimation}
+            sceneAnimPlaying={sceneAnimPlaying}
+            sceneAnimTime={sceneAnimTime}
+            onUpdateSceneAnimation={setSceneAnimation}
+            onToggleSceneAnimPlay={handleToggleSceneAnimPlay}
+            onScrubSceneAnimTime={handleScrubSceneAnimTime}
+            onResetSceneAnimPreview={handleResetSceneAnimPreview}
+            onKeyframeObject={handleKeyframeObject}
+            onKeyframeMaterial={handleKeyframeMaterial}
+            onKeyframeModifier={handleKeyframeModifier}
+            onKeyframeCamera={handleKeyframeCamera}
+            onKeyframeArmature={handleKeyframeArmature}
+            onSelectAnimRigClip={handleSelectAnimRigClip}
+            onAddArmatureTrack={handleAddArmatureTrack}
+            onOpenRigTabFromAnim={() => {
+              setSceneAnimPlaying(false);
+              setActiveDrawer('rig');
+            }}
+            onApplyAnimPreset={handleApplyAnimPreset}
+            onDeleteAnimTrack={handleDeleteAnimTrack}
+            onDeleteAnimKeyframe={handleDeleteAnimKeyframe}
+            onClearAllAnimTracks={handleClearAllAnimTracks}
           />
         )}
       </BottomDock>

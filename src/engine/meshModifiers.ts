@@ -1,7 +1,9 @@
 import { computeFaceCentroid, getEdgeMap, getVertMap } from './meshOps';
 import { applyMirrorModifierWithOrigins, MirrorEvalResult } from './mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from './primitives';
+import { applyArmatureModifier, getArmatureModifierConfig } from './rigging';
 import {
+  ArmatureData,
   EdgeKey,
   MeshData,
   MeshFace,
@@ -511,6 +513,20 @@ function normalizeVec3Safe(x: number, y: number, z: number): Vec3 {
   return [x * inv, y * inv, z * inv];
 }
 
+const INSIDE_RAY_DIRECTIONS: Vec3[] = [
+  normalizeVec3Safe(0.812381, 0.331217, 0.479113),
+  normalizeVec3Safe(-0.413719, 0.871243, -0.264197),
+  normalizeVec3Safe(0.291847, -0.461923, -0.837183),
+];
+
+export interface ShrinkwrapSurface {
+  triangles: ShrinkwrapTriangle[];
+  vertNorms: Map<number, Vec3>;
+  edgeNorms: Map<EdgeKey, Vec3>;
+  closed: boolean;
+  scale: number;
+}
+
 function isClosedTriangleSurface(mesh: MeshData): boolean {
   const edgeUse = new Map<EdgeKey, number>();
   for (const face of mesh.faces) {
@@ -563,19 +579,24 @@ function isPointInsideTriangleSurface(
   return intersections % 2 === 1;
 }
 
+function isPointInsideTriangleSurfaceRobust(
+  point: Vec3,
+  triangles: ShrinkwrapTriangle[]
+): boolean {
+  const v0 = isPointInsideTriangleSurface(point, triangles, INSIDE_RAY_DIRECTIONS[0]);
+  const v1 = isPointInsideTriangleSurface(point, triangles, INSIDE_RAY_DIRECTIONS[1]);
+  if (v0 === v1) return v0;
+  return isPointInsideTriangleSurface(point, triangles, INSIDE_RAY_DIRECTIONS[2]);
+}
+
 function resolveOutwardNormal(
   point: Vec3,
   normal: Vec3,
   triangles: ShrinkwrapTriangle[],
-  closedSurface: boolean
+  closedSurface: boolean,
+  scale: number
 ): Vec3 {
   if (!closedSurface) return normal;
-  const scale = triangles.reduce((max, tri) => Math.max(
-    max,
-    tri.maxX - tri.minX,
-    tri.maxY - tri.minY,
-    tri.maxZ - tri.minZ
-  ), 1);
   const epsilon = Math.max(1e-7, scale * 1e-5);
   const plus: Vec3 = [
     point[0] + normal[0] * epsilon,
@@ -587,29 +608,30 @@ function resolveOutwardNormal(
     point[1] - normal[1] * epsilon,
     point[2] - normal[2] * epsilon,
   ];
-  const direction: Vec3 = [0.812381, 0.331217, 0.479113];
-  const plusInside = isPointInsideTriangleSurface(plus, triangles, direction);
-  const minusInside = isPointInsideTriangleSurface(minus, triangles, direction);
+  const plusInside = isPointInsideTriangleSurfaceRobust(plus, triangles);
+  const minusInside = isPointInsideTriangleSurfaceRobust(minus, triangles);
   return plusInside && !minusInside
     ? [-normal[0], -normal[1], -normal[2]]
     : normal;
 }
 
-export function applyShrinkwrapModifier(
-  mesh: MeshData,
-  targetMesh: MeshData | null | undefined,
-  config?: ShrinkwrapModifierConfig
-): MeshData {
-  if (!config || !config.enabled || !targetMesh || targetMesh.faces.length === 0) {
-    return mesh;
-  }
+export function buildShrinkwrapSurface(
+  targetMesh: MeshData | null | undefined
+): ShrinkwrapSurface | null {
+  if (!targetMesh || targetMesh.faces.length === 0) return null;
 
   const targetVerts = getVertMap(targetMesh);
   const triangles: ShrinkwrapTriangle[] = [];
   const vertNormAccum = new Map<number, [number, number, number]>();
   const edgeNormAccum = new Map<EdgeKey, [number, number, number]>();
 
-  const addAccum = <K,>(map: Map<K, [number, number, number]>, key: K, nx: number, ny: number, nz: number) => {
+  const addAccum = <K,>(
+    map: Map<K, [number, number, number]>,
+    key: K,
+    nx: number,
+    ny: number,
+    nz: number
+  ) => {
     const existing = map.get(key);
     if (existing) {
       existing[0] += nx;
@@ -620,6 +642,7 @@ export function applyShrinkwrapModifier(
     }
   };
 
+  let scale = 1;
   for (const face of targetMesh.faces) {
     const ids = face.vertIds;
     if (ids.length < 3) continue;
@@ -679,6 +702,14 @@ export function applyShrinkwrapModifier(
       addAccum(edgeNormAccum, makeEdgeKey(idB, idC), nx, ny, nz);
       addAccum(edgeNormAccum, makeEdgeKey(idC, idA), nx, ny, nz);
 
+      const minX = Math.min(ax, bx, cx);
+      const minY = Math.min(ay, by, cy);
+      const minZ = Math.min(az, bz, cz);
+      const maxX = Math.max(ax, bx, cx);
+      const maxY = Math.max(ay, by, cy);
+      const maxZ = Math.max(az, bz, cz);
+      scale = Math.max(scale, maxX - minX, maxY - minY, maxZ - minZ);
+
       triangles.push({
         ax,
         ay,
@@ -689,12 +720,12 @@ export function applyShrinkwrapModifier(
         cx,
         cy,
         cz,
-        minX: Math.min(ax, bx, cx),
-        minY: Math.min(ay, by, cy),
-        minZ: Math.min(az, bz, cz),
-        maxX: Math.max(ax, bx, cx),
-        maxY: Math.max(ay, by, cy),
-        maxZ: Math.max(az, bz, cz),
+        minX,
+        minY,
+        minZ,
+        maxX,
+        maxY,
+        maxZ,
         idA,
         idB,
         idC,
@@ -705,7 +736,7 @@ export function applyShrinkwrapModifier(
     }
   }
 
-  if (triangles.length === 0) return mesh;
+  if (triangles.length === 0) return null;
 
   const vertNorms = new Map<number, Vec3>();
   for (const [vid, acc] of vertNormAccum.entries()) {
@@ -716,177 +747,382 @@ export function applyShrinkwrapModifier(
     edgeNorms.set(ek, normalizeVec3Safe(acc[0], acc[1], acc[2]));
   }
 
+  return {
+    triangles,
+    vertNorms,
+    edgeNorms,
+    closed: isClosedTriangleSurface(targetMesh),
+    scale,
+  };
+}
+
+interface ClosestSurfaceHit {
+  qx: number;
+  qy: number;
+  qz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  distSq: number;
+}
+
+function findClosestPointOnSurface(
+  px: number,
+  py: number,
+  pz: number,
+  surface: ShrinkwrapSurface
+): ClosestSurfaceHit | null {
+  const { triangles, vertNorms, edgeNorms } = surface;
+  let bestDistSq = Infinity;
+  let bestQx = px;
+  let bestQy = py;
+  let bestQz = pz;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+
+  for (let tIdx = 0; tIdx < triangles.length; tIdx++) {
+    const tri = triangles[tIdx];
+
+    // Fast AABB squared-distance rejection
+    const dxBox = px < tri.minX ? tri.minX - px : px > tri.maxX ? px - tri.maxX : 0;
+    const dyBox = py < tri.minY ? tri.minY - py : py > tri.maxY ? py - tri.maxY : 0;
+    const dzBox = pz < tri.minZ ? tri.minZ - pz : pz > tri.maxZ ? pz - tri.maxZ : 0;
+    if (dxBox * dxBox + dyBox * dyBox + dzBox * dzBox >= bestDistSq) {
+      continue;
+    }
+
+    const abx = tri.bx - tri.ax;
+    const aby = tri.by - tri.ay;
+    const abz = tri.bz - tri.az;
+    const acx = tri.cx - tri.ax;
+    const acy = tri.cy - tri.ay;
+    const acz = tri.cz - tri.az;
+
+    // Closest point on triangle (Ericson Voronoi region test)
+    const apx = px - tri.ax;
+    const apy = py - tri.ay;
+    const apz = pz - tri.az;
+    const d1 = abx * apx + aby * apy + abz * apz;
+    const d2 = acx * apx + acy * apy + acz * apz;
+
+    let qx: number;
+    let qy: number;
+    let qz: number;
+    let pNorm: Vec3 | undefined;
+
+    if (d1 <= 0 && d2 <= 0) {
+      qx = tri.ax;
+      qy = tri.ay;
+      qz = tri.az;
+      pNorm = vertNorms.get(tri.idA);
+    } else {
+      const bpx = px - tri.bx;
+      const bpy = py - tri.by;
+      const bpz = pz - tri.bz;
+      const d3 = abx * bpx + aby * bpy + abz * bpz;
+      const d4 = acx * bpx + acy * bpy + acz * bpz;
+
+      if (d3 >= 0 && d4 <= d3) {
+        qx = tri.bx;
+        qy = tri.by;
+        qz = tri.bz;
+        pNorm = vertNorms.get(tri.idB);
+      } else {
+        const vc = d1 * d4 - d3 * d2;
+        if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+          const v = d1 / (d1 - d3);
+          qx = tri.ax + v * abx;
+          qy = tri.ay + v * aby;
+          qz = tri.az + v * abz;
+          pNorm = edgeNorms.get(makeEdgeKey(tri.idA, tri.idB));
+        } else {
+          const cpx = px - tri.cx;
+          const cpy = py - tri.cy;
+          const cpz = pz - tri.cz;
+          const d5 = abx * cpx + aby * cpy + abz * cpz;
+          const d6 = acx * cpx + acy * cpy + acz * cpz;
+
+          if (d6 >= 0 && d5 <= d6) {
+            qx = tri.cx;
+            qy = tri.cy;
+            qz = tri.cz;
+            pNorm = vertNorms.get(tri.idC);
+          } else {
+            const vb = d5 * d2 - d1 * d6;
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+              const w = d2 / (d2 - d6);
+              qx = tri.ax + w * acx;
+              qy = tri.ay + w * acy;
+              qz = tri.az + w * acz;
+              pNorm = edgeNorms.get(makeEdgeKey(tri.idC, tri.idA));
+            } else {
+              const va = d3 * d6 - d5 * d4;
+              if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+                const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+                qx = tri.bx + w * (tri.cx - tri.bx);
+                qy = tri.by + w * (tri.cy - tri.by);
+                qz = tri.bz + w * (tri.cz - tri.bz);
+                pNorm = edgeNorms.get(makeEdgeKey(tri.idB, tri.idC));
+              } else {
+                const denom = 1 / (va + vb + vc);
+                const v = vb * denom;
+                const w = vc * denom;
+                qx = tri.ax + abx * v + acx * w;
+                qy = tri.ay + aby * v + acy * w;
+                qz = tri.az + abz * v + acz * w;
+                pNorm = [tri.nx, tri.ny, tri.nz];
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const dx = px - qx;
+    const dy = py - qy;
+    const dz = pz - qz;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestQx = qx;
+      bestQy = qy;
+      bestQz = qz;
+      const resolved = pNorm ?? [tri.nx, tri.ny, tri.nz];
+      bestNx = resolved[0];
+      bestNy = resolved[1];
+      bestNz = resolved[2];
+    }
+  }
+
+  if (bestDistSq === Infinity) return null;
+  const n = normalizeVec3Safe(bestNx, bestNy, bestNz);
+  return {
+    qx: bestQx,
+    qy: bestQy,
+    qz: bestQz,
+    nx: n[0],
+    ny: n[1],
+    nz: n[2],
+    distSq: bestDistSq,
+  };
+}
+
+function raySegmentIntersectSurface(
+  from: Vec3,
+  to: Vec3,
+  surface: ShrinkwrapSurface
+): { t: number; hitPos: Vec3; normal: Vec3 } | null {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dz = to[2] - from[2];
+  const segLenSq = dx * dx + dy * dy + dz * dz;
+  if (segLenSq < 1e-12) return null;
+
+  const eps = 1e-7;
+  let bestT = Infinity;
+  let bestTri: ShrinkwrapTriangle | null = null;
+
+  for (let i = 0; i < surface.triangles.length; i++) {
+    const tri = surface.triangles[i];
+    const e1x = tri.bx - tri.ax;
+    const e1y = tri.by - tri.ay;
+    const e1z = tri.bz - tri.az;
+    const e2x = tri.cx - tri.ax;
+    const e2y = tri.cy - tri.ay;
+    const e2z = tri.cz - tri.az;
+    const hx = dy * e2z - dz * e2y;
+    const hy = dz * e2x - dx * e2z;
+    const hz = dx * e2y - dy * e2x;
+    const det = e1x * hx + e1y * hy + e1z * hz;
+    if (Math.abs(det) < 1e-10) continue;
+
+    const invDet = 1 / det;
+    const sx = from[0] - tri.ax;
+    const sy = from[1] - tri.ay;
+    const sz = from[2] - tri.az;
+    const u = invDet * (sx * hx + sy * hy + sz * hz);
+    if (u < -eps || u > 1 + eps) continue;
+
+    const qx = sy * e1z - sz * e1y;
+    const qy = sz * e1x - sx * e1z;
+    const qz = sx * e1y - sy * e1x;
+    const v = invDet * (dx * qx + dy * qy + dz * qz);
+    if (v < -eps || u + v > 1 + eps) continue;
+
+    const t = invDet * (e2x * qx + e2y * qy + e2z * qz);
+    if (t >= -eps && t <= 1 + eps && t < bestT) {
+      bestT = Math.max(0, Math.min(1, t));
+      bestTri = tri;
+    }
+  }
+
+  if (!bestTri) return null;
+  const hitPos: Vec3 = [
+    from[0] + dx * bestT,
+    from[1] + dy * bestT,
+    from[2] + dz * bestT,
+  ];
+  const outward = resolveOutwardNormal(
+    hitPos,
+    normalizeVec3Safe(bestTri.nx, bestTri.ny, bestTri.nz),
+    surface.triangles,
+    surface.closed,
+    surface.scale
+  );
+  // Only block rays moving from outside toward inside (opposite the outward normal)
+  if (dx * outward[0] + dy * outward[1] + dz * outward[2] > 1e-6) {
+    return null;
+  }
+  return { t: bestT, hitPos, normal: outward };
+}
+
+/**
+ * Prevents a moving vertex from penetrating or tunneling through a Shrinkwrap
+ * target surface in `outside` mode. When a drag crosses from outside to inside,
+ * it stops at the entry face and slides tangentially so it never jumps to the
+ * opposite side of the target mesh.
+ */
+export function clampVertexShrinkwrapOutside(
+  beforePos: Vec3,
+  candidatePos: Vec3,
+  surface: ShrinkwrapSurface | null | undefined,
+  offset: number
+): Vec3 {
+  if (!surface) return candidatePos;
+  const clearance = Math.max(0, Number.isFinite(offset) ? offset : 0);
+
+  // 1. Check segment entry crossing first so fast drags cannot jump to the far side
+  const entry = raySegmentIntersectSurface(beforePos, candidatePos, surface);
+  if (entry) {
+    const n = entry.normal;
+    const rx = candidatePos[0] - entry.hitPos[0];
+    const ry = candidatePos[1] - entry.hitPos[1];
+    const rz = candidatePos[2] - entry.hitPos[2];
+    const rDotN = rx * n[0] + ry * n[1] + rz * n[2];
+    const slid: Vec3 = [
+      entry.hitPos[0] + (rx - rDotN * n[0]) + n[0] * clearance,
+      entry.hitPos[1] + (ry - rDotN * n[1]) + n[1] * clearance,
+      entry.hitPos[2] + (rz - rDotN * n[2]) + n[2] * clearance,
+    ];
+    const slidInside = surface.closed
+      ? isPointInsideTriangleSurfaceRobust(slid, surface.triangles)
+      : false;
+    if (!slidInside) {
+      const slidClosest = findClosestPointOnSurface(slid[0], slid[1], slid[2], surface);
+      if (
+        !slidClosest ||
+        slidClosest.distSq >= Math.max(0, clearance - 1e-4) * Math.max(0, clearance - 1e-4)
+      ) {
+        return slid;
+      }
+    }
+    return [
+      entry.hitPos[0] + n[0] * clearance,
+      entry.hitPos[1] + n[1] * clearance,
+      entry.hitPos[2] + n[2] * clearance,
+    ];
+  }
+
+  // 2. Fallback for vertices already inside or entering the offset shell smoothly
+  const closest = findClosestPointOnSurface(
+    candidatePos[0],
+    candidatePos[1],
+    candidatePos[2],
+    surface
+  );
+  if (!closest) return candidatePos;
+
+  const outward = resolveOutwardNormal(
+    [closest.qx, closest.qy, closest.qz],
+    [closest.nx, closest.ny, closest.nz],
+    surface.triangles,
+    surface.closed,
+    surface.scale
+  );
+  const isInside = surface.closed
+    ? isPointInsideTriangleSurfaceRobust(candidatePos, surface.triangles)
+    : (candidatePos[0] - closest.qx) * outward[0] +
+        (candidatePos[1] - closest.qy) * outward[1] +
+        (candidatePos[2] - closest.qz) * outward[2] < 0;
+
+  if (isInside || closest.distSq < clearance * clearance) {
+    return [
+      closest.qx + outward[0] * clearance,
+      closest.qy + outward[1] * clearance,
+      closest.qz + outward[2] * clearance,
+    ];
+  }
+  return candidatePos;
+}
+
+export function applyShrinkwrapModifier(
+  mesh: MeshData,
+  targetMesh: MeshData | null | undefined,
+  config?: ShrinkwrapModifierConfig
+): MeshData {
+  if (!config || !config.enabled || !targetMesh || targetMesh.faces.length === 0) {
+    return mesh;
+  }
+
+  const surface = buildShrinkwrapSurface(targetMesh);
+  if (!surface) return mesh;
+
   const working = cloneMeshData(mesh);
   const offset = Number.isFinite(config.offset) ? config.offset : 0;
-  const closedTarget = isClosedTriangleSurface(targetMesh);
-  const insideRayDirection = normalizeVec3Safe(0.812381, 0.331217, 0.479113);
 
   for (const vert of working.vertices) {
     const px = vert.pos[0];
     const py = vert.pos[1];
     const pz = vert.pos[2];
 
-    let bestDistSq = Infinity;
-    let bestQx = px;
-    let bestQy = py;
-    let bestQz = pz;
-    let bestNx = 0;
-    let bestNy = 1;
-    let bestNz = 0;
-
-    for (let tIdx = 0; tIdx < triangles.length; tIdx++) {
-      const tri = triangles[tIdx];
-
-      // Fast AABB squared-distance rejection
-      const dxBox = px < tri.minX ? tri.minX - px : px > tri.maxX ? px - tri.maxX : 0;
-      const dyBox = py < tri.minY ? tri.minY - py : py > tri.maxY ? py - tri.maxY : 0;
-      const dzBox = pz < tri.minZ ? tri.minZ - pz : pz > tri.maxZ ? pz - tri.maxZ : 0;
-      if (dxBox * dxBox + dyBox * dyBox + dzBox * dzBox >= bestDistSq) {
-        continue;
-      }
-
-      const abx = tri.bx - tri.ax;
-      const aby = tri.by - tri.ay;
-      const abz = tri.bz - tri.az;
-      const acx = tri.cx - tri.ax;
-      const acy = tri.cy - tri.ay;
-      const acz = tri.cz - tri.az;
-
-      // Closest point on triangle (Ericson Voronoi region test)
-      const apx = px - tri.ax;
-      const apy = py - tri.ay;
-      const apz = pz - tri.az;
-      const d1 = abx * apx + aby * apy + abz * apz;
-      const d2 = acx * apx + acy * apy + acz * apz;
-
-      let qx: number;
-      let qy: number;
-      let qz: number;
-      let pNorm: Vec3 | undefined;
-
-      if (d1 <= 0 && d2 <= 0) {
-        qx = tri.ax;
-        qy = tri.ay;
-        qz = tri.az;
-        pNorm = vertNorms.get(tri.idA);
-      } else {
-        const bpx = px - tri.bx;
-        const bpy = py - tri.by;
-        const bpz = pz - tri.bz;
-        const d3 = abx * bpx + aby * bpy + abz * bpz;
-        const d4 = acx * bpx + acy * bpy + acz * bpz;
-
-        if (d3 >= 0 && d4 <= d3) {
-          qx = tri.bx;
-          qy = tri.by;
-          qz = tri.bz;
-          pNorm = vertNorms.get(tri.idB);
-        } else {
-          const vc = d1 * d4 - d3 * d2;
-          if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-            const v = d1 / (d1 - d3);
-            qx = tri.ax + v * abx;
-            qy = tri.ay + v * aby;
-            qz = tri.az + v * abz;
-            pNorm = edgeNorms.get(makeEdgeKey(tri.idA, tri.idB));
-          } else {
-            const cpx = px - tri.cx;
-            const cpy = py - tri.cy;
-            const cpz = pz - tri.cz;
-            const d5 = abx * cpx + aby * cpy + abz * cpz;
-            const d6 = acx * cpx + acy * cpy + acz * cpz;
-
-            if (d6 >= 0 && d5 <= d6) {
-              qx = tri.cx;
-              qy = tri.cy;
-              qz = tri.cz;
-              pNorm = vertNorms.get(tri.idC);
-            } else {
-              const vb = d5 * d2 - d1 * d6;
-              if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-                const w = d2 / (d2 - d6);
-                qx = tri.ax + w * acx;
-                qy = tri.ay + w * acy;
-                qz = tri.az + w * acz;
-                pNorm = edgeNorms.get(makeEdgeKey(tri.idC, tri.idA));
-              } else {
-                const va = d3 * d6 - d5 * d4;
-                if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-                  const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-                  qx = tri.bx + w * (tri.cx - tri.bx);
-                  qy = tri.by + w * (tri.cy - tri.by);
-                  qz = tri.bz + w * (tri.cz - tri.bz);
-                  pNorm = edgeNorms.get(makeEdgeKey(tri.idB, tri.idC));
-                } else {
-                  const denom = 1 / (va + vb + vc);
-                  const v = vb * denom;
-                  const w = vc * denom;
-                  qx = tri.ax + abx * v + acx * w;
-                  qy = tri.ay + aby * v + acy * w;
-                  qz = tri.az + abz * v + acz * w;
-                  pNorm = [tri.nx, tri.ny, tri.nz];
-                }
-              }
-            }
-          }
-        }
-      }
-
-      const dx = px - qx;
-      const dy = py - qy;
-      const dz = pz - qz;
-      const distSq = dx * dx + dy * dy + dz * dz;
-      if (distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestQx = qx;
-        bestQy = qy;
-        bestQz = qz;
-        const resolved = pNorm ?? [tri.nx, tri.ny, tri.nz];
-        bestNx = resolved[0];
-        bestNy = resolved[1];
-        bestNz = resolved[2];
-      }
-    }
-
-    if (bestDistSq === Infinity) continue;
+    const best = findClosestPointOnSurface(px, py, pz, surface);
+    if (!best) continue;
 
     if (config.mode === 'outside') {
-      const closestNormal = normalizeVec3Safe(bestNx, bestNy, bestNz);
       const outwardNormal = resolveOutwardNormal(
-        [bestQx, bestQy, bestQz],
-        closestNormal,
-        triangles,
-        closedTarget
+        [best.qx, best.qy, best.qz],
+        [best.nx, best.ny, best.nz],
+        surface.triangles,
+        surface.closed,
+        surface.scale
       );
-      const isInside = closedTarget
-        ? isPointInsideTriangleSurface([px, py, pz], triangles, insideRayDirection)
-        : (px - bestQx) * outwardNormal[0] +
-            (py - bestQy) * outwardNormal[1] +
-            (pz - bestQz) * outwardNormal[2] < 0;
+      const isInside = surface.closed
+        ? isPointInsideTriangleSurfaceRobust([px, py, pz], surface.triangles)
+        : (px - best.qx) * outwardNormal[0] +
+            (py - best.qy) * outwardNormal[1] +
+            (pz - best.qz) * outwardNormal[2] < 0;
+      const clearance = Math.max(0, offset);
 
-      // Outside mode is a one-sided collision constraint: vertices already
-      // outside remain untouched; vertices inside are pushed to the exterior.
-      if (isInside) {
-        const clearance = Math.max(0, offset);
+      // Outside mode is a one-sided collision constraint: vertices outside the
+      // clearance shell remain untouched; vertices inside or too close are pushed out.
+      if (isInside || best.distSq < clearance * clearance) {
         vert.pos = [
-          bestQx + outwardNormal[0] * clearance,
-          bestQy + outwardNormal[1] * clearance,
-          bestQz + outwardNormal[2] * clearance,
+          best.qx + outwardNormal[0] * clearance,
+          best.qy + outwardNormal[1] * clearance,
+          best.qz + outwardNormal[2] * clearance,
         ];
       }
     } else if (config.mode === 'outsideSurface') {
+      const outwardNormal = resolveOutwardNormal(
+        [best.qx, best.qy, best.qz],
+        [best.nx, best.ny, best.nz],
+        surface.triangles,
+        surface.closed,
+        surface.scale
+      );
       const d = Math.abs(offset);
       vert.pos = [
-        bestQx + bestNx * d,
-        bestQy + bestNy * d,
-        bestQz + bestNz * d,
+        best.qx + outwardNormal[0] * d,
+        best.qy + outwardNormal[1] * d,
+        best.qz + outwardNormal[2] * d,
       ];
     } else {
       // 'onSurface'
       vert.pos = [
-        bestQx + bestNx * offset,
-        bestQy + bestNy * offset,
-        bestQz + bestNz * offset,
+        best.qx + best.nx * offset,
+        best.qy + best.ny * offset,
+        best.qz + best.nz * offset,
       ];
     }
   }
@@ -896,18 +1132,24 @@ export function applyShrinkwrapModifier(
 
 export interface EvaluatedModifierStack {
   mesh: MeshData;
+  preArmatureMesh: MeshData;
   mirrorEval: MirrorEvalResult | null;
+  shrinkwrapCageMesh: MeshData | null;
+  shrinkwrapTargetMesh: MeshData | null;
   hasMirror: boolean;
   hasSubdivide: boolean;
   hasSmooth: boolean;
   hasShrinkwrap: boolean;
+  hasArmature: boolean;
+  armatureId: string | null;
   hasPostMirrorModifiers: boolean;
 }
 
 export function evaluateObjectModifiers(
   obj: SceneObject,
   allObjects?: SceneObject[],
-  visitedIds?: Set<string>
+  visitedIds?: Set<string>,
+  armatures?: ArmatureData[]
 ): EvaluatedModifierStack {
   const hasMirror = Boolean(
     obj.mirror.enabled && (obj.mirror.axisX || obj.mirror.axisY || obj.mirror.axisZ)
@@ -917,7 +1159,8 @@ export function evaluateObjectModifiers(
     ? applyMirrorModifierWithOrigins(obj.mesh, obj.mirror, objOrigin)
     : null;
 
-  let currentMesh = mirrorEval ? mirrorEval.mesh : obj.mesh;
+  const cageBaseMesh = mirrorEval ? mirrorEval.mesh : obj.mesh;
+  let currentMesh = cageBaseMesh;
 
   const subCfg = getSubdivideConfig(obj);
   const hasSubdivide = subCfg.enabled && subCfg.levels > 0;
@@ -933,6 +1176,8 @@ export function evaluateObjectModifiers(
 
   const shrinkCfg = getShrinkwrapConfig(obj);
   let hasShrinkwrap = false;
+  let shrinkwrapCageMesh: MeshData | null = null;
+  let shrinkwrapTargetMesh: MeshData | null = null;
   if (
     shrinkCfg.enabled &&
     shrinkCfg.targetObjectId &&
@@ -945,20 +1190,43 @@ export function evaluateObjectModifiers(
       if (targetObj) {
         const nextVisited = new Set(visited);
         nextVisited.add(targetObj.id);
-        const targetEval = evaluateObjectModifiers(targetObj, allObjects, nextVisited);
+        const targetEval = evaluateObjectModifiers(targetObj, allObjects, nextVisited, armatures);
+        shrinkwrapTargetMesh = targetEval.mesh;
         currentMesh = applyShrinkwrapModifier(currentMesh, targetEval.mesh, shrinkCfg);
+        shrinkwrapCageMesh =
+          hasSubdivide || hasSmooth
+            ? applyShrinkwrapModifier(cageBaseMesh, targetEval.mesh, shrinkCfg)
+            : currentMesh;
         hasShrinkwrap = true;
       }
     }
   }
 
+  const preArmatureMesh = currentMesh;
+  const armCfg = getArmatureModifierConfig(obj);
+  let hasArmature = false;
+  let armatureId: string | null = null;
+  if (armCfg.enabled && armCfg.armatureId && armatures) {
+    const targetArm = armatures.find((a) => a.id === armCfg.armatureId);
+    if (targetArm && targetArm.bones.length > 0) {
+      currentMesh = applyArmatureModifier(currentMesh, targetArm, armCfg);
+      hasArmature = true;
+      armatureId = targetArm.id;
+    }
+  }
+
   return {
     mesh: currentMesh,
+    preArmatureMesh,
     mirrorEval,
+    shrinkwrapCageMesh,
+    shrinkwrapTargetMesh,
     hasMirror,
     hasSubdivide,
     hasSmooth,
     hasShrinkwrap,
-    hasPostMirrorModifiers: hasSubdivide || hasSmooth || hasShrinkwrap,
+    hasArmature,
+    armatureId,
+    hasPostMirrorModifiers: hasSubdivide || hasSmooth || hasShrinkwrap || hasArmature,
   };
 }

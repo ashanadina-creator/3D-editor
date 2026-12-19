@@ -17,7 +17,10 @@ import {
   getSmoothModifierConfig,
   getSubdivideConfig,
 } from '../engine/meshModifiers';
+import { getArmatureModifierConfig } from '../engine/rigging';
 import {
+  ArmatureData,
+  ArmatureModifierConfig,
   MirrorConfig,
   PaintSettings,
   PrimitiveType,
@@ -26,15 +29,19 @@ import {
   ReferencePlaneType,
   ReferenceOverlayLayer,
   ReferenceView,
+  RigSelection,
+  SceneAnimationState,
   SceneObject,
   ShrinkwrapModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
   VertexDisplaySettings,
 } from '../engine/types';
+import { AnimationPanel } from './AnimationPanel';
 import { PaintPanel } from './PaintPanel';
+import { RigPanel } from './RigPanel';
 
-export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'material' | 'scene';
+export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -76,6 +83,48 @@ interface DrawerPanelsProps {
   onResetScene: () => void;
   vertexDisplay: VertexDisplaySettings;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
+  armatures: ArmatureData[];
+  activeArmatureId: string | null;
+  rigSelection: RigSelection;
+  rigPlaying: boolean;
+  rigTime: number;
+  onUpdateArmatureMod: (patch: Partial<ArmatureModifierConfig>) => void;
+  onApplyArmatureMod: () => void;
+  onSelectArmature: (id: string) => void;
+  onCreateHumanoid: (bindToActive: boolean) => void;
+  onSpawnRiggedMannequin: () => void;
+  onDeleteArmature: (id: string) => void;
+  onUpdateArmature: (arm: ArmatureData, commit?: boolean) => void;
+  onBindArmatureToActive: (armatureId: string) => void;
+  onResetPose: () => void;
+  onSnapIKToPose: () => void;
+  onSelectRig: (sel: RigSelection) => void;
+  onAddChildBone: (parentBoneId: string) => void;
+  onToggleRigPlay: () => void;
+  onScrubRigTime: (time: number) => void;
+  onSelectRigClip: (clipId: string) => void;
+  onAddRigKeyframe: () => void;
+  onDeleteRigKeyframe: (kfId: string) => void;
+  onCreateNewRigClip: () => void;
+  sceneAnimation: SceneAnimationState;
+  sceneAnimPlaying: boolean;
+  sceneAnimTime: number;
+  onUpdateSceneAnimation: (next: SceneAnimationState) => void;
+  onToggleSceneAnimPlay: () => void;
+  onScrubSceneAnimTime: (time: number) => void;
+  onResetSceneAnimPreview: () => void;
+  onKeyframeObject: () => void;
+  onKeyframeMaterial: () => void;
+  onKeyframeModifier: () => void;
+  onKeyframeCamera: () => void;
+  onKeyframeArmature: () => void;
+  onSelectAnimRigClip: (armatureId: string, clipId: string) => void;
+  onAddArmatureTrack: (armatureId: string) => void;
+  onOpenRigTabFromAnim: () => void;
+  onApplyAnimPreset: (preset: 'turntable' | 'bounce' | 'float' | 'materialPulse' | 'cameraOrbit' | 'mannequinWalk') => void;
+  onDeleteAnimTrack: (trackId: string) => void;
+  onDeleteAnimKeyframe: (trackId: string, keyframeId: string) => void;
+  onClearAllAnimTracks: () => void;
 }
 
 const COLOR_SWATCHES = [
@@ -137,12 +186,56 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onResetScene,
   vertexDisplay,
   onUpdateVertexDisplay,
+  armatures,
+  activeArmatureId,
+  rigSelection,
+  rigPlaying,
+  rigTime,
+  onUpdateArmatureMod,
+  onApplyArmatureMod,
+  onSelectArmature,
+  onCreateHumanoid,
+  onSpawnRiggedMannequin,
+  onDeleteArmature,
+  onUpdateArmature,
+  onBindArmatureToActive,
+  onResetPose,
+  onSnapIKToPose,
+  onSelectRig,
+  onAddChildBone,
+  onToggleRigPlay,
+  onScrubRigTime,
+  onSelectRigClip,
+  onAddRigKeyframe,
+  onDeleteRigKeyframe,
+  onCreateNewRigClip,
+  sceneAnimation,
+  sceneAnimPlaying,
+  sceneAnimTime,
+  onUpdateSceneAnimation,
+  onToggleSceneAnimPlay,
+  onScrubSceneAnimTime,
+  onResetSceneAnimPreview,
+  onKeyframeObject,
+  onKeyframeMaterial,
+  onKeyframeModifier,
+  onKeyframeCamera,
+  onKeyframeArmature,
+  onSelectAnimRigClip,
+  onAddArmatureTrack,
+  onOpenRigTabFromAnim,
+  onApplyAnimPreset,
+  onDeleteAnimTrack,
+  onDeleteAnimKeyframe,
+  onClearAllAnimTracks,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
   const subCfg = getSubdivideConfig(activeObject);
   const smoothCfg = getSmoothModifierConfig(activeObject);
   const shrinkCfg = getShrinkwrapConfig(activeObject);
+  const armCfg = getArmatureModifierConfig(activeObject);
+  const activeArmature = armatures.find((a) => a.id === activeArmatureId) ?? armatures[0];
   const otherObjects = activeObject
     ? objects.filter((o) => o.id !== activeObject.id)
     : [];
@@ -150,7 +243,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     (activeObject?.mirror.enabled ? 1 : 0) +
     (subCfg.enabled ? 1 : 0) +
     (smoothCfg.enabled ? 1 : 0) +
-    (shrinkCfg.enabled ? 1 : 0);
+    (shrinkCfg.enabled ? 1 : 0) +
+    (armCfg.enabled && armCfg.armatureId ? 1 : 0);
 
   return (
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
@@ -216,7 +310,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     Modifier Stack · {activeObject.name}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Urutan evaluasi: Mirror → Subdivide → Smooth → Shrinkwrap
+                    Urutan evaluasi: Mirror → Subdivide → Smooth → Shrinkwrap → Armature
                   </div>
                 </div>
                 {activeModCount > 1 && (
@@ -802,9 +896,176 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* 5. Armature Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      5. Armature Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Rigging &amp; skinning skeletal animation dengan dukungan IK
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextEnabled = !armCfg.enabled;
+                        const autoRigId =
+                          armCfg.armatureId && armatures.some((a) => a.id === armCfg.armatureId)
+                            ? armCfg.armatureId
+                            : armatures[0]?.id ?? null;
+                        if (nextEnabled && !autoRigId) {
+                          onCreateHumanoid(true);
+                          return;
+                        }
+                        onUpdateArmatureMod({ enabled: nextEnabled, armatureId: autoRigId });
+                      }}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        armCfg.enabled
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {armCfg.enabled ? 'Aktif' : armatures.length === 0 ? '+ Humanoid' : 'Nonaktif'}
+                    </button>
+                    {armCfg.enabled && armCfg.armatureId && (
+                      <button
+                        type="button"
+                        onClick={onApplyArmatureMod}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {armCfg.enabled && (
+                  <div className="space-y-2.5 pt-1">
+                    {armatures.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-medium text-slate-300 block">Target Armature</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {armatures.map((arm) => (
+                            <button
+                              key={arm.id}
+                              type="button"
+                              onClick={() => onBindArmatureToActive(arm.id)}
+                              className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                                armCfg.armatureId === arm.id
+                                  ? 'bg-emerald-400/20 border-emerald-400 text-emerald-200'
+                                  : 'bg-[#181c24] border-white/10 text-slate-300'
+                              }`}
+                            >
+                              {arm.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateArmatureMod({ skinningMode: 'linear', preserveVolume: false })
+                        }
+                        className={`min-h-[40px] px-2 rounded-xl text-[11px] font-semibold border ${
+                          armCfg.skinningMode !== 'dualQuaternion' && !armCfg.preserveVolume
+                            ? 'bg-emerald-400/20 border-emerald-400 text-emerald-200'
+                            : 'bg-[#181c24] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        Linear (Cepat)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateArmatureMod({ skinningMode: 'dualQuaternion', preserveVolume: true })
+                        }
+                        className={`min-h-[40px] px-2 rounded-xl text-[11px] font-semibold border ${
+                          armCfg.skinningMode === 'dualQuaternion' || armCfg.preserveVolume
+                            ? 'bg-emerald-400/20 border-emerald-400 text-emerald-200'
+                            : 'bg-[#181c24] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        Jaga Volume (DQS)
+                      </button>
+                    </div>
+
+                    {armCfg.armatureId && (
+                      <button
+                        type="button"
+                        onClick={() => onBindArmatureToActive(armCfg.armatureId!)}
+                        className="w-full min-h-[38px] px-3 rounded-xl bg-[#181c24] hover:bg-[#2a2f3b] border border-white/10 text-xs font-semibold text-amber-200"
+                      >
+                        Hitung Ulang Auto Skin Weights
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </>
           )}
         </div>
+      )}
+
+      {activeTab === 'rig' && (
+        <RigPanel
+          armatures={armatures}
+          activeArmature={activeArmature}
+          activeObject={activeObject}
+          rigSelection={rigSelection}
+          rigPlaying={rigPlaying}
+          rigTime={rigTime}
+          onSelectArmature={onSelectArmature}
+          onCreateHumanoid={onCreateHumanoid}
+          onSpawnRiggedMannequin={onSpawnRiggedMannequin}
+          onDeleteArmature={onDeleteArmature}
+          onUpdateArmature={onUpdateArmature}
+          onBindArmatureToActive={onBindArmatureToActive}
+          onResetPose={onResetPose}
+          onSnapIKToPose={onSnapIKToPose}
+          onSelectRig={onSelectRig}
+          onAddChildBone={onAddChildBone}
+          onTogglePlay={onToggleRigPlay}
+          onScrubTime={onScrubRigTime}
+          onSelectClip={onSelectRigClip}
+          onAddKeyframe={onAddRigKeyframe}
+          onDeleteKeyframe={onDeleteRigKeyframe}
+          onCreateNewClip={onCreateNewRigClip}
+        />
+      )}
+
+      {activeTab === 'anim' && (
+        <AnimationPanel
+          animation={sceneAnimation}
+          playing={sceneAnimPlaying}
+          time={sceneAnimTime}
+          activeObject={activeObject}
+          armatures={armatures}
+          activeArmatureId={activeArmatureId}
+          onUpdateAnimation={onUpdateSceneAnimation}
+          onTogglePlay={onToggleSceneAnimPlay}
+          onScrubTime={onScrubSceneAnimTime}
+          onResetPreview={onResetSceneAnimPreview}
+          onKeyframeObject={onKeyframeObject}
+          onKeyframeMaterial={onKeyframeMaterial}
+          onKeyframeModifier={onKeyframeModifier}
+          onKeyframeCamera={onKeyframeCamera}
+          onKeyframeArmature={onKeyframeArmature}
+          onSelectRigClip={onSelectAnimRigClip}
+          onAddArmatureTrack={onAddArmatureTrack}
+          onOpenRigTab={onOpenRigTabFromAnim}
+          onApplyPreset={onApplyAnimPreset}
+          onDeleteTrack={onDeleteAnimTrack}
+          onDeleteKeyframe={onDeleteAnimKeyframe}
+          onClearAllTracks={onClearAllAnimTracks}
+        />
       )}
 
       {activeTab === 'reference' && (

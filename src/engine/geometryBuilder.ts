@@ -7,13 +7,16 @@ export interface BuiltMeshGeometries {
   wireGeo: THREE.BufferGeometry;
   selectedFaceGeo: THREE.BufferGeometry;
   triToFaceId: number[];
+  cornerVertIds: number[];
+  wireVertIds: number[];
 }
 
 export function buildThreeGeometries(
   mesh: MeshData,
   smoothShading: boolean,
   selectedFaceIds: number[] = [],
-  selectedEdgeKeys: EdgeKey[] = []
+  selectedEdgeKeys: EdgeKey[] = [],
+  weightColorsByVertId?: Map<number, [number, number, number]>
 ): BuiltMeshGeometries {
   const vertMap = getVertMap(mesh);
   const edgeMap = getEdgeMap(mesh);
@@ -21,6 +24,8 @@ export function buildThreeGeometries(
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const vertColors: number[] = [];
+  const cornerVertIds: number[] = [];
   const triToFaceId: number[] = [];
 
   // Precompute smooth normals if needed
@@ -70,6 +75,14 @@ export function buildThreeGeometries(
         v2.pos[1],
         v2.pos[2]
       );
+      cornerVertIds.push(v0Id, v1Id, v2Id);
+
+      if (weightColorsByVertId) {
+        const c0 = weightColorsByVertId.get(v0Id) ?? [0.1, 0.2, 0.9];
+        const c1 = weightColorsByVertId.get(v1Id) ?? [0.1, 0.2, 0.9];
+        const c2 = weightColorsByVertId.get(v2Id) ?? [0.1, 0.2, 0.9];
+        vertColors.push(c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2]);
+      }
 
       if (smoothShading) {
         const n0 = smoothVertNormals.get(v0Id)!;
@@ -122,11 +135,15 @@ export function buildThreeGeometries(
   solidGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   solidGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   solidGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (weightColorsByVertId) {
+    solidGeo.setAttribute('color', new THREE.Float32BufferAttribute(vertColors, 3));
+  }
   solidGeo.computeBoundingBox();
   solidGeo.computeBoundingSphere();
 
   const wirePositions: number[] = [];
   const wireColors: number[] = [];
+  const wireVertIds: number[] = [];
   const selEdgeSet = new Set(selectedEdgeKeys);
 
   for (const edge of edgeMap.values()) {
@@ -137,6 +154,7 @@ export function buildThreeGeometries(
       vA.pos[0], vA.pos[1], vA.pos[2],
       vB.pos[0], vB.pos[1], vB.pos[2]
     );
+    wireVertIds.push(edge.a, edge.b);
     const isSelected = selEdgeSet.has(edge.key);
     // Keep selected edges orange in the base cage; the dedicated overlay
     // supplies the extra width only to selected edges.
@@ -165,5 +183,7 @@ export function buildThreeGeometries(
     wireGeo,
     selectedFaceGeo,
     triToFaceId,
+    cornerVertIds,
+    wireVertIds,
   };
 }

@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpFromLine,
+  Bone,
   Box,
   Brush,
   ChevronDown,
   ChevronUp,
+  Film,
   GitCompareArrows,
   Image,
   Layers,
@@ -61,6 +63,8 @@ interface BottomDockProps {
   materialWorkspaceOpen: boolean;
   onOpenMaterialWorkspace: () => void;
   activeModifierCount: number;
+  armatureCount: number;
+  animTrackCount: number;
   paintEnabled: boolean;
   refCount: number;
   hasSelection: boolean;
@@ -138,6 +142,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   materialWorkspaceOpen,
   onOpenMaterialWorkspace,
   activeModifierCount,
+  armatureCount,
+  animTrackCount,
   paintEnabled,
   refCount,
   hasSelection,
@@ -206,6 +212,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [parentGroupId, setParentGroupId] = useState('');
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
+  const holdMovedRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const clearHoldTimer = () => {
@@ -230,17 +237,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
     return {
       onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
         clearHoldTimer();
         holdFiredRef.current = false;
+        holdMovedRef.current = false;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
-        // Keep pointer events (and the eventual click) associated with the
-        // button where the press started, even if a finger drifts over a neighbor.
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // Pointer capture may be unavailable in a few embedded browsers.
-        }
+        // Do NOT call setPointerCapture here: capturing pointerdown on a button
+        // blocks native horizontal touch scrolling in overflow-x-auto toolbars.
         holdStartRef.current = { x: e.clientX, y: e.clientY };
         holdTimerRef.current = window.setTimeout(() => {
           holdTimerRef.current = null;
@@ -253,22 +255,21 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         }, LONG_PRESS_MS);
       },
       onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
-        if (!holdStartRef.current || holdTimerRef.current === null) return;
+        if (!holdStartRef.current) return;
         const dist = Math.hypot(
           e.clientX - holdStartRef.current.x,
           e.clientY - holdStartRef.current.y
         );
         if (dist > MOVE_CANCEL_PX) {
+          holdMovedRef.current = true;
           clearHoldTimer();
         }
       },
-      onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
+      onPointerUp: () => {
         clearHoldTimer();
       },
-      onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
+      onPointerCancel: () => {
+        holdMovedRef.current = true;
         clearHoldTimer();
       },
       onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -276,8 +277,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       },
       onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation();
-        if (holdFiredRef.current) {
+        if (holdFiredRef.current || holdMovedRef.current) {
           holdFiredRef.current = false;
+          holdMovedRef.current = false;
           return;
         }
         onOpenToolSettings(null);
@@ -994,7 +996,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
       {/* Primary Thumb-Friendly Tool Bar */}
       <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-1.5 pb-1.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-5xl mx-auto">
+        <div className="flex items-center gap-1.5 w-full min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
           {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
@@ -1138,7 +1140,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 type="button"
                 title="Ketuk untuk menghapus · Tahan lama untuk Delete Tools"
                 {...makeHoldHandlers(onDeleteSelected, () => onOpenToolSettings('delete'))}
-                disabled={!hasSelection && selectionMode === 'object'}
                 className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
                   openToolSettings === 'delete' ? 'bg-red-500 text-white' : 'bg-[#222630] hover:bg-red-500/20 text-red-300'
                 }`}
@@ -1164,31 +1165,41 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
 
         {/* Drawer Tab Row */}
-        <div className="mt-1.5 pt-1.5 border-t border-white/5 flex items-center justify-between gap-1 max-w-5xl mx-auto">
-          <div className="flex items-center gap-1 flex-1">
+        <div className="mt-1.5 pt-1.5 border-t border-white/5 flex items-center justify-between gap-1 w-full min-w-0 max-w-5xl mx-auto">
+          <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar">
             {(
               [
-                { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5" /> },
+                { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5 shrink-0" /> },
                 {
                   id: 'modifiers',
                   label:
                     activeModifierCount > 0
                       ? `Mod · ${activeModifierCount}`
                       : 'Modifier',
-                  icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+                  icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
+                },
+                {
+                  id: 'rig',
+                  label: armatureCount > 0 ? `Rig · ${armatureCount}` : 'Rig',
+                  icon: <Bone className="w-3.5 h-3.5 shrink-0" />,
+                },
+                {
+                  id: 'anim',
+                  label: animTrackCount > 0 ? `Anim · ${animTrackCount}` : 'Anim',
+                  icon: <Film className="w-3.5 h-3.5 shrink-0" />,
                 },
                 {
                   id: 'reference',
                   label: refCount > 0 ? `Ref · ${refCount}` : 'Ref',
-                  icon: <Image className="w-3.5 h-3.5" />,
+                  icon: <Image className="w-3.5 h-3.5 shrink-0" />,
                 },
                 {
                   id: 'paint',
                   label: paintEnabled ? 'Paint · ON' : 'Paint',
-                  icon: <Brush className="w-3.5 h-3.5" />,
+                  icon: <Brush className="w-3.5 h-3.5 shrink-0" />,
                 },
-                { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5" /> },
-                { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5" /> },
+                { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
+                { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
               const isOpen = activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
@@ -1197,14 +1208,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => tab.id === 'material' ? onOpenMaterialWorkspace() : onToggleDrawer(tab.id)}
-                  className={`flex-1 min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`shrink-0 sm:flex-1 min-h-[40px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                     isOpen
                       ? 'bg-[#2a303d] text-amber-300'
                       : 'text-slate-300 hover:bg-white/5'
                   }`}
                 >
                   {tab.icon}
-                  <span className="truncate">{tab.label}</span>
+                  <span>{tab.label}</span>
                 </button>
               );
             })}

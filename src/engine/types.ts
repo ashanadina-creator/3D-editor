@@ -84,6 +84,183 @@ export interface ShrinkwrapModifierConfig {
   offset: number;
 }
 
+export type SkinningMode = 'linear' | 'dualQuaternion';
+
+export interface BoneWeightEntry {
+  boneId: string;
+  weight: number;
+}
+
+export interface ArmatureModifierConfig {
+  enabled: boolean;
+  armatureId: string | null;
+  skinningMode: SkinningMode;
+  preserveVolume: boolean;
+  autoWeightFalloff: number;
+  weights?: Record<number, BoneWeightEntry[]>;
+}
+
+export interface BoneData {
+  id: string;
+  name: string;
+  parentId: string | null;
+  head: Vec3;
+  tail: Vec3;
+  roll?: number;
+  side?: 'center' | 'left' | 'right';
+  poseRotation: Vec3; // Euler XYZ radians relative to rest pose
+  posePosition: Vec3; // Translation offset in world/parent space relative to rest pose
+  poseScale: Vec3;
+}
+
+export interface IKChain {
+  id: string;
+  name: string;
+  enabled: boolean;
+  effectorBoneId: string; // Tip bone (e.g. forearm.L / shin.L)
+  childBoneId?: string | null; // Optional hand/foot bone attached to effector tail
+  chainLength: number; // Number of bones solved (default 2)
+  targetPos: Vec3; // World-space IK target handle
+  polePos: Vec3 | null; // World-space pole vector target (elbow / knee direction)
+  weight: number; // 0..1 blend between FK and IK
+  iterations: number; // Used by FABRIK when chainLength !== 2
+}
+
+export interface BoneKeyframeValue {
+  rotation?: Vec3;
+  position?: Vec3;
+}
+
+export interface IKKeyframeValue {
+  targetPos?: Vec3;
+  polePos?: Vec3 | null;
+}
+
+export interface SkeletalKeyframe {
+  id: string;
+  time: number; // seconds
+  bones: Record<string, BoneKeyframeValue>;
+  ik?: Record<string, IKKeyframeValue>;
+}
+
+export interface SkeletalAnimationClip {
+  id: string;
+  name: string;
+  duration: number;
+  loop: boolean;
+  interpolation: 'linear' | 'smooth';
+  keyframes: SkeletalKeyframe[];
+}
+
+export interface ArmatureData {
+  id: string;
+  name: string;
+  visible: boolean;
+  xRay: boolean;
+  poseMode: boolean;
+  showWeights: boolean;
+  bones: BoneData[];
+  ikChains: IKChain[];
+  animations: SkeletalAnimationClip[];
+  activeAnimationId: string | null;
+}
+
+export type RigSelection =
+  | { kind: 'bone'; armatureId: string; boneId: string }
+  | { kind: 'ikTarget'; armatureId: string; ikId: string }
+  | { kind: 'ikPole'; armatureId: string; ikId: string }
+  | null;
+
+export type AnimationEasing =
+  | 'linear'
+  | 'smooth'
+  | 'easeIn'
+  | 'easeOut'
+  | 'easeInOut'
+  | 'bounce'
+  | 'step';
+
+export type AnimationTrackKind = 'object' | 'material' | 'modifier' | 'camera' | 'armature';
+
+export interface AnimationObjectValue {
+  posOffset?: Vec3;
+  rotation?: Vec3;
+  scale?: Vec3;
+  visible?: boolean;
+}
+
+export interface AnimationMaterialValue {
+  color?: string;
+  opacity?: number;
+  roughness?: number;
+  metalness?: number;
+}
+
+export interface AnimationModifierValue {
+  smoothFactor?: number;
+  shrinkwrapOffset?: number;
+}
+
+export interface AnimationCameraValue {
+  position?: Vec3;
+  target?: Vec3;
+}
+
+export interface AnimationTrackKeyframe {
+  id: string;
+  time: number; // seconds
+  easing?: AnimationEasing;
+  object?: AnimationObjectValue;
+  material?: AnimationMaterialValue;
+  modifier?: AnimationModifierValue;
+  camera?: AnimationCameraValue;
+}
+
+export interface AnimationTrack {
+  id: string;
+  name: string;
+  kind: AnimationTrackKind;
+  targetId: string; // objectId, armatureId, or 'active-camera'
+  muted: boolean;
+  color: string;
+  // Optional skeletal clip playback settings when kind === 'armature'
+  clipId?: string | null;
+  speed?: number;
+  keyframes: AnimationTrackKeyframe[];
+}
+
+export interface SceneAnimationState {
+  duration: number; // seconds
+  fps: 12 | 24 | 30 | 60;
+  loop: boolean;
+  speed: number; // 0.25 .. 2.0
+  autoKey: boolean;
+  defaultEasing: AnimationEasing;
+  tracks: AnimationTrack[];
+}
+
+export interface AnimatedObjectPreviewState {
+  posOffset: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  visible?: boolean;
+  color?: string;
+  opacity?: number;
+  roughness?: number;
+  metalness?: number;
+}
+
+export interface AnimatedCameraPreviewState {
+  position: Vec3;
+  target: Vec3;
+}
+
+export interface AnimationFramePreview {
+  armatures?: ArmatureData[];
+  objects?: Record<string, AnimatedObjectPreviewState>;
+  camera?: AnimatedCameraPreviewState | null;
+}
+
 export type ReferencePlaneType = 'front' | 'side' | 'top';
 export type ReferenceView = 'front' | 'back' | 'right' | 'top';
 export type ReferenceDisplayMode = 'plane' | 'overlay';
@@ -179,6 +356,7 @@ export interface SceneObject {
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
   shrinkwrap?: ShrinkwrapModifierConfig;
+  armature?: ArmatureModifierConfig;
   smoothShading: boolean;
   visible: boolean;
   textureDataUrl?: string;

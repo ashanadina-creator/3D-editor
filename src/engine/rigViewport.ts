@@ -1,0 +1,269 @@
+import * as THREE from 'three';
+import { EvaluatedArmature, evaluateArmaturePose } from './rigging';
+import { ArmatureData, RigSelection } from './types';
+
+export interface RigPickableEntry {
+  object: THREE.Object3D;
+  selection: NonNullable<RigSelection>;
+}
+
+/**
+ * Creates a classic Blender-style octahedral bone geometry running along +Y from 0 to 1.
+ */
+function createOctahedralBoneGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  const w = 0.085;
+  const mid = 0.2;
+  const verts = new Float32Array([
+    // Head pyramid (0,0,0) -> ring at y=mid
+    0, 0, 0,   w, mid, w,   -w, mid, w,
+    0, 0, 0,   w, mid, -w,   w, mid, w,
+    0, 0, 0,  -w, mid, -w,   w, mid, -w,
+    0, 0, 0,  -w, mid, w,   -w, mid, -w,
+    // Tail pyramid ring at y=mid -> (0,1,0)
+    0, 1, 0,  -w, mid, w,    w, mid, w,
+    0, 1, 0,   w, mid, w,    w, mid, -w,
+    0, 1, 0,   w, mid, -w,  -w, mid, -w,
+    0, 1, 0,  -w, mid, -w,  -w, mid, w,
+  ]);
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function disposeThreeGroup(group: THREE.Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((node) => {
+      const m = node as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mat = m.material;
+      if (Array.isArray(mat)) mat.forEach((mm) => mm.dispose());
+      else if (mat) mat.dispose();
+    });
+  }
+}
+
+const _upY = new THREE.Vector3(0, 1, 0);
+const _dir = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+
+/**
+ * Rebuilds the 3D bone visualization, joints, IK targets, and pole handles for all visible armatures.
+ */
+export function syncRigGroupVisuals(
+  rigGroup: THREE.Group,
+  armatures: ArmatureData[],
+  activeArmatureId: string | null,
+  rigSelection: RigSelection,
+  rigMode: boolean,
+  evaluatedCache?: Map<string, EvaluatedArmature>
+): { pickables: RigPickableEntry[]; evaluatedById: Map<string, EvaluatedArmature> } {
+  disposeThreeGroup(rigGroup);
+  const pickables: RigPickableEntry[] = [];
+  const evaluatedById = new Map<string, EvaluatedArmature>();
+
+  for (const arm of armatures) {
+    if (!arm.visible || arm.bones.length === 0) continue;
+    const isActiveArm = arm.id === activeArmatureId;
+    const evalArm = evaluatedCache?.get(arm.id) ?? evaluateArmaturePose(arm);
+    evaluatedById.set(arm.id, evalArm);
+
+    const depthTest = !arm.xRay;
+    const renderOrderBase = arm.xRay ? 20 : 8;
+
+    const ikDrivenSet = new Set<string>();
+    for (const dbg of evalArm.ikDebug) {
+      dbg.solvedChainIds.forEach((id) => ikDrivenSet.add(id));
+    }
+
+    const baseBoneGeo = createOctahedralBoneGeometry();
+    const sharedJointGeo = new THREE.SphereGeometry(0.022, 10, 8);
+    const sharedTargetGeo = new THREE.OctahedronGeometry(0.055, 0);
+    const sharedPoleGeo = new THREE.OctahedronGeometry(0.038, 0);
+
+    const armGroup = new THREE.Group();
+    armGroup.userData.armatureId = arm.id;
+
+    for (const eb of evalArm.orderedBones) {
+      const isSelected =
+        rigSelection?.kind === 'bone' &&
+        rigSelection.armatureId === arm.id &&
+        rigSelection.boneId === eb.bone.id;
+      const isIkDriven = ikDrivenSet.has(eb.bone.id);
+
+      const boneColor = isSelected
+        ? 0xf59e0b
+        : isIkDriven
+        ? 0x34d399
+        : isActiveArm
+        ? 0x60a5fa
+        : 0x64748b;
+
+      const opacity = isSelected ? 0.95 : rigMode ? 0.78 : 0.45;
+      _dir.subVectors(eb.tail, eb.head);
+      const len = Math.max(0.02, _dir.length());
+      _dir.multiplyScalar(1 / len);
+
+      const boneMat = new THREE.MeshStandardMaterial({
+        color: boneColor,
+        roughness: 0.35,
+        metalness: 0.15,
+        emissive: isSelected ? 0x7c4300 : isIkDriven ? 0x064e3b : 0x0c2747,
+        emissiveIntensity: isSelected ? 0.65 : 0.35,
+        transparent: true,
+        opacity,
+        depthTest,
+        depthWrite: depthTest,
+      });
+
+      const boneMesh = new THREE.Mesh(baseBoneGeo.clone(), boneMat);
+      boneMesh.position.copy(eb.head);
+      if (_upY.dot(_dir) < -0.9999) {
+        _quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+      } else {
+        _quat.setFromUnitVectors(_upY, _dir);
+      }
+      boneMesh.quaternion.copy(_quat);
+      const thickness = Math.max(0.18, Math.min(0.45, len));
+      boneMesh.scale.set(thickness, len, thickness);
+      boneMesh.renderOrder = renderOrderBase;
+      armGroup.add(boneMesh);
+
+      // Clean wireframe outline on selected / active bones for Blender-like crispness
+      const edgeGeo = new THREE.EdgesGeometry(boneMesh.geometry);
+      const edgeLine = new THREE.LineSegments(
+        edgeGeo,
+        new THREE.LineBasicMaterial({
+          color: isSelected ? 0xfef3c7 : 0xe2e8f0,
+          transparent: true,
+          opacity: isSelected ? 1.0 : 0.5,
+          depthTest,
+        })
+      );
+      edgeLine.position.copy(boneMesh.position);
+      edgeLine.quaternion.copy(boneMesh.quaternion);
+      edgeLine.scale.copy(boneMesh.scale);
+      edgeLine.renderOrder = renderOrderBase + 1;
+      armGroup.add(edgeLine);
+
+      // Joint dot at head
+      const jointMesh = new THREE.Mesh(
+        sharedJointGeo.clone(),
+        new THREE.MeshBasicMaterial({
+          color: isSelected ? 0xfde68a : 0xf1f5f9,
+          depthTest,
+          transparent: true,
+          opacity: rigMode ? 0.95 : 0.6,
+        })
+      );
+      jointMesh.position.copy(eb.head);
+      jointMesh.renderOrder = renderOrderBase + 2;
+      armGroup.add(jointMesh);
+
+      // Register pickable bone mesh
+      pickables.push({
+        object: boneMesh,
+        selection: { kind: 'bone', armatureId: arm.id, boneId: eb.bone.id },
+      });
+      pickables.push({
+        object: jointMesh,
+        selection: { kind: 'bone', armatureId: arm.id, boneId: eb.bone.id },
+      });
+    }
+
+    // IK Target & Pole Handles
+    for (const ik of arm.ikChains) {
+      const targetSelected =
+        rigSelection?.kind === 'ikTarget' &&
+        rigSelection.armatureId === arm.id &&
+        rigSelection.ikId === ik.id;
+      const poleSelected =
+        rigSelection?.kind === 'ikPole' &&
+        rigSelection.armatureId === arm.id &&
+        rigSelection.ikId === ik.id;
+
+      const tColor = targetSelected ? 0xf59e0b : ik.enabled ? 0x22d3ee : 0x64748b;
+      const targetMesh = new THREE.Mesh(
+        sharedTargetGeo.clone(),
+        new THREE.MeshBasicMaterial({
+          color: tColor,
+          depthTest: false,
+          transparent: true,
+          opacity: ik.enabled ? 0.92 : 0.45,
+        })
+      );
+      targetMesh.position.set(ik.targetPos[0], ik.targetPos[1], ik.targetPos[2]);
+      targetMesh.scale.setScalar(targetSelected ? 1.25 : 1.0);
+      targetMesh.renderOrder = renderOrderBase + 5;
+      armGroup.add(targetMesh);
+
+      // Wireframe halo ring around IK target for easy mobile touch visibility
+      const tWire = new THREE.LineSegments(
+        new THREE.EdgesGeometry(targetMesh.geometry),
+        new THREE.LineBasicMaterial({
+          color: targetSelected ? 0xffffff : 0x083344,
+          depthTest: false,
+        })
+      );
+      tWire.position.copy(targetMesh.position);
+      tWire.scale.copy(targetMesh.scale);
+      tWire.renderOrder = renderOrderBase + 6;
+      armGroup.add(tWire);
+
+      pickables.push({
+        object: targetMesh,
+        selection: { kind: 'ikTarget', armatureId: arm.id, ikId: ik.id },
+      });
+
+      if (ik.polePos && ik.enabled) {
+        const pColor = poleSelected ? 0xf59e0b : 0xf472b6;
+        const poleMesh = new THREE.Mesh(
+          sharedPoleGeo.clone(),
+          new THREE.MeshBasicMaterial({
+            color: pColor,
+            depthTest: false,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        poleMesh.position.set(ik.polePos[0], ik.polePos[1], ik.polePos[2]);
+        poleMesh.scale.setScalar(poleSelected ? 1.25 : 1.0);
+        poleMesh.renderOrder = renderOrderBase + 5;
+        armGroup.add(poleMesh);
+
+        pickables.push({
+          object: poleMesh,
+          selection: { kind: 'ikPole', armatureId: arm.id, ikId: ik.id },
+        });
+
+        // Subtle pole guide line from solved mid-joint to pole target
+        const dbg = evalArm.ikDebug.find((d) => d.ikId === ik.id);
+        if (dbg) {
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([
+            dbg.midJointPos.clone(),
+            new THREE.Vector3(ik.polePos[0], ik.polePos[1], ik.polePos[2]),
+          ]);
+          const lineMat = new THREE.LineBasicMaterial({
+            color: 0xf472b6,
+            transparent: true,
+            opacity: poleSelected ? 0.85 : 0.4,
+            depthTest: false,
+          });
+          const line = new THREE.Line(lineGeo, lineMat);
+          line.renderOrder = renderOrderBase + 4;
+          armGroup.add(line);
+        }
+      }
+    }
+
+    baseBoneGeo.dispose();
+    sharedJointGeo.dispose();
+    sharedTargetGeo.dispose();
+    sharedPoleGeo.dispose();
+    rigGroup.add(armGroup);
+  }
+
+  return { pickables, evaluatedById };
+}

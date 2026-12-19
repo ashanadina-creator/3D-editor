@@ -1113,7 +1113,7 @@ export function dissolveVerticesFromMesh(mesh: MeshData, vertexIds: number[]): M
       let current: number | undefined = start;
       while (current !== undefined && !ordered.includes(current)) {
         ordered.push(current);
-        const nextVertex = (adjacency.get(current) ?? []).find((id) => id !== previous && !ordered.includes(id));
+        const nextVertex: number | undefined = (adjacency.get(current) ?? []).find((id) => id !== previous && !ordered.includes(id));
         previous = current;
         current = nextVertex;
       }
