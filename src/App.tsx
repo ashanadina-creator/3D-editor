@@ -6,6 +6,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
+import { MaterialNodeEditor } from './components/MaterialNodeEditor';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
@@ -315,6 +316,7 @@ export default function App() {
   const [addIntoActiveMesh, setAddIntoActiveMesh] = useState<boolean>(false);
   const [drawMode, setDrawMode] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
+  const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
   const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
   const [paintSettings, setPaintSettings] = useState<PaintSettings>({
@@ -2105,6 +2107,8 @@ export default function App() {
         multiSelect={multiSelect}
         loopSelect={loopSelect}
         activeDrawer={activeDrawer}
+        materialWorkspaceOpen={materialWorkspaceOpen}
+        onOpenMaterialWorkspace={() => { setActiveDrawer(null); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
         activeModifierCount={activeModifierCount}
         paintEnabled={paintSettings.enabled}
         refCount={referenceImages.length}
@@ -2290,6 +2294,20 @@ export default function App() {
           />
         )}
       </BottomDock>
+      {materialWorkspaceOpen && (
+        <MaterialNodeEditor
+          object={activeObject}
+          objects={objects}
+          onSelectObject={(id) => {
+            setActiveObjectId(id);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+          }}
+          onUpdate={handleUpdateObject}
+          onClose={() => setMaterialWorkspaceOpen(false)}
+        />
+      )}
     </div>
   );
 }
