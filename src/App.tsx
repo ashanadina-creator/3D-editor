@@ -76,7 +76,7 @@ import {
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
-import { getDataBlocksSnapshot } from './engine/dataBlocks';
+import { getDataBlocksSnapshot, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
@@ -175,6 +175,44 @@ function createInitialObjects(): SceneObject[] {
 }
 
 
+function parseOBJProject(source: string): SceneObject[] {
+  const positions: Vec3[] = [];
+  const groups: { name: string; faces: number[][] }[] = [];
+  let current = { name: 'Object', faces: [] as number[][] };
+  groups.push(current);
+  source.split(/\r?\n/).forEach((raw) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const parts = line.split(/\s+/);
+    if (parts[0] === 'v' && parts.length >= 4) {
+      const xyz = parts.slice(1, 4).map(Number);
+      if (xyz.every(Number.isFinite)) positions.push([xyz[0], xyz[1], xyz[2]]);
+    } else if ((parts[0] === 'o' || parts[0] === 'g') && parts.length > 1) {
+      const name = parts.slice(1).join(' ');
+      if (current.faces.length === 0 && groups.length === 1 && current.name === 'Object') current.name = name;
+      else { current = { name, faces: [] }; groups.push(current); }
+    } else if (parts[0] === 'f' && parts.length >= 4) {
+      const face = parts.slice(1).map((token) => {
+        const index = Number(token.split('/')[0]);
+        return index < 0 ? positions.length + index : index - 1;
+      }).filter((index) => Number.isInteger(index) && index >= 0 && index < positions.length);
+      if (face.length >= 3) current.faces.push(face);
+    }
+  });
+  const template = createInitialObjects()[0];
+  return groups.flatMap((group, groupIndex) => {
+    const used = [...new Set(group.faces.flat())];
+    if (!used.length) return [];
+    const remap = new Map(used.map((oldIndex, index) => [oldIndex, index]));
+    const mesh: MeshData = {
+      vertices: used.map((oldIndex, index) => ({ id: index, pos: positions[oldIndex] })),
+      faces: group.faces.map((face, index) => ({ id: index, vertIds: face.map((oldIndex) => remap.get(oldIndex)!).filter((id) => id !== undefined) })),
+      nextVertId: used.length, nextFaceId: group.faces.length,
+    };
+    return [{ ...template, id: 'obj-' + (groupIndex + 1), name: group.name || 'Object ' + (groupIndex + 1), mesh, origin: computeMeshOrigin(mesh) }];
+  });
+}
+
 function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject): SceneObject {
   if (!previous || !previous.vertexGroups?.length) return next;
   const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
@@ -224,6 +262,9 @@ function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
 }
 
 export default function App() {
+  const dataBlocks = useDataBlocks();
+  const hasUnsavedChangesRef = useRef(false);
+  const savedFingerprintRef = useRef<string | null>(null);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
 
   const [objects, setObjects] = useState<SceneObject[]>(() => {
@@ -445,6 +486,25 @@ export default function App() {
       // Ignore storage errors
     }
   }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible]);
+
+  const projectFingerprint = useMemo(() => JSON.stringify({
+    objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+    selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+    orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
+    selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
+    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
+    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks,
+  }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
+    autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
+    pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
+    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, bridgeSettings,
+    loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
+    loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks]);
+  useEffect(() => {
+    if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
+    hasUnsavedChangesRef.current = savedFingerprintRef.current !== projectFingerprint;
+  }, [projectFingerprint]);
 
   const activeObject = useMemo(
     () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
@@ -1868,6 +1928,58 @@ export default function App() {
     showToast('Scene di-reset');
   }, [pushHistory, showToast]);
 
+  const handleLoadProjectFile = useCallback(async (file: File) => {
+    if (hasUnsavedChangesRef.current && !window.confirm('Project memiliki perubahan yang belum disimpan. Overwrite?')) return;
+    try {
+      const fileText = await file.text();
+      const extension = file.name.toLowerCase().split('.').pop();
+      if (extension === 'obj') {
+        const loaded = parseOBJProject(fileText);
+        if (!loaded.length) throw new Error('File OBJ tidak memiliki mesh yang valid.');
+        setObjects(loaded); setActiveObjectId(loaded[0].id); setSelectionMode('object');
+        setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
+        setHistory([cloneSceneObjects(loaded)]); setHistoryIndex(0);
+        setBridgeSession(null); setLoopCutSession(null); setLoopCutPickMode(false); setEditMirrorPlane(false);
+        setReferenceImages([]);
+        showToast('OBJ berhasil dibuka');
+      } else if (extension === 'zeliya') {
+        const project = JSON.parse(fileText) as { format?: string; version?: number; state?: Record<string, any> };
+        const state = project.state;
+        if (project.format !== 'zeliya' || !state || !Array.isArray(state.objects) || state.objects.length === 0) throw new Error('File Zeliya tidak valid atau tidak didukung.');
+        const loaded = state.objects as SceneObject[];
+        setObjects(loaded); setActiveObjectId(state.activeObjectId || loaded[0].id);
+        if (state.selectionMode) setSelectionMode(state.selectionMode);
+        if (state.transformMode) setTransformMode(state.transformMode);
+        if (state.selectionToolMode) setSelectionToolMode(state.selectionToolMode);
+        if (typeof state.selectionOnlyVisible === 'boolean') setSelectionOnlyVisible(state.selectionOnlyVisible);
+        if (typeof state.autoSelectBeforeTransform === 'boolean') setAutoSelectBeforeTransform(state.autoSelectBeforeTransform);
+        if (state.shadingMode) setShadingMode(state.shadingMode);
+        if (state.cameraProjection) setCameraProjection(state.cameraProjection);
+        if (typeof state.orbitLocked === 'boolean') setOrbitLocked(state.orbitLocked);
+        if (typeof state.navigationOnly === 'boolean') setNavigationOnly(state.navigationOnly);
+        if (typeof state.deleteBrushMode === 'boolean') setDeleteBrushMode(state.deleteBrushMode);
+        if (state.pendingTransformMode !== undefined) setPendingTransformMode(state.pendingTransformMode);
+        setSelectedVerts(state.selectedVerts || []); setSelectedEdges(state.selectedEdges || []); setSelectedFaces(state.selectedFaces || []);
+        setMultiSelect(Boolean(state.multiSelect)); setLoopSelect(Boolean(state.loopSelect)); setAddIntoActiveMesh(Boolean(state.addIntoActiveMesh));
+        setDrawMode(Boolean(state.drawMode)); setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
+        setReferenceImages(state.referenceImages || []);
+        if (state.paintSettings) setPaintSettings(state.paintSettings); if (state.smearSettings) setSmearSettings(state.smearSettings);
+        if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings); if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
+        if (state.subdivSettings) setSubdivSettings(state.subdivSettings);
+        if (typeof state.bevelAmount === 'number') setBevelAmount(state.bevelAmount); if (typeof state.insetAmount === 'number') setInsetAmount(state.insetAmount);
+        if (state.vertexDisplay) setVertexDisplay(state.vertexDisplay); setOpenToolSettings(state.openToolSettings || null);
+        setBridgeSession(state.bridgeSession || null); setLoopCutPickMode(Boolean(state.loopCutPickMode));
+        setLoopCutSession(state.loopCutSession || null); setEditMirrorPlane(Boolean(state.editMirrorPlane));
+        const loadedHistory = Array.isArray(state.history) && state.history.length ? state.history : [cloneSceneObjects(loaded)];
+        setHistory(loadedHistory); setHistoryIndex(typeof state.historyIndex === 'number' ? Math.min(state.historyIndex, loadedHistory.length - 1) : loadedHistory.length - 1);
+        if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
+        if (state.camera) window.setTimeout(() => viewportRef.current?.setCameraState(state.camera), 80);
+        showToast('Project Zeliya berhasil dibuka');
+      } else throw new Error('Format tidak didukung. Pilih file .zeliya atau .obj.');
+      hasUnsavedChangesRef.current = false; savedFingerprintRef.current = null;
+    } catch (error) { showToast(error instanceof Error ? error.message : 'Gagal membuka project'); }
+  }, [showToast]);
+
   const handleSaveZeliya = useCallback(() => {
     const project = {
       format: 'zeliya',
@@ -1896,6 +2008,8 @@ export default function App() {
     anchor.click();
     document.body.removeChild(anchor);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    savedFingerprintRef.current = projectFingerprint;
+    hasUnsavedChangesRef.current = false;
     showToast('Project Zeliya berhasil disimpan');
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
@@ -1903,7 +2017,7 @@ export default function App() {
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-    history, historyIndex, showToast]);
+    history, historyIndex, projectFingerprint, showToast]);
 
   const handleExportObj = useCallback(() => {
     const exportList = objects
@@ -1970,6 +2084,7 @@ export default function App() {
         onRedo={handleRedo}
         onExportObj={handleExportObj}
         onSaveZeliya={handleSaveZeliya}
+        onLoadFile={handleLoadProjectFile}
       />
 
       {/* Central Unobstructed 3D Viewport */}
