@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDownUp, Box, Cable, CircleDot, ImagePlus, Layers3, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Trash2, X } from 'lucide-react';
 import { createDefaultMaterialGraph } from '../engine/materialGraph';
 import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
 
@@ -52,6 +52,10 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const fallback = React.useMemo(() => createDefaultMaterialGraph(object?.color), [object?.color]);
   const nodes = object?.materialNodes?.length ? object.materialNodes : fallback.materialNodes;
   const links = object?.materialLinks ?? fallback.materialLinks;
+  const [activeInsertIndex, setActiveInsertIndex] = React.useState<number | null>(null);
+  const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
+  const defaultInsertIndex = Math.max(0, nodes.findIndex((node) => node.type === 'output'));
+  const insertIndex = Math.min(activeInsertIndex ?? defaultInsertIndex, nodes.length);
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
     if (object) onUpdate(object.id, { materialNodes: nextNodes, materialLinks: nextLinks });
   };
@@ -72,15 +76,27 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     };
     const nextNodes = type === 'output'
       ? [...nodes.filter((item) => item.type !== 'output'), node]
-      : [...nodes, node];
+      : (() => {
+          const next = [...nodes];
+          const outputIndex = next.findIndex((item) => item.type === 'output');
+          const targetIndex = Math.min(insertIndex, outputIndex < 0 ? next.length : outputIndex);
+          next.splice(targetIndex, 0, node);
+          return next;
+        })();
     update(nextNodes, links);
+    if (type !== 'output') setActiveInsertIndex(Math.min(insertIndex + 1, nextNodes.length));
   };
   const addImage = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result !== 'string' || !object) return;
       const node: MaterialNode = { id: 'mat-image-' + Date.now(), type: 'imageTexture', name: file.name || 'Image Texture', imageName: file.name, imageDataUrl: reader.result };
-      update([...nodes, node], links);
+      const next = [...nodes];
+      const outputIndex = next.findIndex((item) => item.type === 'output');
+      const targetIndex = Math.min(insertIndex, outputIndex < 0 ? next.length : outputIndex);
+      next.splice(targetIndex, 0, node);
+      update(next, links);
+      setActiveInsertIndex(Math.min(targetIndex + 1, next.length));
     };
     reader.readAsDataURL(file);
   };
@@ -95,7 +111,21 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const removeNode = (node: MaterialNode) => {
     if (node.type === 'output') return;
     update(nodes.filter((item) => item.id !== node.id), links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
+    setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
+  const renderInsertSlot = (index: number) => (
+    <button
+      key={'insert-slot-' + index}
+      type="button"
+      onClick={() => setActiveInsertIndex(index)}
+      aria-label={'Set new node position ' + (index + 1)}
+      aria-pressed={insertIndex === index}
+      className={`col-span-full w-full min-h-[42px] rounded-xl border-2 border-dotted flex items-center justify-center gap-2 text-[10px] font-semibold transition-colors ${insertIndex === index ? 'border-amber-400 bg-amber-400/10 text-amber-200' : 'border-white/15 text-slate-500 hover:border-amber-400/50 hover:text-slate-300'}`}
+    >
+      <Plus className="w-3.5 h-3.5" />
+      {insertIndex === index ? 'New nodes will be added here' : 'Select insertion position'}
+    </button>
+  );
   const sourceOptions = nodes.filter((node) => node.type !== 'output').flatMap((node) =>
     outputs[node.type].map((socket) => ({ value: node.id + '::' + socket.id, label: node.name + ' · ' + socket.label }))
   );
@@ -160,17 +190,19 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                 <div className="text-[10px] text-emerald-300 flex items-center gap-1"><CircleDot className="w-3 h-3" /> Live preview</div>
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
-                {nodes.map((node) => {
+                {renderInsertSlot(0)}
+                {nodes.map((node, nodeIndex) => {
                   const nodeInputs = inputs[node.type] ?? [];
                   return (
                     <article key={node.id} className={`rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden ${nodeColor[node.type]}`}>
                       <div className="px-3 py-2.5 bg-[#252e3a] flex items-center gap-2">
+                        <button type="button" onClick={() => setCollapsedNodes((current) => current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id])} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
                         <Box className="w-3.5 h-3.5 text-slate-300" />
                         <span className="text-xs font-bold flex-1 truncate">{node.name}</span>
                         <span className="text-[9px] uppercase tracking-wider text-slate-500">{node.type}</span>
                         {node.type !== 'output' && <button type="button" onClick={() => removeNode(node)} aria-label={'Remove ' + node.name} className="w-7 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>}
                       </div>
-                      <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                      {!collapsedNodes.includes(node.id) && <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
                         <div className="min-w-0 space-y-2">
                           <div className="text-[9px] uppercase tracking-wider text-slate-500 flex items-center gap-1"><ArrowDownUp className="w-3 h-3" /> Inputs</div>
                           {nodeInputs.length === 0 ? <div className="text-[10px] text-slate-600">No inputs</div> : nodeInputs.map((socket) => {
@@ -196,10 +228,10 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           {outputs[node.type].length === 0 && <span className="text-[10px] text-slate-600">No outputs</span>}
                           {node.type === 'imageTexture' && <span className="block text-[9px] text-slate-500">Color + Alpha</span>}
                         </div>
-                      </div>
+                      </div>}
                     </article>
                   );
-                })}
+                }).flatMap((nodeElement, index) => [nodeElement, renderInsertSlot(index + 1)])}
               </div>
               <div className="mt-5 rounded-xl border border-white/10 bg-[#181f28] p-3">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-2">Connections · Socket labels</div>
