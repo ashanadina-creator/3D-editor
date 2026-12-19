@@ -505,7 +505,7 @@ export default function App() {
   useEffect(() => {
     if (!dataBlocksReady || !referenceImagesLoaded) return;
     let cancelled = false;
-    readAutoSavedProject().then((project) => {
+    readAutoSavedProject().then(async (project) => {
       if (cancelled || !project || project.format !== 'zeliya' || !project.state) return;
       const state = project.state;
       if (Array.isArray(state.objects) && state.objects.length) {
