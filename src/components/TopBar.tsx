@@ -198,7 +198,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
           {saveMenuOpen && <>
             <button type="button" aria-label="Close save menu" className="fixed inset-0 z-40 cursor-default" onClick={() => setSaveMenuOpen(false)} />
-            <div className="absolute right-0 top-full mt-2 z-50 min-w-44 rounded-xl border border-white/10 bg-[#202530] p-1.5 shadow-2xl">
+            <div className="fixed right-2 top-[3.75rem] z-50 min-w-44 rounded-xl border border-white/10 bg-[#202530] p-1.5 shadow-2xl">
               <button type="button" onClick={() => { setSaveMenuOpen(false); onSaveZeliya(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Save className="w-4 h-4 text-amber-400" />Save Zeliya (.zeliya)</button>
               <button type="button" onClick={() => { setSaveMenuOpen(false); onExportObj(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Download className="w-4 h-4 text-sky-400" />Export OBJ (.obj)</button>
             </div>
