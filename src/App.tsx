@@ -76,7 +76,7 @@ import {
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
-import { getDataBlocksSnapshot, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
+import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
@@ -263,6 +263,7 @@ function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
 
 export default function App() {
   const dataBlocks = useDataBlocks();
+  const dataBlocksReady = isDataBlockStoreReady();
   const hasUnsavedChangesRef = useRef(false);
   const savedFingerprintRef = useRef<string | null>(null);
   const lastSavedCameraRef = useRef<string | null>(null);
@@ -503,9 +504,10 @@ export default function App() {
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
     loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks]);
   useEffect(() => {
+    if (!dataBlocksReady) return;
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
     hasUnsavedChangesRef.current = savedFingerprintRef.current !== projectFingerprint;
-  }, [projectFingerprint]);
+  }, [projectFingerprint, dataBlocksReady]);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (lastSavedCameraRef.current === null) lastSavedCameraRef.current = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
