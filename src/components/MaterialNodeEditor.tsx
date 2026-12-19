@@ -455,7 +455,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               {node.imageDataUrl ? <img src={node.imageDataUrl} alt={node.imageName ?? node.name} className="w-12 h-12 object-contain rounded-md bg-black/30 border border-white/10" /> : <div className="w-12 h-12 rounded-md bg-[#111720] border border-white/10 flex items-center justify-center"><ImagePlus className="w-6 h-6 text-sky-300" /></div>}
                               <div className="min-w-0 flex-1"><div className="text-[10px] font-semibold text-slate-200 truncate">{node.imageName ?? 'No image selected'}</div><div className="text-[9px] text-slate-500">{node.imageDataUrl ? 'Image Data Block' : 'Select or create an image'}</div></div>
                             </div>
-                            <select aria-label="Image data block" value={node.imageBlockId ?? ''} onChange={(e) => {
+                            <select aria-label="Image data block" value={node.imageBlockId ?? imageBlocks.find((item) => item.dataUrl === node.imageDataUrl)?.id ?? ''} onChange={(e) => {
                               const block = imageBlocks.find((item) => item.id === e.target.value);
                               setNode(node, block ? { imageBlockId: block.id, imageName: block.name, imageDataUrl: block.dataUrl } : { imageBlockId: undefined, imageName: undefined, imageDataUrl: undefined });
                             }} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
