@@ -83,6 +83,9 @@ interface Viewport3DProps {
   loopSelect: boolean;
   paintSettings: PaintSettings;
   drawMode: boolean;
+  bevelGesturePhase: 'idle' | 'width' | 'segments';
+  onBevelPinchUpdate: (deltaPixels: number) => void;
+  onBevelGestureStepComplete: () => void;
   referenceImages: ReferenceImage[];
   onSelectObject: (id: string) => void;
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
@@ -1213,6 +1216,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let downTime = 0;
       let activePointers = 0;
       let multiTouchOccurred = false;
+      const bevelPointers = new Map<number, { x: number; y: number }>();
+      let bevelHadTwoPointers = false;
+      let bevelPinchLast = 0;
       let selectionGesture: {
         pointerId: number;
         mode: Exclude<SelectionToolMode, 'single'>;
@@ -1566,6 +1572,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerDown = (e: PointerEvent) => {
         activePointers++;
+        if (propsRef.current.bevelGesturePhase !== 'idle') {
+          e.preventDefault(); bevelPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (bevelPointers.size >= 2) { const pts=Array.from(bevelPointers.values()); bevelPinchLast=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y); bevelHadTwoPointers=true; orbit.enabled=false; }
+          return;
+        }
         if (propsRef.current.navigationOnly) return;
         if (activePointers > 1) {
           multiTouchOccurred = true;
@@ -1790,6 +1801,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerMove = (e: PointerEvent) => {
         const p = propsRef.current;
+        if (p.bevelGesturePhase !== 'idle') {
+          if (bevelPointers.has(e.pointerId)) bevelPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+          if (bevelPointers.size>=2 && bevelHadTwoPointers) { const pts=Array.from(bevelPointers.values()); const distance=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y); const delta=distance-bevelPinchLast; if(Math.abs(delta)>=0.15)p.onBevelPinchUpdate(delta); bevelPinchLast=distance; }
+          e.preventDefault(); return;
+        }
         if (p.navigationOnly) return;
         const rect = renderer.domElement.getBoundingClientRect();
         const px = e.clientX - rect.left;
@@ -2038,6 +2054,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerUp = (e: PointerEvent) => {
         activePointers = Math.max(0, activePointers - 1);
+        if (propsRef.current.bevelGesturePhase !== 'idle') {
+          e.preventDefault(); bevelPointers.delete(e.pointerId);
+          if(bevelPointers.size===0){orbit.enabled=true;if(bevelHadTwoPointers)propsRef.current.onBevelGestureStepComplete();bevelHadTwoPointers=false;bevelPinchLast=0;}
+          return;
+        }
         if (propsRef.current.navigationOnly) {
           if (runtime.smearState.active) finishSmearStroke();
           if (runtime.paintState.painting) finishPaintStroke();
@@ -2368,6 +2389,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const onPointerCancel = () => {
         activePointers = 0;
+        if (propsRef.current.bevelGesturePhase !== 'idle') { bevelPointers.clear(); bevelHadTwoPointers=false; orbit.enabled=true; return; }
         if (selectionGesture) {
           orbit.enabled = selectionGesture.previousOrbitEnabled;
           selectionGesture = null;
@@ -2457,11 +2479,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     useEffect(() => {
       const rt = runtimeRef.current;
       if (!rt) return;
-      rt.orbit.enabled = props.navigationOnly || !props.drawMode;
+      rt.orbit.enabled = props.bevelGesturePhase !== 'idle' ? false : (props.navigationOnly || !props.drawMode);
       rt.transform.enabled = !props.drawMode && !props.navigationOnly;
       if (props.navigationOnly) rt.transform.detach();
       rt.requestRender();
-    }, [props.drawMode, props.navigationOnly]);
+    }, [props.drawMode, props.navigationOnly, props.bevelGesturePhase]);
 
     // 2. Sync Scene Objects, Selection Overlays, Mirror Planes, and Transform Gizmo
     useEffect(() => {
