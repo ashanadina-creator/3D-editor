@@ -38,6 +38,14 @@ export interface VertexDisplaySettings {
   constantScreenSize: boolean;
 }
 
+export type ProportionalFalloff = 'smooth' | 'linear' | 'sharp' | 'root' | 'constant';
+
+export interface ProportionalEditingSettings {
+  enabled: boolean;
+  radius: number;
+  falloff: ProportionalFalloff;
+}
+
 export interface MirrorConfig {
   enabled: boolean;
   axisX: boolean;

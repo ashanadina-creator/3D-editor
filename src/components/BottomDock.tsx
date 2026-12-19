@@ -35,6 +35,7 @@ import {
   SelectionMode,
   SelectionToolMode,
   SmearSettings,
+  ProportionalEditingSettings,
   SubdivideToolSettings,
   TransformMode,
   VertexDisplaySettings,
@@ -75,6 +76,8 @@ interface BottomDockProps {
   bevelAmount: number;
   insetAmount: number;
   smearSettings: SmearSettings;
+  proportionalEditing: ProportionalEditingSettings;
+  onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
   vertexDisplay: VertexDisplaySettings;
   vertexGroups: VertexGroup[];
   selectedVertexCount: number;
@@ -152,6 +155,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onBevel,
   onInset,
   smearSettings,
+  proportionalEditing,
+  onUpdateProportionalEditing,
   vertexDisplay,
   vertexGroups,
   selectedVertexCount,
@@ -428,6 +433,41 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 />
               </span>
             </button>
+            <div className="rounded-xl border border-violet-400/25 bg-violet-500/5 p-2.5 space-y-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={proportionalEditing.enabled}
+                onClick={() => onUpdateProportionalEditing({ enabled: !proportionalEditing.enabled })}
+                className={`w-full min-h-[40px] flex items-center justify-between text-xs font-semibold ${proportionalEditing.enabled ? 'text-violet-200' : 'text-slate-200'}`}
+              >
+                <span>Proportional Editing</span>
+                <span className={`w-9 h-5 rounded-full p-0.5 ${proportionalEditing.enabled ? 'bg-violet-500' : 'bg-slate-600'}`}>
+                  <span className={`block w-4 h-4 rounded-full bg-white transition-transform ${proportionalEditing.enabled ? 'translate-x-4' : ''}`} />
+                </span>
+              </button>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-16 shrink-0">Radius</span>
+                <input type="range" min={0.1} max={5} step={0.05} value={proportionalEditing.radius}
+                  onChange={(e) => onUpdateProportionalEditing({ radius: Number(e.target.value) })}
+                  disabled={!proportionalEditing.enabled} className="touch-slider flex-1 disabled:opacity-40" />
+                <span className="w-12 text-right font-mono-num">{proportionalEditing.radius.toFixed(2)}</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-200">
+                <span className="w-16 shrink-0">Falloff</span>
+                <select value={proportionalEditing.falloff}
+                  onChange={(e) => onUpdateProportionalEditing({ falloff: e.target.value as ProportionalEditingSettings['falloff'] })}
+                  disabled={!proportionalEditing.enabled}
+                  className="min-h-[36px] flex-1 rounded-lg bg-[#262b38] border border-white/10 px-2 text-xs disabled:opacity-40">
+                  <option value="smooth">Smooth</option>
+                  <option value="linear">Linear</option>
+                  <option value="sharp">Sharp</option>
+                  <option value="root">Root</option>
+                  <option value="constant">Constant</option>
+                </select>
+              </label>
+              <p className="text-[10px] text-slate-400">Menggerakkan vertex di sekitar seleksi dengan pengaruh yang melemah sesuai jarak.</p>
+            </div>
           </div>
         </div>
       )}

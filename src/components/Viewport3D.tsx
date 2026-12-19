@@ -35,6 +35,7 @@ import {
   MeshData,
   MirrorConfig,
   PaintSettings,
+  ProportionalEditingSettings,
   ReferenceImage,
   ReferenceDisplayMode,
   ReferenceView,
@@ -73,6 +74,7 @@ interface Viewport3DProps {
   loopCutPickMode: boolean;
   editMirrorPlane: boolean;
   smearSettings: SmearSettings;
+  proportionalEditing: ProportionalEditingSettings;
   vertexDisplay: VertexDisplaySettings;
   selectedVerts: number[];
   selectedEdges: EdgeKey[];
@@ -336,6 +338,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         beforeOrigin: Vec3 | null;
         latestOrigin: Vec3 | null;
         affectedVerts: number[];
+        proportionalWeights?: Record<number, number>;
         startAnchorMatInv: THREE.Matrix4;
         startAnchorPos: THREE.Vector3;
         latestMesh: MeshData | null;
@@ -1024,6 +1027,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               beforeOrigin: [...objOrigin] as Vec3,
               latestOrigin: null,
               affectedVerts: affected,
+              proportionalWeights: !isObjectTransform && p.proportionalEditing.enabled
+                ? (() => {
+                    const selectedPositions = affected.map((id) => obj.mesh.vertices.find((vertex) => vertex.id === id)?.pos).filter((pos): pos is Vec3 => Boolean(pos));
+                    const weights: Record<number, number> = {};
+                    if (selectedPositions.length) {
+                      for (const vertex of obj.mesh.vertices) {
+                        let distance = Infinity;
+                        for (const pos of selectedPositions) {
+                          distance = Math.min(distance, Math.hypot(vertex.pos[0] - pos[0], vertex.pos[1] - pos[1], vertex.pos[2] - pos[2]));
+                        }
+                        if (distance > p.proportionalEditing.radius) continue;
+                        const t = Math.max(0, Math.min(1, distance / Math.max(0.0001, p.proportionalEditing.radius)));
+                        const falloff = p.proportionalEditing.falloff;
+                        const weight = falloff === 'linear' ? 1 - t
+                          : falloff === 'sharp' ? (1 - t) * (1 - t)
+                          : falloff === 'root' ? Math.sqrt(1 - t)
+                          : falloff === 'constant' ? 1
+                          : 1 - (t * t * (3 - 2 * t));
+                        if (weight > 0) weights[vertex.id] = weight;
+                      }
+                    }
+                    return weights;
+                  })()
+                : undefined,
               startAnchorMatInv: anchor.matrixWorld.clone().invert(),
               startAnchorPos: anchor.position.clone(),
               latestMesh: null,
@@ -1142,14 +1169,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const curOrigin = curObj ? getObjectOrigin(curObj) : ([0, 0, 0] as Vec3);
         const nextMesh = cloneMeshData(ds.startMesh);
         const vMap = getVertMap(nextMesh);
-        for (const vid of ds.affectedVerts) {
+        const transformWeights = ds.proportionalWeights;
+        const verticesToTransform = transformWeights
+          ? Object.keys(transformWeights).map(Number)
+          : ds.affectedVerts;
+        for (const vid of verticesToTransform) {
           const v = vMap.get(vid);
           if (!v) continue;
+          const original: Vec3 = [...v.pos] as Vec3;
           _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(_mat4A);
-          const candidate: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+          const transformed: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+          const weight = transformWeights ? transformWeights[vid] ?? 0 : 1;
+          const candidate: Vec3 = [
+            original[0] + (transformed[0] - original[0]) * weight,
+            original[1] + (transformed[1] - original[1]) * weight,
+            original[2] + (transformed[2] - original[2]) * weight,
+          ];
           v.pos =
             curObj && !ds.isObjectTransform
-              ? clampVertexMirrorCrossing(v.pos, candidate, curObj.mirror, curOrigin)
+              ? clampVertexMirrorCrossing(original, candidate, curObj.mirror, curOrigin)
               : candidate;
         }
 

@@ -56,6 +56,7 @@ import {
   MeshData,
   MirrorConfig,
   PaintSettings,
+  ProportionalEditingSettings,
   PrimitiveType,
   ReferenceImage,
   ReferencePlaneType,
@@ -421,6 +422,11 @@ export default function App() {
     affectBackfaces: false,
     constantScreenSize: true,
   });
+  const [proportionalEditing, setProportionalEditing] = useState<ProportionalEditingSettings>({
+    enabled: false,
+    radius: 1,
+    falloff: 'smooth',
+  });
   const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
     segments: 2,
     twist: 0,
@@ -545,6 +551,7 @@ export default function App() {
       if (Array.isArray(state.referenceImages)) setReferenceImages(state.referenceImages);
       if (state.paintSettings) setPaintSettings(state.paintSettings);
       if (state.smearSettings) setSmearSettings(state.smearSettings);
+      if (state.proportionalEditing) setProportionalEditing(state.proportionalEditing);
       if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings);
       if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
       if (state.subdivSettings) setSubdivSettings(state.subdivSettings);
@@ -591,7 +598,7 @@ export default function App() {
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-          drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+          drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
           history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
@@ -615,7 +622,7 @@ export default function App() {
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer, materialWorkspaceOpen,
-    referenceImages, paintSettings, smearSettings, bridgeSettings, loopCutSettings, subdivSettings,
+    referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
     loopCutSession, editMirrorPlane, history, historyIndex, dataBlocks]);
 
@@ -658,13 +665,13 @@ export default function App() {
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, bridgeSettings,
+    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
     loopCutPickMode, loopCutSession, editMirrorPlane, dataBlocks]);
   useEffect(() => {
@@ -2289,6 +2296,7 @@ export default function App() {
           paintSettings={paintSettings}
           drawMode={drawMode}
           smearSettings={smearSettings}
+          proportionalEditing={proportionalEditing}
           vertexDisplay={vertexDisplay}
           referenceImages={referenceImages}
           onSelectObject={(id) => {
@@ -2475,6 +2483,8 @@ export default function App() {
         onBevel={handleBevel}
         onInset={handleInset}
         smearSettings={smearSettings}
+        proportionalEditing={proportionalEditing}
+        onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
         selectedVertexCount={selectedVerts.length}
