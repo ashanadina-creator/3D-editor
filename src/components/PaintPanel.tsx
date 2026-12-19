@@ -181,7 +181,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       if (raw) stored = JSON.parse(raw);
     } catch { stored = []; }
     const valid = stored.length > 0 && stored.every(item => typeof item.id === 'string' && typeof item.dataUrl === 'string');
-    const initialLayers = valid ? stored : (initial ? [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }] : []);
+    const initialLayers = initial
+      ? (valid ? stored : [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }])
+      : [];
     setLayers(initialLayers); setLayersObjectId(activeObject.id);
     setSelectedLayerId(initialLayers[0]?.id ?? ''); setSelectedImageBlockId(
       imageBlocks.find(block => block.dataUrl === initial)?.id ?? null
@@ -195,6 +197,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [layers, layersObjectId, activeObject?.id]);
 
   const selectedLayer = layers.find(item => item.id === selectedLayerId);
+  useEffect(() => {
+    const linkedNode = (activeObject?.materialNodes ?? []).find(node =>
+      node.type === 'imageTexture' && node.imageBlockId &&
+      imageBlocks.some(block => block.id === node.imageBlockId)
+    );
+    if (!linkedNode?.imageBlockId || linkedNode.imageBlockId === selectedImageBlockId) return;
+    const block = imageBlocks.find(item => item.id === linkedNode.imageBlockId);
+    if (!block) return;
+    setSelectedImageBlockId(block.id);
+    setLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }]);
+    setLayersObjectId(activeObject?.id ?? null);
+    setSelectedLayerId('base');
+  }, [activeObject?.id, activeObject?.materialNodes, imageBlocks, selectedImageBlockId]);
   useEffect(() => {
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
