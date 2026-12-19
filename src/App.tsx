@@ -419,6 +419,7 @@ export default function App() {
     radius: 85,
     strength: 0.65,
     affectBackfaces: false,
+    constantScreenSize: true,
   });
   const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
     segments: 2,
