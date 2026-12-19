@@ -33,7 +33,6 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { PaintPanel } from './PaintPanel';
-import { MaterialNodeEditor } from './MaterialNodeEditor';
 
 export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'material' | 'scene';
 
@@ -1127,21 +1126,6 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
         </div>
       )}
 
-
-      {activeTab === 'material' && (
-        <div className="max-w-3xl mx-auto">
-          {!activeObject ? (
-            <p className="text-xs text-slate-400">Pilih objek untuk mengedit material.</p>
-          ) : (
-            <div className="rounded-xl border border-white/10 bg-[#222630] p-3">
-              <MaterialNodeEditor
-                object={activeObject}
-                onUpdate={(patch) => onUpdateObject(activeObject.id, patch)}
-              />
-            </div>
-          )}
-        </div>
-      )}
 
       {activeTab === 'scene' && (
         <div className="max-w-3xl mx-auto space-y-3">
