@@ -171,7 +171,21 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   };
   React.useEffect(() => {
     nodes.forEach((node) => {
-      if (node.type !== 'imageTexture' || !node.imageBlockId) return;
+      if (node.type !== 'imageTexture') return;
+      if (!node.imageBlockId && node.imageDataUrl) {
+        const existing = imageBlocks.find((item) => item.dataUrl === node.imageDataUrl);
+        const block = existing ?? {
+          id: 'image-migrated-' + node.id,
+          name: node.imageName || 'Image',
+          dataUrl: node.imageDataUrl,
+          width: 1024,
+          height: 1024,
+        };
+        if (!existing) setImageBlocks((current) => [...current, block]);
+        setNode(node, { imageBlockId: block.id, imageName: block.name, imageDataUrl: block.dataUrl });
+        return;
+      }
+      if (!node.imageBlockId) return;
       const block = imageBlocks.find((item) => item.id === node.imageBlockId);
       if (block && (node.imageDataUrl !== block.dataUrl || node.imageName !== block.name)) {
         setNode(node, { imageDataUrl: block.dataUrl, imageName: block.name });
