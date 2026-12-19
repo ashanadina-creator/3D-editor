@@ -1816,15 +1816,8 @@ export default function App() {
         setOpenToolSettings(null);
       }
       if (nextTab === 'paint' && activeObject) {
+        // Opening the UV editor is a view-only action; UVs are generated only on explicit request.
         setEditMirrorPlane(false);
-        if (!hasValidUVs(activeObject.mesh)) {
-          const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh);
-          const nextObjs = objects.map((o) =>
-            o.id === activeObject.id ? { ...o, mesh: unwrapped } : o
-          );
-          pushHistory(nextObjs);
-          showToast(`Auto UV (${islandCount} island) & Paint 3D aktif`);
-        }
         setPaintSettings((ps) => ({ ...ps, enabled: true }));
       } else {
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
