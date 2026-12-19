@@ -296,8 +296,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     : loopCutSettings;
 
   return (
-    <div className="w-full z-30 shrink-0 flex flex-col max-h-[42dvh] min-h-0 overflow-hidden">
-      <div className="min-h-0 max-h-[calc(42dvh-112px)] overflow-y-auto overscroll-y-contain touch-pan-y">
+    <div className="w-full z-30 shrink-0 flex flex-col max-h-[100dvh] min-h-0 overflow-hidden">
+      <div className="min-h-0 max-h-[calc(100dvh-112px)] overflow-y-auto overscroll-y-contain touch-pan-y">
       {openToolSettings === 'select' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
