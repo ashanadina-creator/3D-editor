@@ -280,9 +280,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
-                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: 20 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 24) + 'px', width: 'calc(100% - ' + (stackPosition * 24) + 'px)' } : undefined}>
+                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: collapsedNodes.includes(node.id) ? 20 + stackPosition : 100 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 6) + 'px', width: 'calc(100% - ' + (stackPosition * 6) + 'px)' } : undefined}>
                       <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
-                        <button type="button" onClick={() => setCollapsedNodes((current) => current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id])} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
+                        <button type="button" onClick={() => setCollapsedNodes((current) => {
+                          const isCollapsed = current.includes(node.id);
+                          if (!isCollapsed) return [...current, node.id];
+                          if (!isStacked) return current.filter((id) => id !== node.id);
+                          const stackIds = new Set(stackMembers.map((item) => item.id));
+                          return [...current.filter((id) => !stackIds.has(id)), ...stackMembers.filter((item) => item.id !== node.id).map((item) => item.id)];
+                        })} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
                         <Box className="w-3.5 h-3.5 text-slate-300" />
                         <span className="text-[11px] font-bold flex-1 truncate">{node.name}</span>
                         {isStacked && <span className="text-[8px] text-violet-300 shrink-0">STACK {stackPosition + 1}/{stackMembers.length}</span>}
