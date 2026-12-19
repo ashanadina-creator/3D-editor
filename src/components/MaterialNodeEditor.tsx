@@ -269,7 +269,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
-                    <article key={node.id} onClick={() => setActiveInsertIndex(nodeIndex)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${insertIndex === nodeIndex ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? `col-span-full ${stackPosition > 0 && collapsedNodes.includes(node.id) ? '-mt-2' : 'z-10'}` : ''}`} style={isStacked ? { zIndex: 20 - stackPosition } : undefined}>
+                    <article key={node.id} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${insertIndex === nodeIndex ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: 20 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 24) + 'px', width: 'calc(100% - ' + (stackPosition * 24) + 'px)' } : undefined}>
                       <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
                         <button type="button" onClick={() => setCollapsedNodes((current) => current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id])} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
                         <Box className="w-3.5 h-3.5 text-slate-300" />
@@ -315,7 +315,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           {node.type === 'imageTexture' && <span className="block text-[9px] text-slate-500">Color + Alpha</span>}
                         </div>
                       </div>}
-                      {isStacked && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Grouped stack · expand a title to edit · Split to ungroup</div>}
+                      {isStacked && !collapsedNodes.includes(node.id) && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Cascade stack · Split to ungroup</div>}
                     </article>
                   );
                 }).flatMap((nodeElement, index) => [nodeElement, renderInsertSlot(index + 1)])}
