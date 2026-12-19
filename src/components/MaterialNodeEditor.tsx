@@ -56,6 +56,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const [insertPlacement, setInsertPlacement] = React.useState<'above' | 'below' | 'join' | 'top' | 'bottom'>('below');
   const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
   const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
+  const [addNodePanelOpen, setAddNodePanelOpen] = React.useState(false);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
@@ -284,24 +285,42 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
 
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         <aside className="shrink-0 lg:w-60 border-b lg:border-b-0 lg:border-r border-white/10 bg-[#171c24] p-3 overflow-y-auto max-h-[32vh] lg:max-h-none">
-          <div className="text-[10px] font-bold tracking-[0.16em] text-slate-500 uppercase mb-3">Add Node</div>
-          {groups.map((group) => (
-            <section key={group.title} className="mb-3">
-              <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">{group.title}</div>
-              <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
-                {group.items.map((item) => (
-                  <button key={item.type} type="button" onClick={() => addNode(item.type)} disabled={!object || (item.type === 'output' && nodes.some((n) => n.type === 'output'))} className="min-h-[43px] rounded-lg px-2.5 py-2 bg-[#222a35] hover:bg-[#2c3542] disabled:opacity-40 border border-white/5 text-left flex items-center gap-2">
-                    <Plus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span className="min-w-0"><span className="block text-[11px] font-semibold truncate">{item.label}</span><span className="block text-[9px] text-slate-500 truncate">{item.description}</span></span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          ))}
-          <label className="min-h-[43px] rounded-lg px-2.5 py-2 bg-sky-500/10 border border-sky-400/20 text-sky-200 text-[11px] font-semibold flex items-center gap-2 cursor-pointer">
-            <ImagePlus className="w-4 h-4" /> Import Image Data Block
-            <input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) addImage(file); e.currentTarget.value = ''; }} />
-          </label>
+          <div className="mb-3">
+            <label htmlFor="node-insertion-placement" className="block text-[9px] uppercase tracking-wider text-slate-500 mb-1.5">Add position</label>
+            <select id="node-insertion-placement" aria-label="New node placement" value={insertPlacement} onChange={(e) => setInsertPlacement(e.target.value as typeof insertPlacement)} className="w-full min-h-[36px] bg-[#202833] border border-white/10 rounded-lg px-2 text-[11px] text-slate-200">
+              <option value="above">Di atas node terpilih</option>
+              <option value="below">Di bawah node terpilih</option>
+              <option value="join">Join node</option>
+              <option value="top">Paling atas</option>
+              <option value="bottom">Paling bawah</option>
+            </select>
+          </div>
+          <section className="rounded-lg border border-white/10 bg-[#1d2530] overflow-hidden">
+            <button type="button" aria-expanded={addNodePanelOpen} onClick={() => setAddNodePanelOpen((open) => !open)} className="w-full min-h-[42px] px-2.5 flex items-center gap-2 text-left hover:bg-white/5">
+              {addNodePanelOpen ? <ChevronDown className="w-4 h-4 text-amber-300" /> : <ChevronRight className="w-4 h-4 text-amber-300" />}
+              <span className="text-[10px] font-bold tracking-[0.16em] text-slate-300 uppercase flex-1">Add Node</span>
+              <span className="text-[9px] text-slate-500">{groups.reduce((count, group) => count + group.items.length, 0)} types</span>
+            </button>
+            {addNodePanelOpen && <div className="p-2 border-t border-white/5">
+              {groups.map((group) => (
+                <section key={group.title} className="mb-3 last:mb-0">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">{group.title}</div>
+                  <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
+                    {group.items.map((item) => (
+                      <button key={item.type} type="button" onClick={() => addNode(item.type)} disabled={!object || (item.type === 'output' && nodes.some((n) => n.type === 'output'))} className="min-h-[43px] rounded-lg px-2.5 py-2 bg-[#222a35] hover:bg-[#2c3542] disabled:opacity-40 border border-white/5 text-left flex items-center gap-2">
+                        <Plus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span className="min-w-0"><span className="block text-[11px] font-semibold truncate">{item.label}</span><span className="block text-[9px] text-slate-500 truncate">{item.description}</span></span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ))}
+              <label className="min-h-[43px] rounded-lg px-2.5 py-2 bg-sky-500/10 border border-sky-400/20 text-sky-200 text-[11px] font-semibold flex items-center gap-2 cursor-pointer">
+                <ImagePlus className="w-4 h-4" /> Import Image Data Block
+                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) addImage(file); e.currentTarget.value = ''; }} />
+              </label>
+            </div>}
+          </section>
         </aside>
 
         <main className="flex-1 min-h-0 overflow-auto p-3 sm:p-5">
@@ -310,16 +329,6 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                 <div><div className="text-sm font-semibold">{object.name}</div><div className="text-[10px] text-slate-500">{nodes.length} nodes · {links.length} connections</div></div>
                 <div className="text-[10px] text-emerald-300 flex items-center gap-1"><CircleDot className="w-3 h-3" /> Live preview</div>
-              </div>
-              <div className="mb-3 flex items-center gap-2">
-                <label htmlFor="node-insertion-placement" className="text-[10px] uppercase tracking-wider text-slate-500 shrink-0">Add position</label>
-                <select id="node-insertion-placement" aria-label="New node placement" value={insertPlacement} onChange={(e) => setInsertPlacement(e.target.value as typeof insertPlacement)} className="min-h-[36px] min-w-0 flex-1 bg-[#202833] border border-white/10 rounded-lg px-2 text-[11px] text-slate-200">
-                  <option value="above">Di atas node terpilih</option>
-                  <option value="below">Di bawah node terpilih</option>
-                  <option value="join">Join node</option>
-                  <option value="top">Paling atas</option>
-                  <option value="bottom">Paling bawah</option>
-                </select>
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
                 {nodes.map((node, nodeIndex) => {
