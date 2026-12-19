@@ -1779,10 +1779,18 @@ export default function App() {
   }, [objects, pushHistory, showToast]);
 
   const handleCommitTexture = useCallback(
-    (objectId: string, dataUrl: string) => {
-      const next = objects.map((o) =>
-        o.id === objectId ? { ...o, textureDataUrl: dataUrl } : o
-      );
+    (objectId: string, dataUrl: string, imageBlockId?: string) => {
+      const next = objects.map((o) => {
+        if (o.id !== objectId) return o;
+        const materialNodes = imageBlockId
+          ? (o.materialNodes ?? []).map((node) =>
+              node.type === 'imageTexture' && node.imageBlockId === imageBlockId
+                ? { ...node, imageDataUrl: dataUrl }
+                : node
+            )
+          : o.materialNodes;
+        return { ...o, textureDataUrl: dataUrl, materialNodes };
+      });
       pushHistory(next);
     },
     [objects, pushHistory]
