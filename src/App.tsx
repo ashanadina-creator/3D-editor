@@ -1878,7 +1878,8 @@ export default function App() {
         objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
         selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
         camera: viewportRef.current?.getCameraState() ?? null,
-        orbitLocked, navigationOnly, selectedVerts, selectedEdges, selectedFaces,
+        orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
+        selectedVerts, selectedEdges, selectedFaces,
         multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer,
         materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
@@ -1897,10 +1898,11 @@ export default function App() {
     showToast('Project Zeliya berhasil disimpan');
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
-    selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
+    deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
-    openToolSettings, showToast]);
+    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
+    history, historyIndex, showToast]);
 
   const handleExportObj = useCallback(() => {
     const exportList = objects
