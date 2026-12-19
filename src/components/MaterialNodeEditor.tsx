@@ -54,9 +54,19 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const links = object?.materialLinks ?? fallback.materialLinks;
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
   const [insertPlacement, setInsertPlacement] = React.useState<'above' | 'below' | 'join' | 'top' | 'bottom'>('below');
-  const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
+  const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>(() => {
+    const initialCollapsed: string[] = [];
+    const stackIds = Array.from(new Set(nodes.map((node) => node.stackId).filter((id): id is string => Boolean(id))));
+    stackIds.forEach((stackId) => {
+      const members = nodes.filter((node) => node.stackId === stackId);
+      // Keep the last/topmost stack node expanded and collapse the rest on first open.
+      members.slice(0, -1).forEach((node) => initialCollapsed.push(node.id));
+    });
+    return initialCollapsed;
+  });
   const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
   const [addNodePanelOpen, setAddNodePanelOpen] = React.useState(false);
+  const [activeAddCategory, setActiveAddCategory] = React.useState<string>(groups[0].title);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
@@ -302,9 +312,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
               <span className="text-[9px] text-slate-500">{groups.reduce((count, group) => count + group.items.length, 0)} types</span>
             </button>
             {addNodePanelOpen && <div className="p-2 border-t border-white/5">
-              {groups.map((group) => (
-                <section key={group.title} className="mb-3 last:mb-0">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider mb-1.5">{group.title}</div>
+              <div className="mb-2 flex gap-1 overflow-x-auto pb-1 [scrollbar-width:thin]">
+                {groups.map((group) => (
+                  <button key={group.title} type="button" onClick={() => setActiveAddCategory((current) => current === group.title ? '' : group.title)} aria-expanded={activeAddCategory === group.title} className={`shrink-0 min-h-[32px] rounded-md px-3 text-[9px] font-bold uppercase tracking-wider border transition-colors ${activeAddCategory === group.title ? 'bg-amber-400/15 border-amber-400/30 text-amber-200' : 'bg-[#222a35] border-white/5 text-slate-400 hover:text-slate-200'}`}>
+                    {group.title}
+                  </button>
+                ))}
+              </div>
+              {groups.filter((group) => group.title === activeAddCategory).map((group) => (
+                <section key={group.title} className="mb-2">
                   <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
                     {group.items.map((item) => (
                       <button key={item.type} type="button" onClick={() => addNode(item.type)} disabled={!object || (item.type === 'output' && nodes.some((n) => n.type === 'output'))} className="min-h-[43px] rounded-lg px-2.5 py-2 bg-[#222a35] hover:bg-[#2c3542] disabled:opacity-40 border border-white/5 text-left flex items-center gap-2">
