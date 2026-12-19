@@ -266,17 +266,8 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
-  const sourceGroupsFor = (targetIndex: number, targetNode: MaterialNode, targetSocket: Socket) => {
-    // Material Output must be able to see shader nodes regardless of their saved
-    // visual order. Other inputs retain the top-to-bottom source ordering.
-    const candidates = targetNode.type === 'output' && targetSocket.id === 'surface'
-      ? nodes
-      : nodes.slice(0, targetIndex);
-    const eligible = candidates.filter((node) =>
-      node.id !== targetNode.id &&
-      node.type !== 'output' &&
-      outputs[node.type].some((outputSocket) => outputSocket.kind === targetSocket.kind)
-    );
+  const sourceGroupsFor = (targetIndex: number) => {
+    const eligible = nodes.slice(0, targetIndex).filter((node) => node.type !== 'output');
     const consumed = new Set<string>();
     return eligible
       .slice()
@@ -288,7 +279,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
           : [node];
         members.forEach((item) => consumed.add(item.id));
         const nearestIndex = Math.max(...members.map((item) => nodes.findIndex((entry) => entry.id === item.id)));
-        const distance = Math.abs(targetIndex - nearestIndex);
+        const distance = targetIndex - nearestIndex;
         return [{
           distance,
           title: String(distance),
@@ -396,7 +387,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
-                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all duration-300 ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${linkedTwinActive ? 'animate-pulse ring-2 ring-offset-2 ring-offset-[#11151c]' : ''} ${isStacked ? 'col-span-full' : ''}`} style={{ ...(isStacked ? { zIndex: collapsedNodes.includes(node.id) ? 20 + stackPosition : 100 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 6) + 'px', width: 'calc(100% - ' + (stackPosition * 6) + 'px)' } : {}), ...(isLinkedTwin && node.linkGroupColor ? { backgroundColor: 'color-mix(in srgb, ' + node.linkGroupColor + ' 20%, #1b222c)', borderColor: node.linkGroupColor, boxShadow: linkedTwinActive ? '0 0 0 2px ' + node.linkGroupColor + ', 0 0 22px ' + node.linkGroupColor + '88' : undefined } : {}) }}>
+                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-visible transition-all duration-300 ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${linkedTwinActive ? 'animate-pulse ring-2 ring-offset-2 ring-offset-[#11151c]' : ''} ${isStacked ? 'col-span-full' : ''}`} style={{ zIndex: openSourceKey?.startsWith(node.id + '::') ? 250 : (isStacked ? (collapsedNodes.includes(node.id) ? 20 + stackPosition : 100 + stackPosition) : undefined), ...(isStacked ? { marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 6) + 'px', width: 'calc(100% - ' + (stackPosition * 6) + 'px)' } : {}), ...(isLinkedTwin && node.linkGroupColor ? { backgroundColor: 'color-mix(in srgb, ' + node.linkGroupColor + ' 20%, #1b222c)', borderColor: node.linkGroupColor, boxShadow: linkedTwinActive ? '0 0 0 2px ' + node.linkGroupColor + ', 0 0 22px ' + node.linkGroupColor + '88' : undefined } : {}) }}>
                       <div className={`px-2 py-2 flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`} style={isLinkedTwin && node.linkGroupColor ? { backgroundColor: 'color-mix(in srgb, ' + node.linkGroupColor + ' 28%, #252e3a)' } : { backgroundColor: '#252e3a' }}>
                         <button type="button" onClick={() => setCollapsedNodes((current) => {
                           const isCollapsed = current.includes(node.id);
@@ -436,7 +427,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                                 </button>
                                 {openSourceKey === node.id + '::' + socket.id && <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-[150] max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-[#10161f] shadow-2xl p-1.5">
                                   <button type="button" onClick={() => { connect(node, socket.id, ''); setOpenSourceKey(null); }} className={`w-full rounded-md px-2 py-1.5 text-left text-[9px] hover:bg-white/5 ${!selected ? 'text-amber-200 bg-white/5' : 'text-slate-400'}`}>Default / not connected</button>
-                                  {sourceGroupsFor(nodeIndex, node, socket).map((sourceGroup) => {
+                                  {sourceGroupsFor(nodeIndex).map((sourceGroup) => {
                                     const availableNodes = sourceGroup.nodes.map((sourceNode) => ({ ...sourceNode, options: sourceNode.options.filter((option) => !option.value.startsWith(node.id + '::')) })).filter((sourceNode) => sourceNode.options.length > 0);
                                     if (!availableNodes.length) return null;
                                     return <section key={sourceGroup.title + '-' + sourceGroup.nodes[0]?.id} className="mt-1.5">
