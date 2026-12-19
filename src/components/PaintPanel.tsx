@@ -390,10 +390,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const activeLayer = layers.find(item => item.id === selectedLayerId);
     if (!activeLayer || !activeLayer.visible) return;
 
-    if (!uvReady) {
-      onAutoUnwrap();
-    }
-
+    // Painting never changes mesh UVs implicitly.
     const pt = getCanvasPoint(e);
     if (activeTool === 'fill') {
       const ctx = canvas.getContext('2d');
@@ -814,7 +811,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
               </div>}
               {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
-                <p className="font-semibold text-slate-100">Texture digunakan oleh</p>
+                <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
                 <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
                 <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
                   {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
@@ -824,13 +821,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   </button>)}
                   {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
                 </div>
-                {activeObject.textureDataUrl ? (
-                  objects.filter((object) => object.textureDataUrl === activeObject.textureDataUrl).map((object) => (
-                    <div key={object.id} className="flex items-center justify-between gap-2">
-                      <span>{object.name}</span><span className="text-emerald-300">{object.id === activeObject.id ? 'Objek aktif' : 'Menggunakan texture yang sama'}</span>
+                {(() => {
+                  const usages = objects.flatMap(object => (object.materialNodes ?? [])
+                    .filter(node => node.type === 'imageTexture' && (
+                      (selectedImageBlockId && node.imageBlockId === selectedImageBlockId) ||
+                      (!selectedImageBlockId && selectedLayer && node.imageDataUrl === selectedLayer.dataUrl)
+                    ))
+                    .map(node => ({ object, node })));
+                  return usages.length ? usages.map(({ object, node }) => (
+                    <div key={object.id + ':' + node.id} className="flex items-center justify-between gap-2">
+                      <span className="truncate">{object.name} · {node.name}</span>
+                      <span className="text-emerald-300 shrink-0">Image Texture</span>
                     </div>
-                  ))
-                ) : <p>Objek ini belum memiliki texture gambar tersimpan.</p>}
+                  )) : <p className="text-slate-500">Tidak ada Image Texture node yang menggunakan data block ini.</p>;
+                })()}
               </div>}
               {activeTool === 'unwrap' && <p className="text-xs text-slate-300">UV map objek aktif dibuat ulang menggunakan Auto Unwrap. Aktifkan UV Lines di header untuk melihat hasilnya.</p>}
               {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
