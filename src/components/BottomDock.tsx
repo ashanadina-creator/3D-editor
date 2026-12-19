@@ -74,6 +74,8 @@ interface BottomDockProps {
   loopCutSettings: LoopCutSettings;
   subdivSettings: SubdivideToolSettings;
   bevelAmount: number;
+  bevelSegments: number;
+  bevelGesturePhase: 'idle' | 'width' | 'segments';
   insetAmount: number;
   smearSettings: SmearSettings;
   proportionalEditing: ProportionalEditingSettings;
@@ -149,6 +151,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   loopCutSettings,
   subdivSettings,
   bevelAmount,
+  bevelSegments,
+  bevelGesturePhase,
   insetAmount,
   onUpdateBevelAmount,
   onUpdateInsetAmount,
@@ -879,11 +883,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       )}
 
       {openToolSettings === 'bevel' && !activeDrawer && !paintEnabled && (
-        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-orange-500/40"><div className="max-w-3xl mx-auto space-y-2">
-          <div className="flex items-center justify-between"><span className="text-xs font-semibold text-orange-300">Bevel · Edge Chamfer</span><button type="button" onClick={() => onOpenToolSettings(null)} className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"><X className="w-4 h-4" /></button></div>
-          <label className="flex items-center gap-2 text-xs text-slate-200"><span className="w-16">Width</span><input type="range" min={0.02} max={0.4} step={0.01} value={bevelAmount} onChange={e => onUpdateBevelAmount(parseFloat(e.target.value))} className="touch-slider flex-1" /><span className="w-12 text-right font-mono-num">{bevelAmount.toFixed(2)}</span></label>
-          <button type="button" onClick={onBevel} className="w-full min-h-[40px] rounded-lg bg-orange-500 text-slate-950 text-xs font-bold">Apply Bevel</button>
-        </div></div>
+        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-orange-500/40">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-orange-300">Bevel · {bevelGesturePhase === 'width' ? 'Tahap 1/2 · Width' : 'Tahap 2/2 · Segments'}</div>
+              <div className="text-[11px] text-slate-300 mt-1">{bevelGesturePhase === 'width' ? 'Cubit / renggangkan dua jari untuk mengatur lebar. Angkat kedua jari untuk lanjut.' : 'Cubit / renggangkan dua jari untuk mengatur jumlah segmen. Angkat kedua jari untuk menerapkan Bevel.'}</div>
+              <div className="text-[11px] text-orange-200 font-mono-num mt-1">Width {bevelAmount.toFixed(3)} · Segments {bevelSegments}</div>
+            </div>
+            <button type="button" onClick={() => onOpenToolSettings(null)} aria-label="Batalkan Bevel" className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
+          </div>
+        </div>
       )}
       {openToolSettings === 'inset' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-violet-500/40"><div className="max-w-3xl mx-auto space-y-2">
