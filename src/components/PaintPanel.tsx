@@ -107,7 +107,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   useEffect(() => {
     if (!imageBlocksLoaded) return;
     try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
+    window.dispatchEvent(new Event('forma3d-image-blocks-changed'));
   }, [imageBlocks, imageBlocksLoaded]);
+  useEffect(() => {
+    const sync = () => {
+      try {
+        const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
+        if (Array.isArray(stored) && JSON.stringify(stored) !== JSON.stringify(imageBlocks)) {
+          setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
+        }
+      } catch { /* ignore malformed shared data */ }
+    };
+    window.addEventListener('forma3d-image-blocks-changed', sync);
+    return () => window.removeEventListener('forma3d-image-blocks-changed', sync);
+  }, [imageBlocks]);
 
   useEffect(() => {
     const existing = objects.filter(object => !!object.textureDataUrl);
@@ -663,7 +676,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             onPointerCancel={handleViewportPointerUp}
             onAuxClick={(e) => e.preventDefault()}
             style={{ touchAction: 'none',
-              backgroundColor: '#777d87',
+              backgroundColor: '#090b10',
             }}>
             <div className="absolute inset-0 flex items-center justify-center overflow-visible pointer-events-none">
               {selectedLayer ? <div
