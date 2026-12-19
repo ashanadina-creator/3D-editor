@@ -32,6 +32,7 @@ export function createDefaultMaterialGraph(color = '#cbd5e1'): {
 }
 
 export function getMaterialColorInput(nodes: MaterialNode[], links: MaterialLink[]) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
   const outputNode = nodes.find((node) => node.type === 'output');
   const surfaceLink = outputNode ? links.find((link) => link.toNodeId === outputNode.id && link.toSocket === 'surface') : undefined;
   const linkedShader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
@@ -80,7 +81,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     return fallbackValue;
   };
   if (!shader) {
-    return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08, normalMap: undefined, normalStrength: 1 };
+    return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08, normalMap: undefined, normalStrength: 1, uvMapping: 'uv' };
   }
   const base = resolveColor(input(shader, shader.type === 'principled' ? 'baseColor' : 'color'));
   const normalSource = input(shader, 'normal');
