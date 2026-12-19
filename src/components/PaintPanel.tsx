@@ -299,22 +299,38 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const commitLayers = (next: typeof layers, imageBlockId?: string) => {
     if (!activeObject) return;
     setLayers(next);
-    const output = document.createElement('canvas'); output.width=1024; output.height=1024;
-    const ctx=output.getContext('2d'); if(!ctx) return;
-    const visible=next.filter(item=>item.visible); let index=0;
-    const draw=()=>{ const layer=visible[index++]; if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}
-      const img=new Image(); img.onload=()=>{ctx.globalAlpha=layer.opacity;ctx.drawImage(img,0,0,1024,1024);ctx.globalAlpha=1;draw();}; img.src=layer.dataUrl; };
+    const blockId = imageBlockId || selectedImageBlockId || 'image-' + activeObject.id;
+    const output = document.createElement('canvas');
+    output.width = 1024;
+    output.height = 1024;
+    const ctx = output.getContext('2d');
+    if (!ctx) return;
+    const visible = next.filter(item => item.visible);
+    let index = 0;
+    const draw = () => {
+      const layer = visible[index++];
+      if (!layer) {
+        const dataUrl = output.toDataURL('image/png');
+        setImageBlocks(current => {
+          const existing = current.find(item => item.id === blockId);
+          const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
+          return existing ? current.map(item => item.id === blockId ? record : item) : [...current, record];
+        });
+        setSelectedImageBlockId(blockId);
+        onCommitTexture(activeObject.id, dataUrl, blockId);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        ctx.globalAlpha = layer.opacity;
+        ctx.drawImage(img, 0, 0, 1024, 1024);
+        ctx.globalAlpha = 1;
+        draw();
+      };
+      img.onerror = draw;
+      img.src = layer.dataUrl;
+    };
     draw();
-    const active = next.find(item => item.id === selectedLayerId);
-    if (active) {
-      const blockId = imageBlockId || selectedImageBlockId || 'image-' + activeObject.id;
-      setImageBlocks(current => {
-        const existing = current.find(item => item.id === blockId);
-        const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl: active.dataUrl, width: 1024, height: 1024 };
-        return existing ? current.map(item => item.id === blockId ? record : item) : [...current, record];
-      });
-      setSelectedImageBlockId(blockId);
-    }
   };
   const importImageFile = (file?: File) => {
     if (!file || !file.type.startsWith('image/')) return;
