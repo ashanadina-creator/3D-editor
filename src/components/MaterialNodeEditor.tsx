@@ -288,7 +288,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
           : [node];
         members.forEach((item) => consumed.add(item.id));
         const nearestIndex = Math.max(...members.map((item) => nodes.findIndex((entry) => entry.id === item.id)));
-        const distance = targetIndex - nearestIndex;
+        const distance = Math.abs(targetIndex - nearestIndex);
         return [{
           distance,
           title: String(distance),
