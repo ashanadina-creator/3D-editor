@@ -57,6 +57,8 @@ interface BottomDockProps {
   multiSelect: boolean;
   loopSelect: boolean;
   activeDrawer: DrawerTab | null;
+  materialWorkspaceOpen: boolean;
+  onOpenMaterialWorkspace: () => void;
   activeModifierCount: number;
   paintEnabled: boolean;
   refCount: number;
@@ -128,6 +130,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   multiSelect,
   loopSelect,
   activeDrawer,
+  materialWorkspaceOpen,
+  onOpenMaterialWorkspace,
   activeModifierCount,
   paintEnabled,
   refCount,
@@ -1127,12 +1131,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5" /> },
               ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
-              const isOpen = activeDrawer === tab.id;
+              const isOpen = activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => onToggleDrawer(tab.id)}
+                  onClick={() => tab.id === 'material' ? onOpenMaterialWorkspace() : onToggleDrawer(tab.id)}
                   className={`flex-1 min-h-[40px] px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                     isOpen
                       ? 'bg-[#2a303d] text-amber-300'
