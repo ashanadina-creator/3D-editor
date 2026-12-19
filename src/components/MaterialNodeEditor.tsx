@@ -52,14 +52,20 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const fallback = React.useMemo(() => createDefaultMaterialGraph(object?.color), [object?.color]);
   const nodes = object?.materialNodes?.length ? object.materialNodes : fallback.materialNodes;
   const links = object?.materialLinks ?? fallback.materialLinks;
-  const [activeInsertIndex, setActiveInsertIndex] = React.useState<number | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
+  const [insertPlacement, setInsertPlacement] = React.useState<'above' | 'below' | 'join' | 'top' | 'bottom'>('below');
   const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
-  const defaultInsertIndex = Math.max(0, maxInsertIndex);
-  const insertIndex = Math.min(activeInsertIndex ?? defaultInsertIndex, maxInsertIndex);
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
     if (object) onUpdate(object.id, { materialNodes: nextNodes, materialLinks: nextLinks });
+  };
+  const getInsertionIndex = () => {
+    const selectedIndex = nodes.findIndex((item) => item.id === selectedNodeId);
+    if (insertPlacement === 'top') return 0;
+    if (insertPlacement === 'bottom' || selectedIndex < 0) return maxInsertIndex;
+    if (insertPlacement === 'above') return Math.min(selectedIndex, maxInsertIndex);
+    return Math.min(selectedIndex + 1, maxInsertIndex);
   };
   const addNode = (type: MaterialNodeType) => {
     if (!object) return;
@@ -76,17 +82,20 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       ...(type === 'normalMap' ? { strength: 1 } : {}),
       ...(type === 'math' ? { operation: 'multiply' as const } : {}),
     };
+    const targetIndex = getInsertionIndex();
+    if (insertPlacement === 'join' && selectedNodeId) {
+      const selected = nodes.find((item) => item.id === selectedNodeId);
+      if (selected && selected.type !== 'output') node.stackId = selected.stackId ?? 'mat-stack-' + Date.now();
+    }
     const nextNodes = type === 'output'
       ? [...nodes.filter((item) => item.type !== 'output'), node]
       : (() => {
           const next = [...nodes];
-          const outputIndex = next.findIndex((item) => item.type === 'output');
-          const targetIndex = Math.min(insertIndex, outputIndex < 0 ? next.length : outputIndex);
           next.splice(targetIndex, 0, node);
           return next;
         })();
     update(nextNodes, links);
-    if (type !== 'output') setActiveInsertIndex(Math.min(insertIndex + 1, nextNodes.length));
+    if (type !== 'output') setSelectedNodeId(node.id);
   };
   const addImage = (file: File) => {
     const reader = new FileReader();
@@ -94,11 +103,14 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       if (typeof reader.result !== 'string' || !object) return;
       const node: MaterialNode = { id: 'mat-image-' + Date.now(), type: 'imageTexture', name: file.name || 'Image Texture', imageName: file.name, imageDataUrl: reader.result };
       const next = [...nodes];
-      const outputIndex = next.findIndex((item) => item.type === 'output');
-      const targetIndex = Math.min(insertIndex, outputIndex < 0 ? next.length : outputIndex);
+      const targetIndex = getInsertionIndex();
+      if (insertPlacement === 'join' && selectedNodeId) {
+        const selected = nodes.find((item) => item.id === selectedNodeId);
+        if (selected && selected.type !== 'output') node.stackId = selected.stackId ?? 'mat-stack-' + Date.now();
+      }
       next.splice(targetIndex, 0, node);
       update(next, links);
-      setActiveInsertIndex(Math.min(targetIndex + 1, next.length));
+      setSelectedNodeId(node.id);
     };
     reader.readAsDataURL(file);
   };
@@ -133,7 +145,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       .filter((link) => link.toNodeId === node.id)
       .map((link) => ({ ...link, id: 'link-' + id + '-' + link.toSocket, toNodeId: id }));
     update(next, [...links, ...clonedInputs]);
-    setActiveInsertIndex(Math.min(nodeIndex + 2, next.findIndex((item) => item.type === 'output') < 0 ? next.length : next.findIndex((item) => item.type === 'output')));
+    setSelectedNodeId(id);
     if (linked) setCollapsedNodes((current) => [...current, id]);
   };
   const moveNode = (node: MaterialNode, direction: -1 | 1) => {
@@ -154,7 +166,6 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     const insertion = nodes.slice(0, neighborFirstIndex).filter((item) => !moving.some((entry) => entry.id === item.id)).length;
     next.splice(direction < 0 ? insertion : insertion + neighborStack.length, 0, ...moving);
     update(next, links);
-    setActiveInsertIndex(Math.max(0, Math.min(direction < 0 ? insertion : insertion + neighborStack.length, next.findIndex((item) => item.type === 'output') < 0 ? next.length : next.findIndex((item) => item.type === 'output'))));
   };
   const joinNode = (node: MaterialNode, direction: -1 | 1) => {
     const index = nodes.findIndex((item) => item.id === node.id);
@@ -167,7 +178,6 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     const mergedStackIds = new Set([stackId]);
     const mergedNodeIds = next.filter((item) => item.stackId && mergedStackIds.has(item.stackId)).map((item) => item.id);
     setCollapsedNodes((current) => Array.from(new Set([...current, ...mergedNodeIds])));
-    setActiveInsertIndex(Math.min(index, maxInsertIndex));
   };
   const ungroupNode = (node: MaterialNode) => {
     if (!node.stackId) return;
@@ -183,19 +193,6 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
-  const renderInsertSlot = (index: number) => index > maxInsertIndex ? null : (
-    <button
-      key={'insert-slot-' + index}
-      type="button"
-      onClick={() => setActiveInsertIndex(index)}
-      aria-label={'Set new node position ' + (index + 1)}
-      aria-pressed={insertIndex === index}
-      className={`col-span-full w-full min-h-[42px] rounded-xl border-2 border-dotted flex items-center justify-center gap-2 text-[10px] font-semibold transition-colors ${insertIndex === index ? 'border-amber-400 bg-amber-400/10 text-amber-200' : 'border-white/15 text-slate-500 hover:border-amber-400/50 hover:text-slate-300'}`}
-    >
-      <Plus className="w-3.5 h-3.5" />
-      {insertIndex === index ? 'New nodes will be added here' : 'Select insertion position'}
-    </button>
-  );
   const sourceOptionsFor = (targetIndex: number) => nodes.slice(0, targetIndex).filter((node) => node.type !== 'output').flatMap((node) =>
     outputs[node.type].map((socket) => ({ value: node.id + '::' + socket.id, label: node.name + ' · ' + socket.label }))
   );
@@ -255,12 +252,21 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
         <main className="flex-1 min-h-0 overflow-auto p-3 sm:p-5">
           {!object ? <div className="text-sm text-slate-400">Pilih objek untuk mulai mengedit material.</div> : (
             <>
-              <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                 <div><div className="text-sm font-semibold">{object.name}</div><div className="text-[10px] text-slate-500">{nodes.length} nodes · {links.length} connections</div></div>
                 <div className="text-[10px] text-emerald-300 flex items-center gap-1"><CircleDot className="w-3 h-3" /> Live preview</div>
               </div>
+              <div className="mb-3 flex items-center gap-2">
+                <label htmlFor="node-insertion-placement" className="text-[10px] uppercase tracking-wider text-slate-500 shrink-0">Add position</label>
+                <select id="node-insertion-placement" aria-label="New node placement" value={insertPlacement} onChange={(e) => setInsertPlacement(e.target.value as typeof insertPlacement)} className="min-h-[36px] min-w-0 flex-1 bg-[#202833] border border-white/10 rounded-lg px-2 text-[11px] text-slate-200">
+                  <option value="above">Di atas node terpilih</option>
+                  <option value="below">Di bawah node terpilih</option>
+                  <option value="join">Join node</option>
+                  <option value="top">Paling atas</option>
+                  <option value="bottom">Paling bawah</option>
+                </select>
+              </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
-                {renderInsertSlot(0)}
                 {nodes.map((node, nodeIndex) => {
                   const nodeInputs = inputs[node.type] ?? [];
                   const stackMembers = node.stackId ? nodes.filter((item) => item.stackId === node.stackId) : [];
@@ -269,7 +275,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
-                    <article key={node.id} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${insertIndex === nodeIndex ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: 20 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 24) + 'px', width: 'calc(100% - ' + (stackPosition * 24) + 'px)' } : undefined}>
+                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: 20 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 24) + 'px', width: 'calc(100% - ' + (stackPosition * 24) + 'px)' } : undefined}>
                       <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
                         <button type="button" onClick={() => setCollapsedNodes((current) => current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id])} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
                         <Box className="w-3.5 h-3.5 text-slate-300" />
@@ -318,7 +324,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                       {isStacked && !collapsedNodes.includes(node.id) && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Cascade stack · Split to ungroup</div>}
                     </article>
                   );
-                }).flatMap((nodeElement, index) => [nodeElement, renderInsertSlot(index + 1)])}
+                })}
               </div>
               <div className="mt-5 rounded-xl border border-white/10 bg-[#181f28] p-3">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-2">Connections · Socket labels</div>
