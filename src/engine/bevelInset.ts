@@ -12,12 +12,25 @@ export function bevelEdgesFromMesh(mesh:MeshData,edgeKeys:EdgeKey[],amount:numbe
    const prev=face.vertIds[(i+n-1)%n],current=face.vertIds[i],next=face.vertIds[(i+1)%n],v=originalVerts.get(current),pv=originalVerts.get(prev),nv=originalVerts.get(next);
    if(!v||!pv||!nv)continue;
    const corner:{incoming?:number;outgoing?:number}={};
-   if(selected.has(makeEdgeKey(prev,current))){
-    const len=Math.hypot(pv.pos[0]-v.pos[0],pv.pos[1]-v.pos[1],pv.pos[2]-v.pos[2])||1,id=source.nextVertId++;
-    source.vertices.push({id,pos:mix(v.pos,pv.pos,clamped)});corner.incoming=id;polygon.push(id);
-   }else polygon.push(current);
-   if(selected.has(makeEdgeKey(current,next))){
-    const id=source.nextVertId++;source.vertices.push({id,pos:mix(v.pos,nv.pos,clamped)});corner.outgoing=id;polygon.push(id);
+   const incomingSelected=selected.has(makeEdgeKey(prev,current));
+   const outgoingSelected=selected.has(makeEdgeKey(current,next));
+   if(incomingSelected){
+    const id=source.nextVertId++;
+    source.vertices.push({id,pos:mix(v.pos,pv.pos,clamped)});
+    corner.incoming=id;
+    polygon.push(id);
+   }else{
+    polygon.push(current);
+   }
+   if(outgoingSelected){
+    const id=source.nextVertId++;
+    source.vertices.push({id,pos:mix(v.pos,nv.pos,clamped)});
+    corner.outgoing=id;
+    polygon.push(id);
+   }else if(incomingSelected){
+    // Keep the original corner for the untouched outgoing edge.
+    // Without this vertex the neighboring face loses its shared edge.
+    polygon.push(current);
    }
    corners.set(current,corner);
    const ids=vertexCaps.get(current)??[];if(corner.incoming!==undefined)ids.push(corner.incoming);if(corner.outgoing!==undefined)ids.push(corner.outgoing);if(ids.length)vertexCaps.set(current,ids);
