@@ -554,12 +554,12 @@ export default function App() {
       setLoopCutPickMode(Boolean(state.loopCutPickMode));
       setLoopCutSession(state.loopCutSession || null);
       setEditMirrorPlane(Boolean(state.editMirrorPlane));
-      if (Array.isArray(state.dataBlocks)) void replaceDataBlocks(state.dataBlocks);
+      if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
       if (state.camera) {
-        window.setTimeout(() => {
-          viewportRef.current?.setCameraState(state.camera);
-          lastSavedCameraRef.current = JSON.stringify(state.camera);
-        }, 300);
+        // Let the viewport finish mounting before applying the persisted camera.
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        viewportRef.current?.setCameraState(state.camera);
+        lastSavedCameraRef.current = JSON.stringify(state.camera);
       }
       savedFingerprintRef.current = null;
       hasUnsavedChangesRef.current = false;
