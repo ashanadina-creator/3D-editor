@@ -160,20 +160,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   useEffect(() => {
     if (!activeObject) return;
-    const initial = activeObject.textureDataUrl || (() => {
-      const c = document.createElement('canvas'); c.width = 1024; c.height = 1024;
-      const x = c.getContext('2d'); if (x) { x.fillStyle = activeObject.color; x.fillRect(0, 0, 1024, 1024); }
-      return c.toDataURL('image/png');
-    })();
+    const linkedImage = (activeObject.materialNodes ?? []).find(node => node.type === 'imageTexture' && node.imageDataUrl);
+    const initial = activeObject.textureDataUrl || linkedImage?.imageDataUrl || '';
     let stored: typeof layers = [];
     try {
       const raw = localStorage.getItem('uv-editor-layers-' + activeObject.id);
       if (raw) stored = JSON.parse(raw);
     } catch { stored = []; }
     const valid = stored.length > 0 && stored.every(item => typeof item.id === 'string' && typeof item.dataUrl === 'string');
-    const initialLayers = valid ? stored : [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }];
+    const initialLayers = valid ? stored : (initial ? [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }] : []);
     setLayers(initialLayers); setLayersObjectId(activeObject.id);
-    setSelectedLayerId(initialLayers[0].id); setSelection([]);
+    setSelectedLayerId(initialLayers[0]?.id ?? ''); setSelectedImageBlockId(
+      imageBlocks.find(block => block.dataUrl === initial)?.id ?? null
+    ); setSelection([]);
     setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
   }, [activeObject?.id, editorOpen]);
 
@@ -667,10 +666,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               backgroundColor: '#777d87',
             }}>
             <div className="absolute inset-0 flex items-center justify-center overflow-visible pointer-events-none">
-              <div
-                className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-[#171b23] pointer-events-auto"
+              {selectedLayer ? <div
+                className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-transparent pointer-events-auto"
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center center' }}>
-                <div className="absolute inset-0 pointer-events-none" style={{backgroundColor:'#777d87',backgroundImage:'linear-gradient(45deg,#c9cdd2 25%,transparent 25%),linear-gradient(-45deg,#c9cdd2 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#c9cdd2 75%),linear-gradient(-45deg,transparent 75%,#c9cdd2 75%)',backgroundSize:'24px 24px',backgroundPosition:'0 0,0 12px,12px -12px,-12px 0'}} />
                 <canvas ref={layersBelowRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-0 w-full h-full" />
                 <canvas ref={paintCanvasRef} width={1024} height={1024}
                   style={{ opacity: selectedLayer?.opacity ?? 1, touchAction: 'none' }}
@@ -686,9 +684,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                   <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
                 </div>}
-              </div>
+              </div> : <div className="pointer-events-auto flex flex-col items-center justify-center gap-3 px-6 text-center">
+                <ImagePlus className="w-10 h-10 text-slate-500" />
+                <p className="text-sm font-semibold text-slate-200">No image in this UV workspace</p>
+                <p className="text-xs text-slate-500 max-w-xs">Create an image data block or select an existing Image Texture block to start painting.</p>
+                <button type="button" onClick={() => {
+                  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024;
+                  const dataUrl = canvas.toDataURL('image/png');
+                  const id = 'image-' + Date.now();
+                  const block = { id, name: activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
+                  setImageBlocks(current => [...current, block]);
+                  setSelectedImageBlockId(id);
+                  setLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }]);
+                  setSelectedLayerId('base'); setActiveTool('brush');
+                }} className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
+              </div>}
             </div>
-            <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>
+            {selectedLayer && <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>}
             <div className="absolute right-3 top-3 sm:right-5 sm:top-5 flex items-center gap-1.5 rounded-lg bg-[#11151d]/95 border border-white/10 p-1.5 shadow-xl">
               <button type="button" onClick={() => zoomBy(0.8)} title="Zoom out" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomOut className="w-4 h-4" /></button>
               <button type="button" onClick={resetView} title="Reset view" className="min-w-14 h-8 px-2 rounded-md hover:bg-white/10 text-[11px] font-mono">{Math.round(view.scale * 100)}%</button>
