@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { MaterialNode, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
+import { useImageDataBlocks } from '../engine/dataBlocks';
 
 interface PaintPanelProps {
   activeObject: SceneObject | undefined;
@@ -102,8 +103,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState('base');
   const [layersObjectId, setLayersObjectId] = useState<string | null>(null);
-  const [imageBlocks, setImageBlocks] = useState<{id:string;name:string;dataUrl:string;width:number;height:number}[]>([]);
-  const [imageBlocksLoaded, setImageBlocksLoaded] = useState(false);
+  const [imageBlocks, setImageBlocks] = useImageDataBlocks();
   const [clipboardImage, setClipboardImage] = useState<string | null>(null);
   const [selectedImageBlockId, setSelectedImageBlockId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,32 +126,6 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   });
 
   const uvReady = activeObject ? hasValidUVs(activeObject.mesh) : false;
-
-  useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
-      if (Array.isArray(stored)) setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
-    } catch { setImageBlocks([]); }
-    setImageBlocksLoaded(true);
-  }, []);
-
-  useEffect(() => {
-    if (!imageBlocksLoaded) return;
-    try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
-    window.dispatchEvent(new Event('forma3d-image-blocks-changed'));
-  }, [imageBlocks, imageBlocksLoaded]);
-  useEffect(() => {
-    const sync = () => {
-      try {
-        const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
-        if (Array.isArray(stored) && JSON.stringify(stored) !== JSON.stringify(imageBlocks)) {
-          setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
-        }
-      } catch { /* ignore malformed shared data */ }
-    };
-    window.addEventListener('forma3d-image-blocks-changed', sync);
-    return () => window.removeEventListener('forma3d-image-blocks-changed', sync);
-  }, [imageBlocks]);
 
   useEffect(() => {
     const existing = objects.filter(object => !!object.textureDataUrl);
