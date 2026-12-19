@@ -1883,7 +1883,8 @@ export default function App() {
         multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer,
         materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
-        vertexDisplay, openToolSettings, dataBlocks: getDataBlockSnapshotSafe(),
+        vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
+        history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
       },
     };
     const blob = new Blob([JSON.stringify(project)], { type: 'application/vnd.zeliya.project+json' });
