@@ -11,6 +11,7 @@ export interface MaterialEvaluation {
   bumpStrength: number;
   normalMap?: string;
   normalStrength: number;
+  uvMapping: 'uv' | 'planar' | 'cubic' | 'spherical';
 }
 
 export function createDefaultMaterialGraph(color = '#cbd5e1'): {
@@ -52,7 +53,12 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     const link = links.find((item) => item.toNodeId === node.id && item.toSocket === socket);
     return link ? byId.get(link.fromNodeId) : undefined;
   };
-  const shader = nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
+  const outputNode = nodes.find((node) => node.type === 'output');
+  const surfaceLink = outputNode ? links.find((link) => link.toNodeId === outputNode.id && link.toSocket === 'surface') : undefined;
+  const linkedShader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
+  const shader = linkedShader && (linkedShader.type === 'principled' || linkedShader.type === 'diffuse')
+    ? linkedShader
+    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
   const resolveColor = (node?: MaterialNode): { color?: string; map?: string } => {
     if (!node) return { color: object.color };
     if (node.type === 'solidColor') return { color: node.color ?? object.color };
@@ -97,5 +103,6 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     bumpStrength: strength * (bumpNode?.distance ?? 1),
     normalMap: resolveTexture(normalMapSource),
     normalStrength: normalMapNode?.strength ?? 1,
+    uvMapping: (base.map ? input(shader, shader.type === 'principled' ? 'baseColor' : 'color')?.uvMapping : undefined) ?? 'uv',
   };
 }
