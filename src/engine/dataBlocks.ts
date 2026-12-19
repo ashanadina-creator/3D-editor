@@ -66,7 +66,8 @@ async function initialize() {
       request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
       request.onerror = () => reject(request.error);
     });
-    blocks = saved;
+    const pending = blocks;
+    blocks = [...saved, ...pending.filter((item) => !saved.some((stored) => stored.id === item.id))];
     const legacy = JSON.parse(localStorage.getItem(LEGACY_IMAGE_KEY) || '[]') as Partial<ImageDataBlock>[];
     let migrated = false;
     legacy.forEach((item) => {
