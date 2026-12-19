@@ -31,7 +31,12 @@ export function createDefaultMaterialGraph(color = '#cbd5e1'): {
 }
 
 export function getMaterialColorInput(nodes: MaterialNode[], links: MaterialLink[]) {
-  const shader = nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
+  const outputNode = nodes.find((node) => node.type === 'output');
+  const surfaceLink = outputNode ? links.find((link) => link.toNodeId === outputNode.id && link.toSocket === 'surface') : undefined;
+  const linkedShader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
+  const shader = linkedShader && (linkedShader.type === 'principled' || linkedShader.type === 'diffuse')
+    ? linkedShader
+    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
   if (!shader) return undefined;
   const socket = shader.type === 'principled' ? 'baseColor' : 'color';
   const link = links.find((item) => item.toNodeId === shader.id && item.toSocket === socket);
