@@ -2503,6 +2503,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
         const alphaMaskTexture = materialGraph.alpha ? textureLoader.load(materialGraph.alpha) : null;
         const bumpMapTexture = materialGraph.bump ? textureLoader.load(materialGraph.bump) : null;
+        const normalMapTexture = materialGraph.normalMap ? textureLoader.load(materialGraph.normalMap) : null;
+        if (normalMapTexture) {
+          normalMapTexture.colorSpace = THREE.NoColorSpace;
+          normalMapTexture.wrapS = THREE.RepeatWrapping;
+          normalMapTexture.wrapT = THREE.RepeatWrapping;
+        }
         if (alphaMaskTexture) {
           alphaMaskTexture.colorSpace = THREE.NoColorSpace;
           alphaMaskTexture.wrapS = THREE.RepeatWrapping;
@@ -2520,6 +2526,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           alphaTest: alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
           bumpScale: materialGraph.bumpStrength,
+          normalMap: normalMapTexture,
+          normalScale: new THREE.Vector2(materialGraph.normalStrength, materialGraph.normalStrength),
           roughness: materialGraph.roughness,
           metalness: materialGraph.metallic,
           specularIntensity: materialGraph.specular,
@@ -2554,6 +2562,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           solidMat.dispose();
           alphaMaskTexture?.dispose();
           bumpMapTexture?.dispose();
+          normalMapTexture?.dispose();
         }
 
         // Wireframe edges (evaluated surface + control cage overlay when modifiers active)
