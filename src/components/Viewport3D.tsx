@@ -1,4 +1,4 @@
-import { createDefaultMaterialGraph, getMaterialColorInput } from '../engine/materialGraph';
+import { evaluateMaterialGraph } from '../engine/materialGraph';
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -2493,21 +2493,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
-        const materialFallback = createDefaultMaterialGraph(obj.color);
-        const materialNodes = obj.materialNodes?.length ? obj.materialNodes : materialFallback.materialNodes;
-        const materialLinks = obj.materialLinks ?? materialFallback.materialLinks;
-        const colorInput = getMaterialColorInput(materialNodes, materialLinks);
+        const materialGraph = evaluateMaterialGraph(obj);
         const textureLoader = new THREE.TextureLoader();
-        const nodeColorTexture = colorInput?.type === 'imageTexture' && colorInput.imageDataUrl
-          ? textureLoader.load(colorInput.imageDataUrl)
-          : null;
+        const nodeColorTexture = materialGraph.map ? textureLoader.load(materialGraph.map) : null;
         if (nodeColorTexture) {
           nodeColorTexture.colorSpace = THREE.SRGBColorSpace;
           nodeColorTexture.wrapS = THREE.RepeatWrapping;
           nodeColorTexture.wrapT = THREE.RepeatWrapping;
         }
-        const alphaMaskTexture = obj.alphaMaskDataUrl ? textureLoader.load(obj.alphaMaskDataUrl) : null;
-        const bumpMapTexture = obj.bumpMapDataUrl ? textureLoader.load(obj.bumpMapDataUrl) : null;
+        const alphaMaskTexture = materialGraph.alpha ? textureLoader.load(materialGraph.alpha) : null;
+        const bumpMapTexture = materialGraph.bump ? textureLoader.load(materialGraph.bump) : null;
         if (alphaMaskTexture) {
           alphaMaskTexture.colorSpace = THREE.NoColorSpace;
           alphaMaskTexture.wrapS = THREE.RepeatWrapping;
@@ -2518,15 +2513,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           bumpMapTexture.wrapS = THREE.RepeatWrapping;
           bumpMapTexture.wrapT = THREE.RepeatWrapping;
         }
-        const solidMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(nodeColorTexture || (useMap && paintEntry) ? '#ffffff' : (colorInput?.type === 'solidColor' ? colorInput.color ?? obj.color : obj.color)),
+        const solidMat = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(nodeColorTexture || (useMap && paintEntry) ? '#ffffff' : materialGraph.color),
           map: nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
           alphaMap: alphaMaskTexture,
           alphaTest: alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
-          bumpScale: obj.bumpScale ?? 0.08,
-          roughness: obj.roughness,
-          metalness: obj.metalness,
+          bumpScale: materialGraph.bumpStrength,
+          roughness: materialGraph.roughness,
+          metalness: materialGraph.metallic,
+          specularIntensity: materialGraph.specular,
           side: THREE.DoubleSide,
           transparent: props.shadingMode === 'xray' || (obj.opacity ?? 1) < 1 || Boolean(alphaMaskTexture),
           opacity: (props.shadingMode === 'xray' ? 0.42 : 1.0) * (obj.opacity ?? 1),
