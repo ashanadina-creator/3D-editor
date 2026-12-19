@@ -139,6 +139,7 @@ export interface MaterialNode {
   position?: { x: number; y: number };
   stackId?: string;
   linkGroupId?: string;
+  linkGroupColor?: string;
 }
 
 export interface MaterialLink {
