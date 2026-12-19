@@ -33,6 +33,7 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { PaintPanel } from './PaintPanel';
+import { MaterialNodeEditor } from './MaterialNodeEditor';
 
 export type DrawerTab = 'create' | 'modifiers' | 'reference' | 'paint' | 'material' | 'scene';
 
@@ -1128,84 +1129,15 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 
 
       {activeTab === 'material' && (
-        <div className="max-w-3xl mx-auto space-y-3">
+        <div className="max-w-3xl mx-auto">
           {!activeObject ? (
             <p className="text-xs text-slate-400">Pilih objek untuk mengedit material.</p>
           ) : (
-            <div className="rounded-xl border border-white/10 bg-[#222630] p-3 space-y-3">
-              <div className="flex items-center justify-between">
-                <div><div className="text-sm font-semibold text-slate-100">Material Editor</div><div className="text-[11px] text-slate-400">{activeObject.name} · Principled surface</div></div>
-                <span className="text-[11px] text-amber-300 font-mono-num">RGBA</span>
-              </div>
-              <label className="flex items-center justify-between gap-3 text-xs text-slate-300">
-                <span>Base Color</span><div className="flex items-center gap-2">
-                  <input type="color" value={activeObject.color} onChange={(e) => onUpdateObject(activeObject.id, { color: e.target.value })} className="w-10 h-8 rounded-md bg-transparent border border-white/15 cursor-pointer" aria-label="Base color" />
-                  <span className="font-mono-num text-slate-400">{activeObject.color.toUpperCase()}</span>
-                </div>
-              </label>
-              <div className="h-px bg-white/10" />
-              <label className="block space-y-1.5 text-xs text-slate-300">
-                <span className="flex justify-between"><span>Alpha / Opacity</span><span className="font-mono-num text-amber-300">{Math.round((activeObject.opacity ?? 1) * 100)}%</span></span>
-                <input type="range" min={0} max={1} step={0.01} value={activeObject.opacity ?? 1} onChange={(e) => onUpdateObject(activeObject.id, { opacity: parseFloat(e.target.value) })} className="touch-slider w-full" />
-                <span className="flex justify-between text-[10px] text-slate-500"><span>0 · Transparan</span><span>1 · Opaque</span></span>
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1.5 text-xs text-slate-300">
-                  <span className="flex justify-between"><span>Roughness</span><span className="font-mono-num">{activeObject.roughness.toFixed(2)}</span></span>
-                  <input type="range" min={0} max={1} step={0.01} value={activeObject.roughness} onChange={(e) => onUpdateObject(activeObject.id, { roughness: parseFloat(e.target.value) })} className="touch-slider w-full" />
-                </label>
-                <label className="block space-y-1.5 text-xs text-slate-300">
-                  <span className="flex justify-between"><span>Metalness</span><span className="font-mono-num">{activeObject.metalness.toFixed(2)}</span></span>
-                  <input type="range" min={0} max={1} step={0.01} value={activeObject.metalness} onChange={(e) => onUpdateObject(activeObject.id, { metalness: parseFloat(e.target.value) })} className="touch-slider w-full" />
-                </label>
-              </div>
-
-              <div className="h-px bg-white/10" />
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200">Alpha Mask</span>
-                  {activeObject.alphaMaskDataUrl && <button type="button" onClick={() => onUpdateObject(activeObject.id, { alphaMaskDataUrl: undefined })} className="text-[10px] text-red-300 hover:text-red-200">Remove</button>}
-                </div>
-                <label className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#1b2029] p-2.5 cursor-pointer">
-                  <span className="text-xs text-slate-300">{activeObject.alphaMaskDataUrl ? 'Replace mask image' : 'Load grayscale mask image'}</span>
-                  <span className="text-[10px] text-amber-300">PNG / JPG</span>
-                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = () => { if (typeof reader.result === 'string') onUpdateObject(activeObject.id, { alphaMaskDataUrl: reader.result }); };
-                    reader.readAsDataURL(file);
-                    e.currentTarget.value = '';
-                  }} />
-                </label>
-                <p className="text-[10px] text-slate-500">Mask hitam = transparan, putih = terlihat. Nilai abu-abu menghasilkan transparansi parsial.</p>
-              </div>
-              <div className="h-px bg-white/10" />
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200">Bump Map</span>
-                  {activeObject.bumpMapDataUrl && <button type="button" onClick={() => onUpdateObject(activeObject.id, { bumpMapDataUrl: undefined })} className="text-[10px] text-red-300 hover:text-red-200">Remove</button>}
-                </div>
-                <label className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#1b2029] p-2.5 cursor-pointer">
-                  <span className="text-xs text-slate-300">{activeObject.bumpMapDataUrl ? 'Replace bump image' : 'Load height map image'}</span>
-                  <span className="text-[10px] text-amber-300">PNG / JPG</span>
-                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = () => { if (typeof reader.result === 'string') onUpdateObject(activeObject.id, { bumpMapDataUrl: reader.result }); };
-                    reader.readAsDataURL(file);
-                    e.currentTarget.value = '';
-                  }} />
-                </label>
-                <label className="block space-y-1.5 text-xs text-slate-300">
-                  <span className="flex justify-between"><span>Bump Strength</span><span className="font-mono-num text-amber-300">{(activeObject.bumpScale ?? 0.08).toFixed(2)}</span></span>
-                  <input type="range" min={0} max={1} step={0.01} value={activeObject.bumpScale ?? 0.08} onChange={(e) => onUpdateObject(activeObject.id, { bumpScale: parseFloat(e.target.value) })} className="touch-slider w-full" />
-                </label>
-                <p className="text-[10px] text-slate-500">Gunakan gambar grayscale sebagai height map untuk memberi ilusi relief pada permukaan.</p>
-              </div>
-
-              <div className="rounded-lg border border-white/10 p-2.5 flex items-center justify-between gap-3"><span className="text-[11px] text-slate-400">Alpha blending</span><span className="text-xs font-medium text-emerald-300">{(activeObject.opacity ?? 1) < 1 ? 'Enabled' : 'Disabled'}</span></div>
+            <div className="rounded-xl border border-white/10 bg-[#222630] p-3">
+              <MaterialNodeEditor
+                object={activeObject}
+                onUpdate={(patch) => onUpdateObject(activeObject.id, patch)}
+              />
             </div>
           )}
         </div>
