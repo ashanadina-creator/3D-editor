@@ -111,6 +111,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const setNode = (node: MaterialNode, patch: Partial<MaterialNode>) =>
     update(nodes.map((item) => item.id === node.id ? { ...item, ...patch } : item), links);
   const moveNode = (node: MaterialNode, direction: -1 | 1) => {
+    if (node.type === 'output') return;
     const index = nodes.findIndex((item) => item.id === node.id);
     if (index < 0) return;
     const stackId = node.stackId;
@@ -132,7 +133,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const joinNode = (node: MaterialNode, direction: -1 | 1) => {
     const index = nodes.findIndex((item) => item.id === node.id);
     const neighbor = nodes[index + direction];
-    if (!neighbor) return;
+    if (!neighbor || node.type === 'output' || neighbor.type === 'output') return;
     const stackId = node.stackId ?? neighbor.stackId ?? ('mat-stack-' + Date.now());
     const mergeIds = new Set([node.stackId, neighbor.stackId, stackId].filter(Boolean));
     const next = nodes.map((item) => mergeIds.has(item.stackId) || item.id === node.id || item.id === neighbor.id ? { ...item, stackId } : item);
@@ -244,10 +245,10 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                         <span className="text-[11px] font-bold flex-1 truncate">{node.name}</span>
                         {isStacked && <span className="text-[8px] text-violet-300 shrink-0">STACK {stackPosition + 1}/{stackMembers.length}</span>}
                         <div className="flex items-center gap-0.5 shrink-0">
-                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, -1); }} aria-label={'Move ' + node.name + ' up'} disabled={stackStart === 0} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowUp className="w-3 h-3" /></button>
-                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={stackEnd === nodes.length - 1} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
-                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, -1); }} aria-label={'Join ' + node.name + ' up'} disabled={nodeIndex === 0} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowUpToLine className="w-3 h-3" /></button>
-                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, 1); }} aria-label={'Join ' + node.name + ' down'} disabled={nodeIndex === nodes.length - 1} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowDownToLine className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, -1); }} aria-label={'Move ' + node.name + ' up'} disabled={node.type === 'output' || stackStart === 0} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowUp className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={node.type === 'output' || stackEnd >= nodes.length - 2} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, -1); }} aria-label={'Join ' + node.name + ' up'} disabled={node.type === 'output' || nodeIndex === 0 || nodes[nodeIndex - 1]?.type === 'output'} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowUpToLine className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, 1); }} aria-label={'Join ' + node.name + ' down'} disabled={node.type === 'output' || nodeIndex === nodes.length - 1 || nodes[nodeIndex + 1]?.type === 'output'} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowDownToLine className="w-3 h-3" /></button>
                           {isStacked && <button type="button" onClick={(event) => { event.stopPropagation(); ungroupNode(node); }} aria-label={'Ungroup ' + node.name} className="w-6 h-7 rounded hover:bg-amber-500/15 text-amber-200 flex items-center justify-center"><Split className="w-3 h-3" /></button>}
                           {node.type !== 'output' && <button type="button" onClick={(event) => { event.stopPropagation(); removeNode(node); }} aria-label={'Remove ' + node.name} className="w-6 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3 h-3" /></button>}
                         </div>
