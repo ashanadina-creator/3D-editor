@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X } from 'lucide-react';
 import { createDefaultMaterialGraph } from '../engine/materialGraph';
 import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
 
@@ -110,6 +110,40 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   };
   const setNode = (node: MaterialNode, patch: Partial<MaterialNode>) =>
     update(nodes.map((item) => item.id === node.id ? { ...item, ...patch } : item), links);
+  const moveNode = (node: MaterialNode, direction: -1 | 1) => {
+    const index = nodes.findIndex((item) => item.id === node.id);
+    if (index < 0) return;
+    const stackId = node.stackId;
+    const moving = stackId ? nodes.filter((item) => item.stackId === stackId) : [node];
+    const movingIndices = moving.map((item) => nodes.findIndex((entry) => entry.id === item.id));
+    const start = Math.min(...movingIndices);
+    const end = Math.max(...movingIndices);
+    const targetIndex = direction < 0 ? start - 1 : end + 1;
+    if (targetIndex < 0 || targetIndex >= nodes.length) return;
+    const neighbor = nodes[targetIndex];
+    const neighborStack = neighbor.stackId ? nodes.filter((item) => item.stackId === neighbor.stackId) : [neighbor];
+    const next = nodes.filter((item) => !moving.some((entry) => entry.id === item.id));
+    const neighborFirstIndex = nodes.findIndex((item) => item.id === neighborStack[0].id);
+    const insertion = nodes.slice(0, neighborFirstIndex).filter((item) => !moving.some((entry) => entry.id === item.id)).length;
+    next.splice(direction < 0 ? insertion : insertion + neighborStack.length, 0, ...moving);
+    update(next, links);
+    setActiveInsertIndex(Math.max(0, Math.min(direction < 0 ? insertion : insertion + neighborStack.length, next.findIndex((item) => item.type === 'output') < 0 ? next.length : next.findIndex((item) => item.type === 'output'))));
+  };
+  const joinNode = (node: MaterialNode, direction: -1 | 1) => {
+    const index = nodes.findIndex((item) => item.id === node.id);
+    const neighbor = nodes[index + direction];
+    if (!neighbor) return;
+    const stackId = node.stackId ?? neighbor.stackId ?? ('mat-stack-' + Date.now());
+    const mergeIds = new Set([node.stackId, neighbor.stackId, stackId].filter(Boolean));
+    const next = nodes.map((item) => mergeIds.has(item.stackId) || item.id === node.id || item.id === neighbor.id ? { ...item, stackId } : item);
+    update(next, links);
+    setCollapsedNodes((current) => Array.from(new Set([...current, node.id, neighbor.id])));
+    setActiveInsertIndex(Math.min(index, maxInsertIndex));
+  };
+  const ungroupNode = (node: MaterialNode) => {
+    if (!node.stackId) return;
+    update(nodes.map((item) => item.stackId === node.stackId ? { ...item, stackId: undefined } : item), links);
+  };
   const removeNode = (node: MaterialNode) => {
     if (node.type === 'output') return;
     update(nodes.filter((item) => item.id !== node.id), links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
@@ -193,18 +227,28 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
                 {renderInsertSlot(0)}
-                {nodes.map((node) => {
+                {nodes.map((node, nodeIndex) => {
                   const nodeInputs = inputs[node.type] ?? [];
+                  const stackMembers = node.stackId ? nodes.filter((item) => item.stackId === node.stackId) : [];
+                  const stackPosition = stackMembers.findIndex((item) => item.id === node.id);
+                  const isStacked = stackMembers.length > 1;
                   return (
-                    <article key={node.id} className={`rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden ${nodeColor[node.type]}`}>
-                      <div className="px-3 py-2.5 bg-[#252e3a] flex items-center gap-2">
+                    <article key={node.id} onClick={() => setActiveInsertIndex(nodeIndex)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${insertIndex === nodeIndex ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? (stackPosition > 0 ? '-mt-2' : 'z-10') : ''}`} style={isStacked ? { zIndex: 20 - stackPosition } : undefined}>
+                      <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
                         <button type="button" onClick={() => setCollapsedNodes((current) => current.includes(node.id) ? current.filter((id) => id !== node.id) : [...current, node.id])} aria-label={(collapsedNodes.includes(node.id) ? 'Expand ' : 'Collapse ') + node.name} aria-expanded={!collapsedNodes.includes(node.id)} className="w-7 h-7 rounded-md hover:bg-white/5 text-slate-300 flex items-center justify-center shrink-0">{collapsedNodes.includes(node.id) ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}</button>
                         <Box className="w-3.5 h-3.5 text-slate-300" />
-                        <span className="text-xs font-bold flex-1 truncate">{node.name}</span>
-                        <span className="text-[9px] uppercase tracking-wider text-slate-500">{node.type}</span>
-                        {node.type !== 'output' && <button type="button" onClick={() => removeNode(node)} aria-label={'Remove ' + node.name} className="w-7 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>}
+                        <span className="text-[11px] font-bold flex-1 truncate">{node.name}</span>
+                        {isStacked && <span className="text-[8px] text-violet-300 shrink-0">STACK {stackPosition + 1}/{stackMembers.length}</span>}
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, -1); }} aria-label={'Move ' + node.name + ' up'} disabled={nodeIndex === 0} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowUp className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={nodeIndex === nodes.length - 1} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, -1); }} aria-label={'Join ' + node.name + ' up'} disabled={nodeIndex === 0} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowUpToLine className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, 1); }} aria-label={'Join ' + node.name + ' down'} disabled={nodeIndex === nodes.length - 1} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowDownToLine className="w-3 h-3" /></button>
+                          {isStacked && <button type="button" onClick={(event) => { event.stopPropagation(); ungroupNode(node); }} aria-label={'Ungroup ' + node.name} className="w-6 h-7 rounded hover:bg-amber-500/15 text-amber-200 flex items-center justify-center"><Split className="w-3 h-3" /></button>}
+                          {node.type !== 'output' && <button type="button" onClick={(event) => { event.stopPropagation(); removeNode(node); }} aria-label={'Remove ' + node.name} className="w-6 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3 h-3" /></button>}
+                        </div>
                       </div>
-                      {!collapsedNodes.includes(node.id) && <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                      {!collapsedNodes.includes(node.id) && !isStacked && <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
                         <div className="min-w-0 space-y-2">
                           <div className="text-[9px] uppercase tracking-wider text-slate-500 flex items-center gap-1"><ArrowDownUp className="w-3 h-3" /> Inputs</div>
                           {nodeInputs.length === 0 ? <div className="text-[10px] text-slate-600">No inputs</div> : nodeInputs.map((socket) => {
@@ -231,6 +275,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           {node.type === 'imageTexture' && <span className="block text-[9px] text-slate-500">Color + Alpha</span>}
                         </div>
                       </div>}
+                      {isStacked && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Grouped stack · tap Split to ungroup</div>}
                     </article>
                   );
                 }).flatMap((nodeElement, index) => [nodeElement, renderInsertSlot(index + 1)])}
