@@ -82,6 +82,50 @@ const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
 
+const AUTOSAVE_DB_NAME = 'forma3d-project-autosave';
+const AUTOSAVE_STORE_NAME = 'projects';
+const AUTOSAVE_RECORD_KEY = 'current-project';
+
+function openAutoSaveDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(AUTOSAVE_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(AUTOSAVE_STORE_NAME)) {
+        request.result.createObjectStore(AUTOSAVE_STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function readAutoSavedProject(): Promise<Record<string, any> | null> {
+  const db = await openAutoSaveDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(AUTOSAVE_STORE_NAME, 'readonly')
+      .objectStore(AUTOSAVE_STORE_NAME).get(AUTOSAVE_RECORD_KEY);
+    request.onsuccess = () => {
+      db.close();
+      resolve(request.result && typeof request.result === 'object' ? request.result : null);
+    };
+    request.onerror = () => {
+      db.close();
+      reject(request.error);
+    };
+  });
+}
+
+async function writeAutoSavedProject(project: Record<string, any>): Promise<void> {
+  const db = await openAutoSaveDb();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(AUTOSAVE_STORE_NAME, 'readwrite');
+    transaction.objectStore(AUTOSAVE_STORE_NAME).put(project, AUTOSAVE_RECORD_KEY);
+    transaction.oncomplete = () => { db.close(); resolve(); };
+    transaction.onerror = () => { db.close(); reject(transaction.error); };
+    transaction.onabort = () => { db.close(); reject(transaction.error); };
+  });
+}
+
 const REFERENCE_IMAGES_DB = 'forma3d_reference_images';
 const REFERENCE_IMAGES_STORE = 'references';
 
@@ -412,7 +456,7 @@ export default function App() {
   const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
   const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
 
-  const [toast, setToast] = useState<string | null>(null);
+  const [autoSaveReady, setAutoSaveReady] = useState(false);\n  const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const edgeLoopSelectionRef = useRef(false);
 
@@ -454,6 +498,124 @@ export default function App() {
       showToast('Gambar referensi gagal disimpan. Periksa ruang penyimpanan browser.');
     });
   }, [referenceImages, referenceImagesLoaded, showToast]);
+
+
+  // Restore the latest complete Zeliya snapshot before enabling autosave.
+  useEffect(() => {
+    if (!dataBlocksReady || !referenceImagesLoaded) return;
+    let cancelled = false;
+    readAutoSavedProject().then((project) => {
+      if (cancelled || !project || project.format !== 'zeliya' || !project.state) return;
+      const state = project.state;
+      if (Array.isArray(state.objects) && state.objects.length) {
+        setObjects(state.objects);
+        setActiveObjectId(state.activeObjectId || state.objects[0].id);
+        if (Array.isArray(state.history) && state.history.length) {
+          setHistory(state.history);
+          setHistoryIndex(typeof state.historyIndex === 'number'
+            ? Math.max(0, Math.min(state.historyIndex, state.history.length - 1))
+            : state.history.length - 1);
+        } else {
+          setHistory([cloneSceneObjects(state.objects)]);
+          setHistoryIndex(0);
+        }
+      }
+      if (state.selectionMode) setSelectionMode(state.selectionMode);
+      if (state.transformMode) setTransformMode(state.transformMode);
+      if (state.selectionToolMode) setSelectionToolMode(state.selectionToolMode);
+      if (typeof state.selectionOnlyVisible === 'boolean') setSelectionOnlyVisible(state.selectionOnlyVisible);
+      if (typeof state.autoSelectBeforeTransform === 'boolean') setAutoSelectBeforeTransform(state.autoSelectBeforeTransform);
+      if (state.shadingMode) setShadingMode(state.shadingMode);
+      if (state.cameraProjection) setCameraProjection(state.cameraProjection);
+      if (typeof state.orbitLocked === 'boolean') setOrbitLocked(state.orbitLocked);
+      if (typeof state.navigationOnly === 'boolean') setNavigationOnly(state.navigationOnly);
+      if (typeof state.deleteBrushMode === 'boolean') setDeleteBrushMode(state.deleteBrushMode);
+      if (state.pendingTransformMode !== undefined) setPendingTransformMode(state.pendingTransformMode);
+      setSelectedVerts(state.selectedVerts || []);
+      setSelectedEdges(state.selectedEdges || []);
+      setSelectedFaces(state.selectedFaces || []);
+      setMultiSelect(Boolean(state.multiSelect));
+      setLoopSelect(Boolean(state.loopSelect));
+      setAddIntoActiveMesh(Boolean(state.addIntoActiveMesh));
+      setDrawMode(Boolean(state.drawMode));
+      setActiveDrawer(state.activeDrawer || null);
+      setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
+      if (Array.isArray(state.referenceImages)) setReferenceImages(state.referenceImages);
+      if (state.paintSettings) setPaintSettings(state.paintSettings);
+      if (state.smearSettings) setSmearSettings(state.smearSettings);
+      if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings);
+      if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
+      if (state.subdivSettings) setSubdivSettings(state.subdivSettings);
+      if (typeof state.bevelAmount === 'number') setBevelAmount(state.bevelAmount);
+      if (typeof state.insetAmount === 'number') setInsetAmount(state.insetAmount);
+      if (state.vertexDisplay) setVertexDisplay(state.vertexDisplay);
+      setOpenToolSettings(state.openToolSettings || null);
+      setBridgeSession(state.bridgeSession || null);
+      setLoopCutPickMode(Boolean(state.loopCutPickMode));
+      setLoopCutSession(state.loopCutSession || null);
+      setEditMirrorPlane(Boolean(state.editMirrorPlane));
+      if (Array.isArray(state.dataBlocks)) void replaceDataBlocks(state.dataBlocks);
+      if (state.camera) {
+        window.setTimeout(() => {
+          viewportRef.current?.setCameraState(state.camera);
+          lastSavedCameraRef.current = JSON.stringify(state.camera);
+        }, 300);
+      }
+      savedFingerprintRef.current = null;
+      hasUnsavedChangesRef.current = false;
+    }).catch((error) => {
+      console.warn('Could not restore Zeliya browser autosave:', error);
+    }).finally(() => {
+      if (!cancelled) setAutoSaveReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [dataBlocksReady, referenceImagesLoaded]);
+
+  // Keep a full Zeliya-format project snapshot in IndexedDB, including live viewport camera state.
+  useEffect(() => {
+    if (!autoSaveReady) return;
+    let writing = false;
+    const saveSnapshot = () => {
+      if (writing) return;
+      writing = true;
+      const project = {
+        format: 'zeliya',
+        version: 1,
+        savedAt: new Date().toISOString(),
+        application: 'Zeliya',
+        state: {
+          objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+          selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+          camera: viewportRef.current?.getCameraState() ?? null,
+          orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
+          selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
+          drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+          bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
+          openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
+          history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
+        },
+      };
+      void writeAutoSavedProject(project).catch((error) => {
+        console.warn('Zeliya browser autosave failed:', error);
+      }).finally(() => { writing = false; });
+    };
+    const interval = window.setInterval(saveSnapshot, 900);
+    const flush = () => saveSnapshot();
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', flush);
+    saveSnapshot();
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', flush);
+    };
+  }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+    selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked,
+    navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
+    multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer, materialWorkspaceOpen,
+    referenceImages, paintSettings, smearSettings, bridgeSettings, loopCutSettings, subdivSettings,
+    bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
+    loopCutSession, editMirrorPlane, history, historyIndex, dataBlocks]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
