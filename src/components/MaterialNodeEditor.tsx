@@ -22,7 +22,6 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({ object, 
       ...links.filter((link) => !(link.toNodeId === diffuse.id && link.toSocket === 'color')),
       { id: 'color-link-' + Date.now(), fromNodeId: source.id, fromSocket: source.type === 'imageTexture' ? 'color' : 'color', toNodeId: diffuse.id, toSocket: 'color' },
     ]);
-    if (source.type === 'solidColor' && source.color) onUpdate({ color: source.color });
   };
   const addColor = () => {
     const node: MaterialNode = { id: 'color-' + Date.now(), type: 'solidColor', name: 'Solid Color', color: '#cbd5e1' };
@@ -55,7 +54,6 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({ object, 
   const setNodeColor = (node: MaterialNode, color: string) => {
     const next = nodes.map((item) => item.id === node.id ? { ...item, color } : item);
     updateGraph(next, links);
-    if (input?.id === node.id) onUpdate({ color });
   };
   const inputNodes = nodes.filter((node) => node.type === 'solidColor' || node.type === 'imageTexture');
 
