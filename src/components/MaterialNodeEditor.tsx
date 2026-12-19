@@ -79,7 +79,20 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   React.useEffect(() => {
     if (!imageBlocksLoaded) return;
     try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
+    window.dispatchEvent(new Event('forma3d-image-blocks-changed'));
   }, [imageBlocks, imageBlocksLoaded]);
+  React.useEffect(() => {
+    const sync = () => {
+      try {
+        const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
+        if (Array.isArray(stored) && JSON.stringify(stored) !== JSON.stringify(imageBlocks)) {
+          setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
+        }
+      } catch { /* ignore malformed shared data */ }
+    };
+    window.addEventListener('forma3d-image-blocks-changed', sync);
+    return () => window.removeEventListener('forma3d-image-blocks-changed', sync);
+  }, [imageBlocks]);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
