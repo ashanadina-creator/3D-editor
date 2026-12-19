@@ -54,6 +54,7 @@ export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
   focusActiveObject: () => void;
   captureScreenshot: () => string | null;
+  getCameraState: () => { position: [number, number, number]; target: [number, number, number]; quaternion: [number, number, number, number]; projection: CameraProjection; zoom: number } | null;
 }
 
 interface Viewport3DProps {
@@ -425,6 +426,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rt.cameraAnim.active = true;
           rt.requestRender();
         }
+      },
+      getCameraState() {
+        const rt = runtimeRef.current;
+        if (!rt) return null;
+        const camera = rt.activeCamera;
+        return {
+          position: [camera.position.x, camera.position.y, camera.position.z] as [number, number, number],
+          target: [rt.orbit.target.x, rt.orbit.target.y, rt.orbit.target.z] as [number, number, number],
+          quaternion: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w] as [number, number, number, number],
+          projection: camera === rt.orthoCamera ? 'orthographic' as const : 'perspective' as const,
+          zoom: camera.zoom,
+        };
       },
       captureScreenshot() {
         const rt = runtimeRef.current;
