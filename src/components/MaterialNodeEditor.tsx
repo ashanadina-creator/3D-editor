@@ -134,15 +134,37 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       : new Set([node.id]);
     update(nodes.map((item) => linkedIds.has(item.id) ? { ...item, ...patch, id: item.id } : item), links);
   };
+  const createUniqueLinkColor = () => {
+    const used = new Set(nodes.map((item) => item.linkGroupColor).filter(Boolean));
+    // Randomized HSL hues are converted to hex so the stored color is stable across renders.
+    for (let attempt = 0; attempt < 360; attempt += 1) {
+      const hue = Math.floor(Math.random() * 360);
+      const saturation = 62 + Math.floor(Math.random() * 16);
+      const lightness = 38 + Math.floor(Math.random() * 10);
+      const chroma = (1 - Math.abs(2 * lightness / 100 - 1)) * saturation / 100;
+      const x = chroma * (1 - Math.abs((hue / 60) % 2 - 1));
+      const m = lightness / 100 - chroma / 2;
+      const [r, g, b] = hue < 60 ? [chroma, x, 0] : hue < 120 ? [x, chroma, 0] : hue < 180 ? [0, chroma, x] : hue < 240 ? [0, x, chroma] : hue < 300 ? [x, 0, chroma] : [chroma, 0, x];
+      const hex = '#' + [r, g, b].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('');
+      if (!used.has(hex)) return hex;
+    }
+    // A deterministic fallback remains unique even in the extremely unlikely event of exhaustion.
+    let fallbackColor = '#7c3aed';
+    while (used.has(fallbackColor)) fallbackColor = '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
+    return fallbackColor;
+  };
   const duplicateNode = (node: MaterialNode, linked: boolean) => {
     if (node.type === 'output') return;
     const id = 'mat-' + node.type + '-copy-' + Date.now();
     const existingGroup = node.linkGroupId;
     const linkGroupId = linked ? (existingGroup ?? 'mat-link-group-' + Date.now()) : undefined;
-    const nextNodes = nodes.map((item) => item.id === node.id && linked && !existingGroup
-      ? { ...item, linkGroupId }
+    const linkGroupColor = linked
+      ? (nodes.find((item) => item.linkGroupId === existingGroup && item.linkGroupColor)?.linkGroupColor ?? createUniqueLinkColor())
+      : undefined;
+    const nextNodes = nodes.map((item) => linked && (item.id === node.id || (existingGroup && item.linkGroupId === existingGroup))
+      ? { ...item, linkGroupId, linkGroupColor }
       : item);
-    const clone: MaterialNode = { ...node, id, name: node.name + (linked ? ' (Linked)' : ' Copy'), linkGroupId };
+    const clone: MaterialNode = { ...node, id, name: node.name + (linked ? ' (Linked)' : ' Copy'), linkGroupId, linkGroupColor };
     const nodeIndex = nodes.findIndex((item) => item.id === node.id);
     const next = [...nextNodes];
     next.splice(Math.min(nodeIndex + 1, next.length), 0, clone);
@@ -193,7 +215,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     const remaining = nodes.filter((item) => item.id !== node.id);
     const remainingGroup = node.linkGroupId ? remaining.filter((item) => item.linkGroupId === node.linkGroupId) : [];
     const normalized = remainingGroup.length < 2
-      ? remaining.map((item) => item.linkGroupId === node.linkGroupId ? { ...item, linkGroupId: undefined } : item)
+      ? remaining.map((item) => item.linkGroupId === node.linkGroupId ? { ...item, linkGroupId: undefined, linkGroupColor: undefined } : item)
       : remaining;
     update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
@@ -277,11 +299,13 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackMembers = node.stackId ? nodes.filter((item) => item.stackId === node.stackId) : [];
                   const stackPosition = stackMembers.findIndex((item) => item.id === node.id);
                   const isStacked = stackMembers.length > 1;
+                  const isLinkedTwin = Boolean(node.linkGroupId && nodes.some((item) => item.id !== node.id && item.linkGroupId === node.linkGroupId));
+                  const linkedTwinActive = isLinkedTwin && selectedNodeId === node.id;
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
-                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? 'col-span-full' : ''}`} style={isStacked ? { zIndex: collapsedNodes.includes(node.id) ? 20 + stackPosition : 100 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 6) + 'px', width: 'calc(100% - ' + (stackPosition * 6) + 'px)' } : undefined}>
-                      <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
+                    <article key={node.id} onClick={() => setSelectedNodeId(node.id)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all duration-300 ${nodeColor[node.type]} ${selectedNodeId === node.id ? 'ring-2 ring-amber-400/70' : ''} ${linkedTwinActive ? 'animate-pulse ring-2 ring-offset-2 ring-offset-[#11151c]' : ''} ${isStacked ? 'col-span-full' : ''}`} style={{ ...(isStacked ? { zIndex: collapsedNodes.includes(node.id) ? 20 + stackPosition : 100 + stackPosition, marginTop: stackPosition > 0 ? '-30px' : '0px', marginLeft: (stackPosition * 6) + 'px', width: 'calc(100% - ' + (stackPosition * 6) + 'px)' } : {}), ...(isLinkedTwin && node.linkGroupColor ? { backgroundColor: 'color-mix(in srgb, ' + node.linkGroupColor + ' 20%, #1b222c)', borderColor: node.linkGroupColor, boxShadow: linkedTwinActive ? '0 0 0 2px ' + node.linkGroupColor + ', 0 0 22px ' + node.linkGroupColor + '88' : undefined } : {}) }}>
+                      <div className={`px-2 py-2 flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`} style={isLinkedTwin && node.linkGroupColor ? { backgroundColor: 'color-mix(in srgb, ' + node.linkGroupColor + ' 28%, #252e3a)' } : { backgroundColor: '#252e3a' }}>
                         <button type="button" onClick={() => setCollapsedNodes((current) => {
                           const isCollapsed = current.includes(node.id);
                           if (!isCollapsed) return [...current, node.id];
