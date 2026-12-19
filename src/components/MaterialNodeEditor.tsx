@@ -137,7 +137,9 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     const mergeIds = new Set([node.stackId, neighbor.stackId, stackId].filter(Boolean));
     const next = nodes.map((item) => mergeIds.has(item.stackId) || item.id === node.id || item.id === neighbor.id ? { ...item, stackId } : item);
     update(next, links);
-    setCollapsedNodes((current) => Array.from(new Set([...current, node.id, neighbor.id])));
+    const mergedStackIds = new Set([stackId]);
+    const mergedNodeIds = next.filter((item) => item.stackId && mergedStackIds.has(item.stackId)).map((item) => item.id);
+    setCollapsedNodes((current) => Array.from(new Set([...current, ...mergedNodeIds])));
     setActiveInsertIndex(Math.min(index, maxInsertIndex));
   };
   const ungroupNode = (node: MaterialNode) => {
@@ -232,6 +234,8 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackMembers = node.stackId ? nodes.filter((item) => item.stackId === node.stackId) : [];
                   const stackPosition = stackMembers.findIndex((item) => item.id === node.id);
                   const isStacked = stackMembers.length > 1;
+                  const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
+                  const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
                     <article key={node.id} onClick={() => setActiveInsertIndex(nodeIndex)} className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden transition-all ${nodeColor[node.type]} ${insertIndex === nodeIndex ? 'ring-2 ring-amber-400/70' : ''} ${isStacked ? (stackPosition > 0 ? '-mt-2' : 'z-10') : ''}`} style={isStacked ? { zIndex: 20 - stackPosition } : undefined}>
                       <div className={`px-2 py-2 bg-[#252e3a] flex items-center gap-1.5 ${isStacked ? 'min-h-[42px]' : ''}`}>
@@ -240,15 +244,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                         <span className="text-[11px] font-bold flex-1 truncate">{node.name}</span>
                         {isStacked && <span className="text-[8px] text-violet-300 shrink-0">STACK {stackPosition + 1}/{stackMembers.length}</span>}
                         <div className="flex items-center gap-0.5 shrink-0">
-                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, -1); }} aria-label={'Move ' + node.name + ' up'} disabled={nodeIndex === 0} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowUp className="w-3 h-3" /></button>
-                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={nodeIndex === nodes.length - 1} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, -1); }} aria-label={'Move ' + node.name + ' up'} disabled={stackStart === 0} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowUp className="w-3 h-3" /></button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={stackEnd === nodes.length - 1} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
                           <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, -1); }} aria-label={'Join ' + node.name + ' up'} disabled={nodeIndex === 0} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowUpToLine className="w-3 h-3" /></button>
                           <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, 1); }} aria-label={'Join ' + node.name + ' down'} disabled={nodeIndex === nodes.length - 1} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowDownToLine className="w-3 h-3" /></button>
                           {isStacked && <button type="button" onClick={(event) => { event.stopPropagation(); ungroupNode(node); }} aria-label={'Ungroup ' + node.name} className="w-6 h-7 rounded hover:bg-amber-500/15 text-amber-200 flex items-center justify-center"><Split className="w-3 h-3" /></button>}
                           {node.type !== 'output' && <button type="button" onClick={(event) => { event.stopPropagation(); removeNode(node); }} aria-label={'Remove ' + node.name} className="w-6 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3 h-3" /></button>}
                         </div>
                       </div>
-                      {!collapsedNodes.includes(node.id) && !isStacked && <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                      {!collapsedNodes.includes(node.id) && <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
                         <div className="min-w-0 space-y-2">
                           <div className="text-[9px] uppercase tracking-wider text-slate-500 flex items-center gap-1"><ArrowDownUp className="w-3 h-3" /> Inputs</div>
                           {nodeInputs.length === 0 ? <div className="text-[10px] text-slate-600">No inputs</div> : nodeInputs.map((socket) => {
@@ -275,7 +279,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           {node.type === 'imageTexture' && <span className="block text-[9px] text-slate-500">Color + Alpha</span>}
                         </div>
                       </div>}
-                      {isStacked && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Grouped stack · tap Split to ungroup</div>}
+                      {isStacked && <div className="px-3 pb-1 text-[8px] text-violet-300/70">Grouped stack · expand a title to edit · Split to ungroup</div>}
                     </article>
                   );
                 }).flatMap((nodeElement, index) => [nodeElement, renderInsertSlot(index + 1)])}
