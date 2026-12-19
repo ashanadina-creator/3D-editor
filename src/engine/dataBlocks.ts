@@ -24,9 +24,16 @@ type Listener = () => void;
 let blocks: DataBlock[] = [];
 let loaded = false;
 let dbPromise: Promise<IDBDatabase> | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
 const listeners = new Set<Listener>();
 
 function emit() { listeners.forEach((listener) => listener()); }
+function queuePersist(snapshot: DataBlock[]) {
+  writeQueue = writeQueue.then(() => persistAll(snapshot)).catch((error) => {
+    console.warn('Data-block save failed:', error);
+  });
+  return writeQueue;
+}
 function openDatabase(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
@@ -111,7 +118,7 @@ export function useImageDataBlocks(): [ImageDataBlock[], (update: ImageDataBlock
     });
     blocks = [...retained, ...next];
     emit();
-    void persistAll(blocks).catch((error) => console.warn('Data-block save failed:', error));
+    void queuePersist(blocks);
   };
   return [images, setImages];
 }
@@ -124,11 +131,11 @@ export async function upsertDataBlock<T>(input: { id: string; name: string; type
   const next = { ...input, createdAt: previous?.createdAt ?? now, updatedAt: now } as DataBlock<T>;
   blocks = [...blocks.filter((block) => block.id !== input.id), next as DataBlock];
   emit();
-  await persistAll(blocks);
+  await queuePersist(blocks);
   return next;
 }
 export async function deleteDataBlock(id: string) {
   blocks = blocks.filter((block) => block.id !== id);
   emit();
-  await persistAll(blocks);
+  await queuePersist(blocks);
 }
