@@ -129,6 +129,7 @@ export interface MaterialNode {
   color?: string;
   imageDataUrl?: string;
   imageName?: string;
+  imageBlockId?: string;
   value?: number;
   metallic?: number;
   roughness?: number;
