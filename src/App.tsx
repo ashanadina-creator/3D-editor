@@ -265,6 +265,7 @@ export default function App() {
   const dataBlocks = useDataBlocks();
   const hasUnsavedChangesRef = useRef(false);
   const savedFingerprintRef = useRef<string | null>(null);
+  const lastSavedCameraRef = useRef<string | null>(null);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
 
   const [objects, setObjects] = useState<SceneObject[]>(() => {
@@ -505,6 +506,12 @@ export default function App() {
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
     hasUnsavedChangesRef.current = savedFingerprintRef.current !== projectFingerprint;
   }, [projectFingerprint]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (lastSavedCameraRef.current === null) lastSavedCameraRef.current = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const activeObject = useMemo(
     () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
@@ -1929,7 +1936,9 @@ export default function App() {
   }, [pushHistory, showToast]);
 
   const handleLoadProjectFile = useCallback(async (file: File) => {
-    if (hasUnsavedChangesRef.current && !window.confirm('Project memiliki perubahan yang belum disimpan. Overwrite?')) return;
+    const currentCamera = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
+    const cameraChanged = lastSavedCameraRef.current !== null && lastSavedCameraRef.current !== currentCamera;
+    if ((hasUnsavedChangesRef.current || cameraChanged) && !window.confirm('Project memiliki perubahan yang belum disimpan. Overwrite?')) return;
     try {
       const fileText = await file.text();
       const extension = file.name.toLowerCase().split('.').pop();
@@ -1973,9 +1982,10 @@ export default function App() {
         const loadedHistory = Array.isArray(state.history) && state.history.length ? state.history : [cloneSceneObjects(loaded)];
         setHistory(loadedHistory); setHistoryIndex(typeof state.historyIndex === 'number' ? Math.min(state.historyIndex, loadedHistory.length - 1) : loadedHistory.length - 1);
         if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
-        if (state.camera) window.setTimeout(() => viewportRef.current?.setCameraState(state.camera), 80);
+        if (state.camera) window.setTimeout(() => { viewportRef.current?.setCameraState(state.camera); lastSavedCameraRef.current = JSON.stringify(state.camera); }, 120);
         showToast('Project Zeliya berhasil dibuka');
       } else throw new Error('Format tidak didukung. Pilih file .zeliya atau .obj.');
+      if (extension === 'obj') lastSavedCameraRef.current = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
       hasUnsavedChangesRef.current = false; savedFingerprintRef.current = null;
     } catch (error) { showToast(error instanceof Error ? error.message : 'Gagal membuka project'); }
   }, [showToast]);
@@ -2009,6 +2019,7 @@ export default function App() {
     document.body.removeChild(anchor);
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     savedFingerprintRef.current = projectFingerprint;
+    lastSavedCameraRef.current = JSON.stringify(project.state.camera);
     hasUnsavedChangesRef.current = false;
     showToast('Project Zeliya berhasil disimpan');
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
