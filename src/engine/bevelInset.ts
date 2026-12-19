@@ -2,10 +2,10 @@ import { cloneMeshData, makeEdgeKey } from './primitives';
 import { EdgeKey, MeshData, MeshFace, MeshVertex, Vec3 } from './types';
 import { getEdgeMap, getVertMap, computeFaceNormal, normalizeVec } from './meshOps';
 const mix=(a:Vec3,b:Vec3,t:number):Vec3=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
-export function bevelEdgesFromMesh(mesh:MeshData,edgeKeys:EdgeKey[],amount:number):MeshData{
+export function bevelEdgesFromMesh(mesh:MeshData,edgeKeys:EdgeKey[],amount:number,segments=1):MeshData{
  const selected=new Set(edgeKeys),edgeMap=getEdgeMap(mesh),valid=Array.from(selected).filter(k=>edgeMap.has(k));
  if(!valid.length)return cloneMeshData(mesh);
- const source=cloneMeshData(mesh),originalVerts=getVertMap(source),faceCornerPoints=new Map<number,Map<number,{incoming?:number;outgoing?:number}>>(),nextFaces:MeshFace[]=[],vertexCaps=new Map<number,number[]>(),clamped=Math.max(.005,Math.min(.45,amount));
+ const source=cloneMeshData(mesh),originalVerts=getVertMap(source),faceCornerPoints=new Map<number,Map<number,{incoming?:number;outgoing?:number}>>(),nextFaces:MeshFace[]=[],vertexCaps=new Map<number,number[]>(),clamped=Math.max(.005,Math.min(.45,amount)),segmentCount=Math.max(1,Math.min(16,Math.round(segments)));
  for(const face of source.faces){
   const n=face.vertIds.length,corners=new Map<number,{incoming?:number;outgoing?:number}>(),polygon:number[]=[];
   for(let i=0;i<n;i++){
@@ -45,7 +45,19 @@ export function bevelEdgesFromMesh(mesh:MeshData,edgeKeys:EdgeKey[],amount:numbe
   const [a,b]=key.split(':').map(Number);
   const point=(corners:Map<number,{incoming?:number;outgoing?:number}>,face:MeshFace,v:number,other:number)=>{const c=corners.get(v),i=face.vertIds.indexOf(v);return face.vertIds[(i+1)%face.vertIds.length]===other?c?.outgoing:c?.incoming;};
   const aa=point(cA,fA,a,b),ba=point(cA,fA,b,a),ab=point(cB,fB,a,b),bb=point(cB,fB,b,a);
-  if(aa!==undefined&&ba!==undefined&&ab!==undefined&&bb!==undefined)source.faces.push({id:source.nextFaceId++,vertIds:[aa,ba,bb,ab]});
+  if(aa!==undefined&&ba!==undefined&&ab!==undefined&&bb!==undefined){
+   const rows:{a:number;b:number}[]=[{a:aa,b:ab}];
+   const pa=source.vertices.find(v=>v.id===aa)?.pos,pb=source.vertices.find(v=>v.id===ab)?.pos,qa=source.vertices.find(v=>v.id===ba)?.pos,qb=source.vertices.find(v=>v.id===bb)?.pos;
+   if(pa&&pb&&qa&&qb)for(let step=1;step<segmentCount;step++){
+    const t=step/segmentCount,aId=source.nextVertId++,bId=source.nextVertId++;
+    source.vertices.push({id:aId,pos:mix(pa,pb,t)},{id:bId,pos:mix(qa,qb,t)});
+    rows.push({a:aId,b:bId});
+    const capA=vertexCaps.get(a)??[];capA.push(aId);vertexCaps.set(a,capA);
+    const capB=vertexCaps.get(b)??[];capB.push(bId);vertexCaps.set(b,capB);
+   }
+   rows.push({a:ba,b:bb});
+   for(let step=0;step<rows.length-1;step++)source.faces.push({id:source.nextFaceId++,vertIds:[rows[step].a,rows[step+1].a,rows[step+1].b,rows[step].b]});
+  }
  }
  for(const [vertexId,raw] of vertexCaps){
   const ids=Array.from(new Set(raw));
