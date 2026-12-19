@@ -33,7 +33,7 @@ interface PaintPanelProps {
   paintSettings: PaintSettings;
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
   onAutoUnwrap: () => void;
-  onCommitTexture: (objectId: string, dataUrl: string) => void;
+  onCommitTexture: (objectId: string, dataUrl: string, imageBlockId?: string) => void;
   onResetTexture: (objectId: string) => void;
   onDownloadTexture: () => void;
 }
@@ -364,7 +364,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         : [...current, record];
     });
     setSelectedImageBlockId(blockId);
-    onCommitTexture(activeObject.id, dataUrl);
+    onCommitTexture(activeObject.id, dataUrl, blockId);
   };
 
   // Draw UV wireframe overlay on separate non-exported canvas
