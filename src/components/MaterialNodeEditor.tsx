@@ -472,8 +472,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                             {imageBlocks.length === 0 && <div className="text-[9px] text-slate-500">No image data blocks yet.</div>}
                             <label className="block space-y-1">
                               <span className="text-[9px] uppercase tracking-wider text-slate-500">Texture Coordinates</span>
-                              <select aria-label="Texture coordinate mapping" value={node.uvMapping ?? 'uv'} onChange={(e) => setNode(node, { uvMapping: e.target.value as MaterialNode['uvMapping'] })} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
-                                <option value="uv">UV Map (Auto UV)</option>
+                              <select aria-label="Texture coordinate mapping" value={node.uvMapping ?? 'uv'} onChange={(e) => {
+                                const mapping = e.target.value as MaterialNode['uvMapping'];
+                                setNode(node, { uvMapping: mapping });
+                                if (mapping === 'uv' && object) {
+                                  // Explicit UV Wrap selection is the only node-side unwrap trigger.
+                                  window.dispatchEvent(new CustomEvent('forma3d-request-uv-unwrap', { detail: { objectId: object.id } }));
+                                }
+                              }} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
+                                <option value="uv">UV Wrap (Generate UV)</option>
                                 <option value="planar">Planar Projection</option>
                                 <option value="cubic">Cubic Projection</option>
                                 <option value="spherical">Spherical Projection</option>
