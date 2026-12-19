@@ -300,7 +300,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   const stackPosition = stackMembers.findIndex((item) => item.id === node.id);
                   const isStacked = stackMembers.length > 1;
                   const isLinkedTwin = Boolean(node.linkGroupId && nodes.some((item) => item.id !== node.id && item.linkGroupId === node.linkGroupId));
-                  const linkedTwinActive = isLinkedTwin && selectedNodeId === node.id;
+                  const linkedTwinActive = isLinkedTwin && nodes.some((item) => item.id === selectedNodeId && item.linkGroupId === node.linkGroupId);
                   const stackStart = isStacked ? Math.min(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   const stackEnd = isStacked ? Math.max(...stackMembers.map((item) => nodes.findIndex((entry) => entry.id === item.id))) : nodeIndex;
                   return (
