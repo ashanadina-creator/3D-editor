@@ -55,6 +55,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
   const [insertPlacement, setInsertPlacement] = React.useState<'above' | 'below' | 'join' | 'top' | 'bottom'>('below');
   const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
+  const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
@@ -220,9 +221,36 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
-  const sourceOptionsFor = (targetIndex: number) => nodes.slice(0, targetIndex).filter((node) => node.type !== 'output').flatMap((node) =>
-    outputs[node.type].map((socket) => ({ value: node.id + '::' + socket.id, label: node.name + ' · ' + socket.label }))
-  );
+  const sourceGroupsFor = (targetIndex: number) => {
+    const eligible = nodes.slice(0, targetIndex).filter((node) => node.type !== 'output');
+    const consumed = new Set<string>();
+    return eligible
+      .slice()
+      .reverse()
+      .flatMap((node) => {
+        if (consumed.has(node.id)) return [];
+        const members = node.stackId
+          ? eligible.filter((item) => item.stackId === node.stackId)
+          : [node];
+        members.forEach((item) => consumed.add(item.id));
+        const nearestIndex = Math.max(...members.map((item) => nodes.findIndex((entry) => entry.id === item.id)));
+        const distance = targetIndex - nearestIndex;
+        return [{
+          distance,
+          title: String(distance),
+          stacked: members.length > 1,
+          nodes: members.slice().reverse().map((member) => ({
+            id: member.id,
+            name: member.name,
+            options: outputs[member.type].map((socket) => ({
+              value: member.id + '::' + socket.id,
+              label: socket.label,
+            })),
+          })),
+        }];
+      })
+      .sort((a, b) => a.distance - b.distance);
+  };
   const getLink = (node: MaterialNode, socket: string) => links.find((link) => link.toNodeId === node.id && link.toSocket === socket);
   const renderDefault = (node: MaterialNode, socket: Socket) => {
     if (getLink(node, socket.id)) return null;
@@ -337,10 +365,31 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                             const selected = link ? link.fromNodeId + '::' + link.fromSocket : '';
                             return <div key={socket.id} className="space-y-1">
                               <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-300 shrink-0" /><span className="text-[10px] text-slate-300">{socket.label}</span></div>
-                              <select aria-label={node.name + ' ' + socket.label + ' connection'} value={selected} onChange={(e) => connect(node, socket.id, e.target.value)} className="w-full min-h-[32px] bg-[#111720] border border-white/10 rounded-md px-1.5 text-[9px] text-slate-300">
-                                <option value="">Default / not connected</option>
-                                {sourceOptionsFor(nodeIndex).filter((option) => !option.value.startsWith(node.id + '::')).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                              </select>
+                              <div className="relative">
+                                <button type="button" aria-label={node.name + ' ' + socket.label + ' connection'} aria-expanded={openSourceKey === node.id + '::' + socket.id} onClick={() => setOpenSourceKey((current) => current === node.id + '::' + socket.id ? null : node.id + '::' + socket.id)} className="w-full min-h-[30px] bg-[#111720] border border-white/10 rounded-md px-2 text-[9px] text-slate-300 flex items-center justify-between gap-2 text-left">
+                                  <span className="truncate">{selected ? (() => { const [sourceId, sourceSocket] = selected.split('::'); const sourceNode = nodes.find((item) => item.id === sourceId); return sourceNode ? sourceNode.name + ' · ' + (outputs[sourceNode.type].find((item) => item.id === sourceSocket)?.label ?? sourceSocket) : 'Missing source'; })() : 'Choose input source'}</span>
+                                  <ChevronDown className="w-3 h-3 shrink-0 text-slate-500" />
+                                </button>
+                                {openSourceKey === node.id + '::' + socket.id && <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-[150] max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-[#10161f] shadow-2xl p-1.5">
+                                  <button type="button" onClick={() => { connect(node, socket.id, ''); setOpenSourceKey(null); }} className={`w-full rounded-md px-2 py-1.5 text-left text-[9px] hover:bg-white/5 ${!selected ? 'text-amber-200 bg-white/5' : 'text-slate-400'}`}>Default / not connected</button>
+                                  {sourceGroupsFor(nodeIndex).map((sourceGroup) => {
+                                    const availableNodes = sourceGroup.nodes.map((sourceNode) => ({ ...sourceNode, options: sourceNode.options.filter((option) => !option.value.startsWith(node.id + '::')) })).filter((sourceNode) => sourceNode.options.length > 0);
+                                    if (!availableNodes.length) return null;
+                                    return <section key={sourceGroup.title + '-' + sourceGroup.nodes[0]?.id} className="mt-1.5">
+                                      <div className="px-2 py-1 text-[8px] font-bold tracking-[0.14em] text-slate-500 uppercase border-t border-white/5">{sourceGroup.title}{sourceGroup.stacked ? ' · Stack' : ''}</div>
+                                      <div className={sourceGroup.stacked ? 'ml-1 border-l border-violet-400/30 pl-1' : ''}>
+                                        {availableNodes.map((sourceNode) => <div key={sourceNode.id} className="mb-0.5">
+                                          {sourceGroup.stacked && <div className="px-2 pt-1 text-[8px] text-violet-300/80 truncate">{sourceNode.name}</div>}
+                                          {sourceNode.options.map((option) => <button key={option.value} type="button" onClick={() => { connect(node, socket.id, option.value); setOpenSourceKey(null); }} className={`w-full rounded-md px-2 py-1.5 text-left text-[9px] flex items-center justify-between gap-2 hover:bg-white/5 ${selected === option.value ? 'bg-amber-400/10 text-amber-200' : 'text-slate-300'}`}>
+                                            <span className="truncate">{sourceGroup.stacked ? option.label : sourceNode.name + ' · ' + option.label}</span>
+                                            {selected === option.value && <CircleDot className="w-3 h-3 shrink-0" />}
+                                          </button>)}
+                                        </div>)}
+                                      </div>
+                                    </section>;
+                                  })}
+                                </div>}
+                              </div>
                               {renderDefault(node, socket)}
                             </div>;
                           })}
