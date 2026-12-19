@@ -1265,7 +1265,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const updateSmearRing = (visible: boolean, px = 0, py = 0) => {
         const ring = smearRingRef.current;
         if (!ring) return;
-        const r = propsRef.current.smearSettings.radius;
+        const settings = propsRef.current.smearSettings;
+        const camera = runtime.activeCamera;
+        const zoomScale = camera.isOrthographicCamera
+          ? (camera as THREE.OrthographicCamera).zoom
+          : 5 / Math.max(0.1, camera.position.distanceTo(runtime.orbit.target));
+        const r = Math.max(12, settings.radius * (settings.constantScreenSize ? 1 : zoomScale));
         if (!visible) {
           ring.style.opacity = '0';
           return;
@@ -1868,7 +1873,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             Boolean(pickMesh) &&
             candidateVerts.length <= 1200;
 
-          const radius = Math.max(12, p.smearSettings.radius);
+          const cameraZoomScale = curCam.isOrthographicCamera
+            ? (curCam as THREE.OrthographicCamera).zoom
+            : 5 / Math.max(0.1, curCam.position.distanceTo(runtime.orbit.target));
+          const radius = Math.max(12, p.smearSettings.radius * (p.smearSettings.constantScreenSize ? 1 : cameraZoomScale));
           const strength = p.smearSettings.strength;
           const bestByOrig = new Map<
             number,
