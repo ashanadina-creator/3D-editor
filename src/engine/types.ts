@@ -130,6 +130,7 @@ export interface MaterialNode {
   imageDataUrl?: string;
   imageName?: string;
   imageBlockId?: string;
+  uvMapping?: 'uv' | 'planar' | 'cubic' | 'spherical';
   value?: number;
   metallic?: number;
   roughness?: number;
