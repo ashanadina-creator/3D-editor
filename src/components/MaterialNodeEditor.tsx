@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X, Upload } from 'lucide-react';
 import { createDefaultMaterialGraph } from '../engine/materialGraph';
 import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
 
@@ -67,6 +67,19 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
   const [addNodePanelOpen, setAddNodePanelOpen] = React.useState(false);
   const [activeAddCategory, setActiveAddCategory] = React.useState<string>(groups[0].title);
+  const [imageBlocks, setImageBlocks] = React.useState<{ id: string; name: string; dataUrl: string; width: number; height: number }[]>([]);
+  const [imageBlocksLoaded, setImageBlocksLoaded] = React.useState(false);
+  React.useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
+      if (Array.isArray(stored)) setImageBlocks(stored.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.dataUrl === 'string'));
+    } catch { setImageBlocks([]); }
+    setImageBlocksLoaded(true);
+  }, []);
+  React.useEffect(() => {
+    if (!imageBlocksLoaded) return;
+    try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
+  }, [imageBlocks, imageBlocksLoaded]);
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
@@ -111,25 +124,46 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(nextNodes, links);
     if (type !== 'output') setSelectedNodeId(node.id);
   };
-  const addImage = (file: File) => {
+  const importImageToBlock = (node: MaterialNode, file?: File) => {
+    if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result !== 'string' || !object) return;
-      const node: MaterialNode = { id: 'mat-image-' + Date.now(), type: 'imageTexture', name: file.name || 'Image Texture', imageName: file.name, imageDataUrl: reader.result };
-      const next = [...nodes];
-      const targetIndex = getInsertionIndex();
-      const selectedForJoin = insertPlacement === 'join' ? nodes.find((item) => item.id === selectedNodeId && item.type !== 'output') : undefined;
-      const joinStackId = selectedForJoin ? (selectedForJoin.stackId ?? 'mat-stack-' + Date.now()) : undefined;
-      if (joinStackId) {
-        node.stackId = joinStackId;
-        const selectedIndex = next.findIndex((item) => item.id === selectedForJoin?.id);
-        if (selectedIndex >= 0) next[selectedIndex] = { ...next[selectedIndex], stackId: joinStackId };
-      }
-      next.splice(targetIndex, 0, node);
-      update(next, links);
-      setSelectedNodeId(node.id);
+      if (typeof reader.result !== 'string') return;
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const context = canvas.getContext('2d');
+        if (!context) return;
+        context.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const block = {
+          id: 'image-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+          name: file.name.replace(/\\.[^.]+$/, '') || 'Imported Image',
+          dataUrl: canvas.toDataURL('image/png'),
+          width: canvas.width,
+          height: canvas.height,
+        };
+        setImageBlocks((current) => [...current, block]);
+        setNode(node, { imageBlockId: block.id, imageName: block.name, imageDataUrl: block.dataUrl });
+      };
+      img.src = reader.result;
     };
     reader.readAsDataURL(file);
+  };
+  const createImageBlock = (node: MaterialNode) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 1024;
+    const block = {
+      id: 'image-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+      name: 'Untitled',
+      dataUrl: canvas.toDataURL('image/png'),
+      width: canvas.width,
+      height: canvas.height,
+    };
+    setImageBlocks((current) => [...current, block]);
+    setNode(node, { imageBlockId: block.id, imageName: block.name, imageDataUrl: block.dataUrl });
   };
   const connect = (target: MaterialNode, socket: string, value: string) => {
     const [sourceId, sourceSocket] = value ? value.split('::') : ['', ''];
@@ -331,10 +365,6 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                   </div>
                 </section>
               ))}
-              <label className="min-h-[43px] rounded-lg px-2.5 py-2 bg-sky-500/10 border border-sky-400/20 text-sky-200 text-[11px] font-semibold flex items-center gap-2 cursor-pointer">
-                <ImagePlus className="w-4 h-4" /> Import Image Data Block
-                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) addImage(file); e.currentTarget.value = ''; }} />
-              </label>
             </div>}
           </section>
         </aside>
@@ -420,7 +450,27 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           })}
                           {node.type === 'value' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Value<input aria-label="Value output" type="number" step="0.01" value={node.value ?? 0.5} onChange={(e) => setNode(node, { value: Number(e.target.value) })} className="w-[76px] bg-[#111720] border border-white/10 rounded-md px-2 py-1 text-[11px] text-slate-200" /></label>}
                           {node.type === 'solidColor' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Color<input aria-label="RGB color" type="color" value={node.color ?? '#cbd5e1'} onChange={(e) => setNode(node, { color: e.target.value })} className="w-10 h-8 bg-transparent" /></label>}
-                          {node.type === 'imageTexture' && <div className="flex items-center gap-2">{node.imageDataUrl ? <img src={node.imageDataUrl} alt={node.imageName ?? node.name} className="w-10 h-10 object-cover rounded-md" /> : <ImagePlus className="w-7 h-7 text-sky-300" />}<span className="text-[9px] text-slate-400 break-all">{node.imageName ?? 'No image'}</span></div>}
+                          {node.type === 'imageTexture' && <div className="col-span-2 space-y-2">
+                            <div className="flex items-center gap-2">
+                              {node.imageDataUrl ? <img src={node.imageDataUrl} alt={node.imageName ?? node.name} className="w-12 h-12 object-contain rounded-md bg-black/30 border border-white/10" /> : <div className="w-12 h-12 rounded-md bg-[#111720] border border-white/10 flex items-center justify-center"><ImagePlus className="w-6 h-6 text-sky-300" /></div>}
+                              <div className="min-w-0 flex-1"><div className="text-[10px] font-semibold text-slate-200 truncate">{node.imageName ?? 'No image selected'}</div><div className="text-[9px] text-slate-500">{node.imageDataUrl ? 'Image Data Block' : 'Select or create an image'}</div></div>
+                            </div>
+                            <select aria-label="Image data block" value={node.imageBlockId ?? ''} onChange={(e) => {
+                              const block = imageBlocks.find((item) => item.id === e.target.value);
+                              setNode(node, block ? { imageBlockId: block.id, imageName: block.name, imageDataUrl: block.dataUrl } : { imageBlockId: undefined, imageName: undefined, imageDataUrl: undefined });
+                            }} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
+                              <option value="">Select Image Data Block</option>
+                              {imageBlocks.map((block) => <option key={block.id} value={block.id}>{block.name} · {block.width}×{block.height}</option>)}
+                            </select>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <label className="min-h-[36px] rounded-md bg-sky-500/10 border border-sky-400/20 text-sky-200 text-[10px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
+                                <Upload className="w-3.5 h-3.5" /> Import
+                                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) importImageToBlock(node, file); e.currentTarget.value = ''; }} />
+                              </label>
+                              <button type="button" onClick={() => createImageBlock(node)} className="min-h-[36px] rounded-md bg-emerald-500/10 border border-emerald-400/20 text-emerald-200 text-[10px] font-semibold flex items-center justify-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New</button>
+                            </div>
+                            {imageBlocks.length === 0 && <div className="text-[9px] text-slate-500">No image data blocks yet.</div>}
+                          </div>}
                           {node.type === 'math' && <select aria-label="Math operation" value={node.operation ?? 'multiply'} onChange={(e) => setNode(node, { operation: e.target.value as MaterialNode['operation'] })} className="w-full bg-[#111720] rounded-md p-1.5 text-[10px]"><option value="add">Add</option><option value="subtract">Subtract</option><option value="multiply">Multiply</option><option value="divide">Divide</option></select>}
                         </div>
                         <div className="min-w-0 space-y-2 border-l border-white/5 pl-2">
