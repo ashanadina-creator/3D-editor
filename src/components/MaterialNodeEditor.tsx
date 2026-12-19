@@ -83,14 +83,16 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       ...(type === 'math' ? { operation: 'multiply' as const } : {}),
     };
     const targetIndex = getInsertionIndex();
-    if (insertPlacement === 'join' && selectedNodeId) {
-      const selected = nodes.find((item) => item.id === selectedNodeId);
-      if (selected && selected.type !== 'output') node.stackId = selected.stackId ?? 'mat-stack-' + Date.now();
-    }
+    const selectedForJoin = insertPlacement === 'join' ? nodes.find((item) => item.id === selectedNodeId && item.type !== 'output') : undefined;
+    const joinStackId = selectedForJoin ? (selectedForJoin.stackId ?? 'mat-stack-' + Date.now()) : undefined;
+    if (joinStackId) node.stackId = joinStackId;
+    const preparedNodes = joinStackId
+      ? nodes.map((item) => item.id === selectedForJoin?.id ? { ...item, stackId: joinStackId } : item)
+      : nodes;
     const nextNodes = type === 'output'
-      ? [...nodes.filter((item) => item.type !== 'output'), node]
+      ? [...preparedNodes.filter((item) => item.type !== 'output'), node]
       : (() => {
-          const next = [...nodes];
+          const next = [...preparedNodes];
           next.splice(targetIndex, 0, node);
           return next;
         })();
@@ -104,9 +106,12 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       const node: MaterialNode = { id: 'mat-image-' + Date.now(), type: 'imageTexture', name: file.name || 'Image Texture', imageName: file.name, imageDataUrl: reader.result };
       const next = [...nodes];
       const targetIndex = getInsertionIndex();
-      if (insertPlacement === 'join' && selectedNodeId) {
-        const selected = nodes.find((item) => item.id === selectedNodeId);
-        if (selected && selected.type !== 'output') node.stackId = selected.stackId ?? 'mat-stack-' + Date.now();
+      const selectedForJoin = insertPlacement === 'join' ? nodes.find((item) => item.id === selectedNodeId && item.type !== 'output') : undefined;
+      const joinStackId = selectedForJoin ? (selectedForJoin.stackId ?? 'mat-stack-' + Date.now()) : undefined;
+      if (joinStackId) {
+        node.stackId = joinStackId;
+        const selectedIndex = next.findIndex((item) => item.id === selectedForJoin?.id);
+        if (selectedIndex >= 0) next[selectedIndex] = { ...next[selectedIndex], stackId: joinStackId };
       }
       next.splice(targetIndex, 0, node);
       update(next, links);
