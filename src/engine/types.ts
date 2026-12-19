@@ -30,6 +30,7 @@ export interface SmearSettings {
   radius: number;
   strength: number;
   affectBackfaces: boolean;
+  constantScreenSize: boolean;
 }
 
 export interface VertexDisplaySettings {
