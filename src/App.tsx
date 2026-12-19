@@ -74,6 +74,7 @@ import {
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
+import { createDefaultMaterialGraph } from './engine/materialGraph';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
@@ -159,6 +160,7 @@ function createInitialObjects(): SceneObject[] {
       color: '#cbd5e1',
       roughness: 0.45,
       metalness: 0.1,
+      ...createDefaultMaterialGraph('#cbd5e1'),
       opacity: 1,
       mirror: createDefaultMirror(),
       subdivide: createDefaultSubdivide(),
@@ -1255,6 +1257,7 @@ export default function App() {
           color: '#cbd5e1',
           roughness: 0.45,
           metalness: 0.1,
+          ...createDefaultMaterialGraph('#cbd5e1'),
           mirror: createDefaultMirror(),
           subdivide: createDefaultSubdivide(),
           smoothMod: createDefaultSmoothModifier(),
@@ -1326,6 +1329,7 @@ export default function App() {
         color: '#cbd5e1',
         roughness: 0.45,
         metalness: 0.1,
+        ...createDefaultMaterialGraph('#cbd5e1'),
         mirror: createDefaultMirror(),
         subdivide: createDefaultSubdivide(),
         smoothMod: createDefaultSmoothModifier(),
