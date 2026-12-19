@@ -69,7 +69,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     return fallbackValue;
   };
   if (!shader) {
-    return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08 };
+    return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08, normalMap: undefined, normalStrength: 1 };
   }
   const base = resolveColor(input(shader, shader.type === 'principled' ? 'baseColor' : 'color'));
   const normalSource = input(shader, 'normal');
