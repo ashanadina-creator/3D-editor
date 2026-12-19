@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDownUp, Box, Cable, ChevronDown, CircleDot, ImagePlus, Layers3, Plus, Settings2, Trash2, X } from 'lucide-react';
+import { ArrowDownUp, Box, Cable, CircleDot, ImagePlus, Layers3, Plus, Trash2, X } from 'lucide-react';
 import { createDefaultMaterialGraph } from '../engine/materialGraph';
 import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
 
@@ -185,6 +185,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               {renderDefault(node, socket)}
                             </div>;
                           })}
+                          {node.type === 'value' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Value<input aria-label="Value output" type="number" step="0.01" value={node.value ?? 0.5} onChange={(e) => setNode(node, { value: Number(e.target.value) })} className="w-[76px] bg-[#111720] border border-white/10 rounded-md px-2 py-1 text-[11px] text-slate-200" /></label>}
                           {node.type === 'solidColor' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Color<input aria-label="RGB color" type="color" value={node.color ?? '#cbd5e1'} onChange={(e) => setNode(node, { color: e.target.value })} className="w-10 h-8 bg-transparent" /></label>}
                           {node.type === 'imageTexture' && <div className="flex items-center gap-2">{node.imageDataUrl ? <img src={node.imageDataUrl} alt={node.imageName ?? node.name} className="w-10 h-10 object-cover rounded-md" /> : <ImagePlus className="w-7 h-7 text-sky-300" />}<span className="text-[9px] text-slate-400 break-all">{node.imageName ?? 'No image'}</span></div>}
                           {node.type === 'math' && <select aria-label="Math operation" value={node.operation ?? 'multiply'} onChange={(e) => setNode(node, { operation: e.target.value as MaterialNode['operation'] })} className="w-full bg-[#111720] rounded-md p-1.5 text-[10px]"><option value="add">Add</option><option value="subtract">Subtract</option><option value="multiply">Multiply</option><option value="divide">Divide</option></select>}
