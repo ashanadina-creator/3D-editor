@@ -1764,6 +1764,20 @@ export default function App() {
     showToast(`Auto UV Unwrap selesai (${islandCount} UV island)`);
   }, [activeObject, objects, pushHistory, showToast]);
 
+  useEffect(() => {
+    const requestUnwrap = (event: Event) => {
+      const detail = (event as CustomEvent<{ objectId?: string }>).detail;
+      if (!detail?.objectId) return;
+      const target = objects.find((item) => item.id === detail.objectId);
+      if (!target) return;
+      const { mesh: unwrapped } = autoUnwrapMesh(target.mesh);
+      pushHistory(objects.map((item) => item.id === target.id ? { ...item, mesh: unwrapped } : item));
+      showToast('UV Wrap selesai');
+    };
+    window.addEventListener('forma3d-request-uv-unwrap', requestUnwrap);
+    return () => window.removeEventListener('forma3d-request-uv-unwrap', requestUnwrap);
+  }, [objects, pushHistory, showToast]);
+
   const handleCommitTexture = useCallback(
     (objectId: string, dataUrl: string) => {
       const next = objects.map((o) =>
