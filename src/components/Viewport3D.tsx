@@ -118,7 +118,65 @@ const _mat4C = new THREE.Matrix4();
 const _planeA = new THREE.Plane();
 const _upVec = new THREE.Vector3(0, 1, 0);
 const _targetPos = new THREE.Vector3();
+
 const _targetLook = new THREE.Vector3();
+
+function applyTextureProjection(
+  geometry: THREE.BufferGeometry,
+  mapping: 'uv' | 'planar' | 'cubic' | 'spherical'
+) {
+  if (mapping === 'uv') return;
+  const position = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const normal = geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  if (!position || position.count === 0) return;
+  geometry.computeBoundingBox();
+  const bounds = geometry.boundingBox;
+  if (!bounds) return;
+  const size = new THREE.Vector3();
+  bounds.getSize(size);
+  const safe = (value: number) => Math.max(Math.abs(value), 1e-6);
+  const uv: number[] = [];
+  const center = new THREE.Vector3();
+  bounds.getCenter(center);
+  for (let i = 0; i < position.count; i += 1) {
+    const x = position.getX(i);
+    const y = position.getY(i);
+    const z = position.getZ(i);
+    let u = 0;
+    let v = 0;
+    if (mapping === 'spherical') {
+      const dx = x - center.x;
+      const dy = y - center.y;
+      const dz = z - center.z;
+      const length = Math.max(1e-8, Math.hypot(dx, dy, dz));
+      u = Math.atan2(dz, dx) / (Math.PI * 2) + 0.5;
+      v = Math.asin(THREE.MathUtils.clamp(dy / length, -1, 1)) / Math.PI + 0.5;
+    } else {
+      let a = x;
+      let b = z;
+      let minA = bounds.min.x;
+      let minB = bounds.min.z;
+      let sizeA = safe(size.x);
+      let sizeB = safe(size.z);
+      if (mapping === 'cubic' && normal) {
+        const nx = Math.abs(normal.getX(i));
+        const ny = Math.abs(normal.getY(i));
+        const nz = Math.abs(normal.getZ(i));
+        if (ny >= nx && ny >= nz) {
+          a = x; b = z; minA = bounds.min.x; minB = bounds.min.z; sizeA = safe(size.x); sizeB = safe(size.z);
+        } else if (nx >= nz) {
+          a = z; b = y; minA = bounds.min.z; minB = bounds.min.y; sizeA = safe(size.z); sizeB = safe(size.y);
+        } else {
+          a = x; b = y; minA = bounds.min.x; minB = bounds.min.y; sizeA = safe(size.x); sizeB = safe(size.y);
+        }
+      }
+      u = (a - minA) / sizeA;
+      v = (b - minB) / sizeB;
+    }
+    uv.push(u, v);
+  }
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+}
 
 function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign {
   if (!mirror.enabled) return [1, 1, 1];
@@ -2494,6 +2552,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
         const materialGraph = evaluateMaterialGraph(obj);
+        if (materialGraph.map) applyTextureProjection(displayBuilt.solidGeo, materialGraph.uvMapping);
         const textureLoader = new THREE.TextureLoader();
         const nodeColorTexture = materialGraph.map ? textureLoader.load(materialGraph.map) : null;
         if (nodeColorTexture) {
