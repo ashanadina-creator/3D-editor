@@ -138,6 +138,7 @@ export interface MaterialNode {
   operation?: 'add' | 'subtract' | 'multiply' | 'divide';
   position?: { x: number; y: number };
   stackId?: string;
+  linkGroupId?: string;
 }
 
 export interface MaterialLink {
