@@ -54,8 +54,10 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const links = object?.materialLinks ?? fallback.materialLinks;
   const [activeInsertIndex, setActiveInsertIndex] = React.useState<number | null>(null);
   const [collapsedNodes, setCollapsedNodes] = React.useState<string[]>([]);
-  const defaultInsertIndex = Math.max(0, nodes.findIndex((node) => node.type === 'output'));
-  const insertIndex = Math.min(activeInsertIndex ?? defaultInsertIndex, nodes.length);
+  const outputIndex = nodes.findIndex((node) => node.type === 'output');
+  const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
+  const defaultInsertIndex = Math.max(0, maxInsertIndex);
+  const insertIndex = Math.min(activeInsertIndex ?? defaultInsertIndex, maxInsertIndex);
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
     if (object) onUpdate(object.id, { materialNodes: nextNodes, materialLinks: nextLinks });
   };
@@ -113,7 +115,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(nodes.filter((item) => item.id !== node.id), links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
-  const renderInsertSlot = (index: number) => (
+  const renderInsertSlot = (index: number) => index > maxInsertIndex ? null : (
     <button
       key={'insert-slot-' + index}
       type="button"
@@ -191,7 +193,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
               </div>
               <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
                 {renderInsertSlot(0)}
-                {nodes.map((node, nodeIndex) => {
+                {nodes.map((node) => {
                   const nodeInputs = inputs[node.type] ?? [];
                   return (
                     <article key={node.id} className={`rounded-xl border bg-[#1b222c] shadow-lg overflow-hidden ${nodeColor[node.type]}`}>
