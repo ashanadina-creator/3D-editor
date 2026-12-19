@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Box,
+  Save,
   Download,
   Eye,
   Grid,
@@ -24,6 +25,7 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onExportObj: () => void;
+  onSaveZeliya: () => void;
 }
 
 const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
@@ -44,10 +46,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUndo,
   onRedo,
   onExportObj,
+  onSaveZeliya,
 }) => {
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [saveMenuOpen, setSaveMenuOpen] = React.useState(false);
 
   const clearHold = () => {
     if (holdTimerRef.current !== null) {
@@ -182,15 +186,18 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="hidden md:inline capitalize">{shadingMode}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onExportObj}
-          title="Export OBJ"
-          className="min-w-[40px] min-h-[40px] sm:px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-        >
-          <Download className="w-4 h-4" />
-          <span className="hidden sm:inline">OBJ</span>
-        </button>
+        <div className="relative">
+          <button type="button" onClick={() => setSaveMenuOpen(open => !open)} title="Save project or export OBJ" aria-expanded={saveMenuOpen} className="min-h-[40px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors">
+            <Save className="w-4 h-4" /><span>Save</span>
+          </button>
+          {saveMenuOpen && <>
+            <button type="button" aria-label="Close save menu" className="fixed inset-0 z-40 cursor-default" onClick={() => setSaveMenuOpen(false)} />
+            <div className="absolute right-0 top-full mt-2 z-50 min-w-44 rounded-xl border border-white/10 bg-[#202530] p-1.5 shadow-2xl">
+              <button type="button" onClick={() => { setSaveMenuOpen(false); onSaveZeliya(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Save className="w-4 h-4 text-amber-400" />Save Zeliya (.zeliya)</button>
+              <button type="button" onClick={() => { setSaveMenuOpen(false); onExportObj(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Download className="w-4 h-4 text-sky-400" />Export OBJ (.obj)</button>
+            </div>
+          </>}
+        </div>
       </div>
     </header>
   );
