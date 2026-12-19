@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   Box,
   Save,
+  FolderOpen,
   Download,
   Eye,
   Grid,
@@ -26,6 +27,7 @@ interface TopBarProps {
   onRedo: () => void;
   onExportObj: () => void;
   onSaveZeliya: () => void;
+  onLoadFile: (file: File) => void;
 }
 
 const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
@@ -47,11 +49,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRedo,
   onExportObj,
   onSaveZeliya,
+  onLoadFile,
 }) => {
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
   const [saveMenuOpen, setSaveMenuOpen] = React.useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const clearHold = () => {
     if (holdTimerRef.current !== null) {
@@ -186,6 +190,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="hidden md:inline capitalize">{shadingMode}</span>
         </button>
 
+        <input ref={fileInputRef} type="file" accept=".zeliya,.obj,application/octet-stream,text/plain" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) onLoadFile(file); event.target.value = ''; }} />
+        <button type="button" onClick={() => fileInputRef.current?.click()} title="Open OBJ or Zeliya project" className="min-h-[40px] px-2.5 rounded-lg bg-[#222630] border border-white/10 text-slate-200 text-xs font-semibold flex items-center gap-1.5"><FolderOpen className="w-4 h-4" /><span className="hidden sm:inline">Open</span></button>
         <div className="relative">
           <button type="button" onClick={() => setSaveMenuOpen(open => !open)} title="Save project or export OBJ" aria-expanded={saveMenuOpen} className="min-h-[40px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors">
             <Save className="w-4 h-4" /><span>Save</span>
