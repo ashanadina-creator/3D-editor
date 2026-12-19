@@ -1,3 +1,4 @@
+import { createDefaultMaterialGraph, getMaterialColorInput } from '../engine/materialGraph';
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -2492,7 +2493,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
+        const materialFallback = createDefaultMaterialGraph(obj.color);
+        const materialNodes = obj.materialNodes?.length ? obj.materialNodes : materialFallback.materialNodes;
+        const materialLinks = obj.materialLinks ?? materialFallback.materialLinks;
+        const colorInput = getMaterialColorInput(materialNodes, materialLinks);
         const textureLoader = new THREE.TextureLoader();
+        const nodeColorTexture = colorInput?.type === 'imageTexture' && colorInput.imageDataUrl
+          ? textureLoader.load(colorInput.imageDataUrl)
+          : null;
+        if (nodeColorTexture) {
+          nodeColorTexture.colorSpace = THREE.SRGBColorSpace;
+          nodeColorTexture.wrapS = THREE.RepeatWrapping;
+          nodeColorTexture.wrapT = THREE.RepeatWrapping;
+        }
         const alphaMaskTexture = obj.alphaMaskDataUrl ? textureLoader.load(obj.alphaMaskDataUrl) : null;
         const bumpMapTexture = obj.bumpMapDataUrl ? textureLoader.load(obj.bumpMapDataUrl) : null;
         if (alphaMaskTexture) {
@@ -2506,8 +2519,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           bumpMapTexture.wrapT = THREE.RepeatWrapping;
         }
         const solidMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(useMap ? '#ffffff' : obj.color),
-          map: useMap && paintEntry ? paintEntry.tex : null,
+          color: new THREE.Color(nodeColorTexture || (useMap && paintEntry) ? '#ffffff' : (colorInput?.type === 'solidColor' ? colorInput.color ?? obj.color : obj.color)),
+          map: nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
           alphaMap: alphaMaskTexture,
           alphaTest: alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
