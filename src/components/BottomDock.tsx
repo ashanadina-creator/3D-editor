@@ -659,9 +659,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               type="button"
               onClick={() => onUpdateSmearSettings({ constantScreenSize: !smearSettings.constantScreenSize })}
               aria-pressed={smearSettings.constantScreenSize}
-              className={`min-h-[36px] w-full px-3 rounded-lg border text-[11px] font-semibold text-left transition-colors ${smearSettings.constantScreenSize ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200' : 'bg-[#262b38] border-white/10 text-slate-300'}`}
+              className={`min-h-[36px] w-full px-3 rounded-lg border text-[11px] font-semibold text-left transition-colors ${smearSettings.constantScreenSize !== false ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-200' : 'bg-[#262b38] border-white/10 text-slate-300'}`}
             >
-              Ukuran tetap saat zoom: {smearSettings.constantScreenSize ? 'ON' : 'OFF'}
+              Ukuran tetap saat zoom: {smearSettings.constantScreenSize !== false ? 'ON' : 'OFF'}
             </button>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
               <label className="flex items-center gap-2 text-xs text-slate-200">
