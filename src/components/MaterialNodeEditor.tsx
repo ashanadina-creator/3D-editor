@@ -470,6 +470,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               <button type="button" onClick={() => createImageBlock(node)} className="min-h-[36px] rounded-md bg-emerald-500/10 border border-emerald-400/20 text-emerald-200 text-[10px] font-semibold flex items-center justify-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New</button>
                             </div>
                             {imageBlocks.length === 0 && <div className="text-[9px] text-slate-500">No image data blocks yet.</div>}
+                            <label className="block space-y-1">
+                              <span className="text-[9px] uppercase tracking-wider text-slate-500">Texture Coordinates</span>
+                              <select aria-label="Texture coordinate mapping" value={node.uvMapping ?? 'uv'} onChange={(e) => setNode(node, { uvMapping: e.target.value as MaterialNode['uvMapping'] })} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
+                                <option value="uv">UV Map (Auto UV)</option>
+                                <option value="planar">Planar Projection</option>
+                                <option value="cubic">Cubic Projection</option>
+                                <option value="spherical">Spherical Projection</option>
+                              </select>
+                            </label>
                           </div>}
                           {node.type === 'math' && <select aria-label="Math operation" value={node.operation ?? 'multiply'} onChange={(e) => setNode(node, { operation: e.target.value as MaterialNode['operation'] })} className="w-full bg-[#111720] rounded-md p-1.5 text-[10px]"><option value="add">Add</option><option value="subtract">Subtract</option><option value="multiply">Multiply</option><option value="divide">Divide</option></select>}
                         </div>
