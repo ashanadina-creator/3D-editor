@@ -91,6 +91,7 @@ export function subscribeDataBlocks(listener: Listener) {
   return () => listeners.delete(listener);
 }
 export function getDataBlocksSnapshot() { return blocks; }
+export async function replaceDataBlocks(next: DataBlock[]) { blocks = Array.isArray(next) ? next : []; emit(); await queuePersist(blocks); }
 export function isDataBlockStoreReady() { return loaded; }
 export function useDataBlocks() {
   return useSyncExternalStore(subscribeDataBlocks, getDataBlocksSnapshot, getDataBlocksSnapshot);
