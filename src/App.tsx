@@ -76,6 +76,7 @@ import {
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
+import { getDataBlocksSnapshot } from './engine/dataBlocks';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
@@ -1867,6 +1868,40 @@ export default function App() {
     showToast('Scene di-reset');
   }, [pushHistory, showToast]);
 
+  const handleSaveZeliya = useCallback(() => {
+    const project = {
+      format: 'zeliya',
+      version: 1,
+      savedAt: new Date().toISOString(),
+      application: 'Zeliya',
+      state: {
+        objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+        selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+        camera: viewportRef.current?.getCameraState() ?? null,
+        orbitLocked, navigationOnly, selectedVerts, selectedEdges, selectedFaces,
+        multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer,
+        materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+        bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
+        vertexDisplay, openToolSettings, dataBlocks: getDataBlockSnapshotSafe(),
+      },
+    };
+    const blob = new Blob([JSON.stringify(project)], { type: 'application/vnd.zeliya.project+json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'untitled.zeliya';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Project Zeliya berhasil disimpan');
+  }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
+    autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
+    selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
+    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
+    openToolSettings, showToast]);
+
   const handleExportObj = useCallback(() => {
     const exportList = objects
       .filter((o) => o.visible)
@@ -1931,6 +1966,7 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onExportObj={handleExportObj}
+        onSaveZeliya={handleSaveZeliya}
       />
 
       {/* Central Unobstructed 3D Viewport */}
