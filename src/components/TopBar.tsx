@@ -68,13 +68,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   useEffect(() => clearHold, []);
 
   return (
-    <header className="w-full h-13 px-2 sm:px-4 bg-[#161920] border-b border-white/10 flex items-center justify-between gap-2 z-30 shrink-0">
-      {/* Zone 1: Brand + Undo/Redo */}
+    <header className="w-full h-13 px-2 sm:px-4 bg-[#161920] border-b border-white/10 flex items-center gap-2 z-30 shrink-0 overflow-hidden">
+      <span className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 pr-1">Forma3D</span>
+      <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden no-scrollbar touch-pan-x">
+        <div className="w-max min-w-full flex items-center justify-between gap-2">
+      {/* Zone 1: Undo/Redo */}
       <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-        <span className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap pr-1">
-          Forma3D
-        </span>
-        <button
+                <button
           type="button"
           onClick={onUndo}
           disabled={!canUndo}
@@ -203,6 +203,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button type="button" onClick={() => { setSaveMenuOpen(false); onExportObj(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Download className="w-4 h-4 text-sky-400" />Export OBJ (.obj)</button>
             </div>
           </>}
+        </div>
+      </div>
         </div>
       </div>
     </header>
