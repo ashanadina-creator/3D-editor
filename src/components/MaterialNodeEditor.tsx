@@ -266,8 +266,17 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
     update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
-  const sourceGroupsFor = (targetIndex: number) => {
-    const eligible = nodes.slice(0, targetIndex).filter((node) => node.type !== 'output');
+  const sourceGroupsFor = (targetIndex: number, targetNode: MaterialNode, targetSocket: Socket) => {
+    // Material Output must be able to see shader nodes regardless of their saved
+    // visual order. Other inputs retain the top-to-bottom source ordering.
+    const candidates = targetNode.type === 'output' && targetSocket.id === 'surface'
+      ? nodes
+      : nodes.slice(0, targetIndex);
+    const eligible = candidates.filter((node) =>
+      node.id !== targetNode.id &&
+      node.type !== 'output' &&
+      outputs[node.type].some((outputSocket) => outputSocket.kind === targetSocket.kind)
+    );
     const consumed = new Set<string>();
     return eligible
       .slice()
@@ -427,7 +436,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                                 </button>
                                 {openSourceKey === node.id + '::' + socket.id && <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-[150] max-h-64 overflow-y-auto rounded-lg border border-white/10 bg-[#10161f] shadow-2xl p-1.5">
                                   <button type="button" onClick={() => { connect(node, socket.id, ''); setOpenSourceKey(null); }} className={`w-full rounded-md px-2 py-1.5 text-left text-[9px] hover:bg-white/5 ${!selected ? 'text-amber-200 bg-white/5' : 'text-slate-400'}`}>Default / not connected</button>
-                                  {sourceGroupsFor(nodeIndex).map((sourceGroup) => {
+                                  {sourceGroupsFor(nodeIndex, node, socket).map((sourceGroup) => {
                                     const availableNodes = sourceGroup.nodes.map((sourceNode) => ({ ...sourceNode, options: sourceNode.options.filter((option) => !option.value.startsWith(node.id + '::')) })).filter((sourceNode) => sourceNode.options.length > 0);
                                     if (!availableNodes.length) return null;
                                     return <section key={sourceGroup.title + '-' + sourceGroup.nodes[0]?.id} className="mt-1.5">
