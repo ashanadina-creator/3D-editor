@@ -155,7 +155,9 @@ function mirrorAcrossAxis(
   let working = cloneMeshData(state.mesh);
   let vertOrigins = new Map(state.vertOrigins);
   let faceOrigins = new Map(state.faceOrigins);
-  const threshold = config.mergeCenter ? Math.max(0.0001, config.mergeThreshold) : 0;
+  const threshold = config.mergeCenter
+    ? Math.max(0, Number.isFinite(config.mergeThreshold) ? config.mergeThreshold : 0)
+    : 0;
 
   if (config.bisect) {
     const vertMap = new Map<number, MeshVertex>();
