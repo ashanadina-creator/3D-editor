@@ -371,9 +371,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         </span>
                         <input
                           type="range"
-                          min={0.01}
+                          min={0.000001}
                           max={0.25}
-                          step={0.01}
+                          step={0.000001}
                           value={activeObject.mirror.mergeThreshold}
                           onChange={(e) =>
                             onUpdateMirrorLive({ mergeThreshold: parseFloat(e.target.value) })
@@ -386,7 +386,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                           className="touch-slider flex-1"
                         />
                         <span className="text-xs font-mono-num text-slate-200 w-10 text-right">
-                          {activeObject.mirror.mergeThreshold.toFixed(2)}
+                          {activeObject.mirror.mergeThreshold.toFixed(6)}
                         </span>
                       </div>
                     )}
