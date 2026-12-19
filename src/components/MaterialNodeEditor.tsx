@@ -104,12 +104,38 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   };
   const connect = (target: MaterialNode, socket: string, value: string) => {
     const [sourceId, sourceSocket] = value ? value.split('::') : ['', ''];
-    const next = links.filter((link) => !(link.toNodeId === target.id && link.toSocket === socket));
-    if (sourceId) next.push({ id: 'link-' + target.id + '-' + socket, fromNodeId: sourceId, fromSocket: sourceSocket, toNodeId: target.id, toSocket: socket });
+    const linkedIds = target.linkGroupId
+      ? nodes.filter((item) => item.linkGroupId === target.linkGroupId).map((item) => item.id)
+      : [target.id];
+    const next = links.filter((link) => !(linkedIds.includes(link.toNodeId) && link.toSocket === socket));
+    if (sourceId) linkedIds.forEach((targetId) => next.push({ id: 'link-' + targetId + '-' + socket, fromNodeId: sourceId, fromSocket: sourceSocket, toNodeId: targetId, toSocket: socket }));
     update(nodes, next);
   };
-  const setNode = (node: MaterialNode, patch: Partial<MaterialNode>) =>
-    update(nodes.map((item) => item.id === node.id ? { ...item, ...patch } : item), links);
+  const setNode = (node: MaterialNode, patch: Partial<MaterialNode>) => {
+    const linkedIds = node.linkGroupId
+      ? new Set(nodes.filter((item) => item.linkGroupId === node.linkGroupId).map((item) => item.id))
+      : new Set([node.id]);
+    update(nodes.map((item) => linkedIds.has(item.id) ? { ...item, ...patch, id: item.id } : item), links);
+  };
+  const duplicateNode = (node: MaterialNode, linked: boolean) => {
+    if (node.type === 'output') return;
+    const id = 'mat-' + node.type + '-copy-' + Date.now();
+    const existingGroup = node.linkGroupId;
+    const linkGroupId = linked ? (existingGroup ?? 'mat-link-group-' + Date.now()) : undefined;
+    const nextNodes = nodes.map((item) => item.id === node.id && linked && !existingGroup
+      ? { ...item, linkGroupId }
+      : item);
+    const clone: MaterialNode = { ...node, id, name: node.name + (linked ? ' (Linked)' : ' Copy'), linkGroupId };
+    const nodeIndex = nodes.findIndex((item) => item.id === node.id);
+    const next = [...nextNodes];
+    next.splice(Math.min(nodeIndex + 1, next.length), 0, clone);
+    const clonedInputs = links
+      .filter((link) => link.toNodeId === node.id)
+      .map((link) => ({ ...link, id: 'link-' + id + '-' + link.toSocket, toNodeId: id }));
+    update(next, [...links, ...clonedInputs]);
+    setActiveInsertIndex(Math.min(nodeIndex + 2, next.findIndex((item) => item.type === 'output') < 0 ? next.length : next.findIndex((item) => item.type === 'output')));
+    if (linked) setCollapsedNodes((current) => [...current, id]);
+  };
   const moveNode = (node: MaterialNode, direction: -1 | 1) => {
     if (node.type === 'output') return;
     const index = nodes.findIndex((item) => item.id === node.id);
@@ -149,7 +175,12 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   };
   const removeNode = (node: MaterialNode) => {
     if (node.type === 'output') return;
-    update(nodes.filter((item) => item.id !== node.id), links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
+    const remaining = nodes.filter((item) => item.id !== node.id);
+    const remainingGroup = node.linkGroupId ? remaining.filter((item) => item.linkGroupId === node.linkGroupId) : [];
+    const normalized = remainingGroup.length < 2
+      ? remaining.map((item) => item.linkGroupId === node.linkGroupId ? { ...item, linkGroupId: undefined } : item)
+      : remaining;
+    update(normalized, links.filter((link) => link.fromNodeId !== node.id && link.toNodeId !== node.id));
     setCollapsedNodes((current) => current.filter((id) => id !== node.id));
   };
   const renderInsertSlot = (index: number) => index > maxInsertIndex ? null : (
@@ -165,7 +196,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       {insertIndex === index ? 'New nodes will be added here' : 'Select insertion position'}
     </button>
   );
-  const sourceOptions = nodes.filter((node) => node.type !== 'output').flatMap((node) =>
+  const sourceOptionsFor = (targetIndex: number) => nodes.slice(0, targetIndex).filter((node) => node.type !== 'output').flatMap((node) =>
     outputs[node.type].map((socket) => ({ value: node.id + '::' + socket.id, label: node.name + ' · ' + socket.label }))
   );
   const getLink = (node: MaterialNode, socket: string) => links.find((link) => link.toNodeId === node.id && link.toSocket === socket);
@@ -249,6 +280,10 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           <button type="button" onClick={(event) => { event.stopPropagation(); moveNode(node, 1); }} aria-label={'Move ' + node.name + ' down'} disabled={node.type === 'output' || stackEnd >= nodes.length - 2} className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"><ArrowDown className="w-3 h-3" /></button>
                           <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, -1); }} aria-label={'Join ' + node.name + ' up'} disabled={node.type === 'output' || nodeIndex === 0 || nodes[nodeIndex - 1]?.type === 'output'} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowUpToLine className="w-3 h-3" /></button>
                           <button type="button" onClick={(event) => { event.stopPropagation(); joinNode(node, 1); }} aria-label={'Join ' + node.name + ' down'} disabled={node.type === 'output' || nodeIndex === nodes.length - 1 || nodes[nodeIndex + 1]?.type === 'output'} className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"><ArrowDownToLine className="w-3 h-3" /></button>
+                          {node.type !== 'output' && <>
+                            <button type="button" onClick={(event) => { event.stopPropagation(); duplicateNode(node, true); }} aria-label={'Duplicate linked ' + node.name} title="Duplicate-Link · shared value" className="w-6 h-7 rounded hover:bg-sky-500/15 text-sky-200 flex items-center justify-center text-[9px] font-bold">DL</button>
+                            <button type="button" onClick={(event) => { event.stopPropagation(); duplicateNode(node, false); }} aria-label={'Duplicate ' + node.name} title="Duplicate · independent copy" className="w-6 h-7 rounded hover:bg-white/10 text-slate-300 flex items-center justify-center"><Plus className="w-3 h-3" /></button>
+                          </>}
                           {isStacked && <button type="button" onClick={(event) => { event.stopPropagation(); ungroupNode(node); }} aria-label={'Ungroup ' + node.name} className="w-6 h-7 rounded hover:bg-amber-500/15 text-amber-200 flex items-center justify-center"><Split className="w-3 h-3" /></button>}
                           {node.type !== 'output' && <button type="button" onClick={(event) => { event.stopPropagation(); removeNode(node); }} aria-label={'Remove ' + node.name} className="w-6 h-7 rounded-md hover:bg-red-500/15 text-slate-500 hover:text-red-300 flex items-center justify-center"><Trash2 className="w-3 h-3" /></button>}
                         </div>
@@ -263,7 +298,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-300 shrink-0" /><span className="text-[10px] text-slate-300">{socket.label}</span></div>
                               <select aria-label={node.name + ' ' + socket.label + ' connection'} value={selected} onChange={(e) => connect(node, socket.id, e.target.value)} className="w-full min-h-[32px] bg-[#111720] border border-white/10 rounded-md px-1.5 text-[9px] text-slate-300">
                                 <option value="">Default / not connected</option>
-                                {sourceOptions.filter((option) => !option.value.startsWith(node.id + '::')).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                                {sourceOptionsFor(nodeIndex).filter((option) => !option.value.startsWith(node.id + '::')).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                               </select>
                               {renderDefault(node, socket)}
                             </div>;
