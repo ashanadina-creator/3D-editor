@@ -25,8 +25,12 @@ export const MaterialNodeEditor: React.FC<MaterialNodeEditorProps> = ({ object, 
   };
   const addColor = () => {
     const node: MaterialNode = { id: 'color-' + Date.now(), type: 'solidColor', name: 'Solid Color', color: '#cbd5e1' };
-    updateGraph([...nodes.filter((item) => item.type !== 'output' && item.type !== 'diffuse'), node, diffuse, output], links);
-    connect(node);
+    const nextNodes = [...nodes.filter((item) => item.type !== 'output' && item.type !== 'diffuse'), node, diffuse, output];
+    const nextLinks = [
+      ...links.filter((link) => !(link.toNodeId === diffuse.id && link.toSocket === 'color')),
+      { id: 'color-link-' + Date.now(), fromNodeId: node.id, fromSocket: 'color', toNodeId: diffuse.id, toSocket: 'color' },
+    ];
+    updateGraph(nextNodes, nextLinks);
   };
   const addImage = (file: File) => {
     const reader = new FileReader();
