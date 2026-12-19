@@ -120,7 +120,7 @@ export interface VertexGroup {
   parentGroupId?: string;
 }
 
-export type MaterialNodeType = 'solidColor' | 'imageTexture' | 'diffuse' | 'output';
+export type MaterialNodeType = 'solidColor' | 'imageTexture' | 'value' | 'diffuse' | 'principled' | 'bump' | 'normalMap' | 'math' | 'output';
 
 export interface MaterialNode {
   id: string;
@@ -129,6 +129,14 @@ export interface MaterialNode {
   color?: string;
   imageDataUrl?: string;
   imageName?: string;
+  value?: number;
+  metallic?: number;
+  roughness?: number;
+  specular?: number;
+  strength?: number;
+  distance?: number;
+  operation?: 'add' | 'subtract' | 'multiply' | 'divide';
+  position?: { x: number; y: number };
 }
 
 export interface MaterialLink {
