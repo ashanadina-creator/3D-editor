@@ -456,7 +456,8 @@ export default function App() {
   const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
   const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
 
-  const [autoSaveReady, setAutoSaveReady] = useState(false);\n  const [toast, setToast] = useState<string | null>(null);
+  const [autoSaveReady, setAutoSaveReady] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const edgeLoopSelectionRef = useRef(false);
 
