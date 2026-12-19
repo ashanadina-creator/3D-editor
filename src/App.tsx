@@ -440,6 +440,8 @@ export default function App() {
     levels: 1,
   });
   const [bevelAmount, setBevelAmount] = useState(0.12);
+  const [bevelSegments, setBevelSegments] = useState(1);
+  const [bevelGesturePhase, setBevelGesturePhase] = useState<'idle' | 'width' | 'segments'>('idle');
   const [insetAmount, setInsetAmount] = useState(0.15);
   const [vertexDisplay, setVertexDisplay] = useState<VertexDisplaySettings>(() => {
     try {
@@ -1225,10 +1227,10 @@ export default function App() {
 
   const handleBevel = useCallback(() => {
     if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) { showToast('Pilih edge terlebih dahulu untuk Bevel'); return; }
-    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmount);
+    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmount, bevelSegments);
     pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
     setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Bevel diterapkan');
-  }, [activeObject, selectionMode, selectedEdges, bevelAmount, objects, pushHistory, showToast]);
+  }, [activeObject, selectionMode, selectedEdges, bevelAmount, bevelSegments, objects, pushHistory, showToast]);
 
   const handleInset = useCallback(() => {
     if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) { showToast('Pilih face terlebih dahulu untuk Inset'); return; }
@@ -1237,14 +1239,27 @@ export default function App() {
     setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Inset diterapkan');
   }, [activeObject, selectionMode, selectedFaces, insetAmount, objects, pushHistory, showToast]);
 
+  const handleBevelPinchUpdate = useCallback((deltaPixels: number) => {
+    if (bevelGesturePhase === 'width') setBevelAmount((value) => Math.max(0.005, Math.min(0.45, value + deltaPixels * 0.0015)));
+    else if (bevelGesturePhase === 'segments') setBevelSegments((value) => Math.max(1, Math.min(16, value + (deltaPixels > 0 ? 1 : -1) * Math.max(1, Math.floor(Math.abs(deltaPixels) / 28)))));
+  }, [bevelGesturePhase]);
+
+  const handleBevelGestureStepComplete = useCallback(() => {
+    if (bevelGesturePhase === 'width') { setBevelGesturePhase('segments'); showToast('Atur Segments dengan pinch dua jari'); }
+    else if (bevelGesturePhase === 'segments') { setBevelGesturePhase('idle'); handleBevel(); }
+  }, [bevelGesturePhase, handleBevel, showToast]);
+
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
     (tab: ToolSettingsTab | null) => {
       if (tab === null) {
+        setBevelGesturePhase('idle');
         setOpenToolSettings(null);
         return;
       }
 
+      if (tab === 'bevel') { setBevelGesturePhase('width'); setBevelSegments(1); }
+      else setBevelGesturePhase('idle');
       setActiveDrawer(null);
       setEditMirrorPlane(false);
       setLoopCutPickMode(false);
@@ -2295,6 +2310,9 @@ export default function App() {
           loopSelect={loopSelect}
           paintSettings={paintSettings}
           drawMode={drawMode}
+          bevelGesturePhase={bevelGesturePhase}
+          onBevelPinchUpdate={handleBevelPinchUpdate}
+          onBevelGestureStepComplete={handleBevelGestureStepComplete}
           smearSettings={smearSettings}
           proportionalEditing={proportionalEditing}
           vertexDisplay={vertexDisplay}
@@ -2477,6 +2495,8 @@ export default function App() {
         loopCutSettings={loopCutSettings}
         subdivSettings={subdivSettings}
         bevelAmount={bevelAmount}
+        bevelSegments={bevelSegments}
+        bevelGesturePhase={bevelGesturePhase}
         insetAmount={insetAmount}
         onUpdateBevelAmount={setBevelAmount}
         onUpdateInsetAmount={setInsetAmount}
