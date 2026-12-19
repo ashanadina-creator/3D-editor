@@ -24,7 +24,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { PaintSettings, SceneObject } from '../engine/types';
+import { MaterialNode, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
 
 interface PaintPanelProps {
@@ -36,6 +36,37 @@ interface PaintPanelProps {
   onCommitTexture: (objectId: string, dataUrl: string) => void;
   onResetTexture: (objectId: string) => void;
   onDownloadTexture: () => void;
+}
+
+function getSurfaceColorImageNode(object: SceneObject | undefined): MaterialNode | undefined {
+  if (!object) return undefined;
+  const nodes = object.materialNodes ?? [];
+  const links = object.materialLinks ?? [];
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const output = nodes.find(node => node.type === 'output');
+  if (!output) return undefined;
+  const surfaceLink = links.find(link => link.toNodeId === output.id && link.toSocket === 'surface');
+  const shader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
+  if (!shader || (shader.type !== 'principled' && shader.type !== 'diffuse')) return undefined;
+  const colorSocket = shader.type === 'principled' ? 'baseColor' : 'color';
+  const colorLink = links.find(link => link.toNodeId === shader.id && link.toSocket === colorSocket);
+  if (!colorLink) return undefined;
+
+  // Resolve only the color branch of the shader that reaches Material Output.
+  const visited = new Set<string>();
+  const findImage = (nodeId: string): MaterialNode | undefined => {
+    if (visited.has(nodeId)) return undefined;
+    visited.add(nodeId);
+    const node = byId.get(nodeId);
+    if (!node) return undefined;
+    if (node.type === 'imageTexture') return node;
+    for (const link of links.filter(item => item.toNodeId === node.id)) {
+      const found = findImage(link.fromNodeId);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  return findImage(colorLink.fromNodeId);
 }
 
 const PAINT_SWATCHES = [
@@ -173,8 +204,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   useEffect(() => {
     if (!activeObject) return;
-    const linkedImage = (activeObject.materialNodes ?? []).find(node => node.type === 'imageTexture' && node.imageDataUrl);
-    const initial = activeObject.textureDataUrl || linkedImage?.imageDataUrl || '';
+    const linkedImage = getSurfaceColorImageNode(activeObject);
+    const initial = linkedImage?.imageDataUrl || '';
     let stored: typeof layers = [];
     try {
       const raw = localStorage.getItem('uv-editor-layers-' + activeObject.id);
@@ -198,10 +229,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const selectedLayer = layers.find(item => item.id === selectedLayerId);
   useEffect(() => {
-    const linkedNode = (activeObject?.materialNodes ?? []).find(node =>
-      node.type === 'imageTexture' && node.imageBlockId &&
-      imageBlocks.some(block => block.id === node.imageBlockId)
-    );
+    const linkedNode = getSurfaceColorImageNode(activeObject);
+    if (!linkedNode?.imageBlockId || !imageBlocks.some(block => block.id === linkedNode.imageBlockId)) return;
     if (!linkedNode?.imageBlockId || linkedNode.imageBlockId === selectedImageBlockId) return;
     const block = imageBlocks.find(item => item.id === linkedNode.imageBlockId);
     if (!block) return;
