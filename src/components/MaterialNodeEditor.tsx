@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X, Upload } from 'lucide-react';
 import { createDefaultMaterialGraph } from '../engine/materialGraph';
 import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
+import { useImageDataBlocks } from '../engine/dataBlocks';
 
 interface Props {
   object: SceneObject | undefined;
@@ -67,32 +68,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
   const [addNodePanelOpen, setAddNodePanelOpen] = React.useState(false);
   const [activeAddCategory, setActiveAddCategory] = React.useState<string>(groups[0].title);
-  const [imageBlocks, setImageBlocks] = React.useState<{ id: string; name: string; dataUrl: string; width: number; height: number }[]>([]);
-  const [imageBlocksLoaded, setImageBlocksLoaded] = React.useState(false);
-  React.useEffect(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
-      if (Array.isArray(stored)) setImageBlocks(stored.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.dataUrl === 'string'));
-    } catch { setImageBlocks([]); }
-    setImageBlocksLoaded(true);
-  }, []);
-  React.useEffect(() => {
-    if (!imageBlocksLoaded) return;
-    try { localStorage.setItem('uv-editor-image-datablocks', JSON.stringify(imageBlocks)); } catch { /* storage quota */ }
-    window.dispatchEvent(new Event('forma3d-image-blocks-changed'));
-  }, [imageBlocks, imageBlocksLoaded]);
-  React.useEffect(() => {
-    const sync = () => {
-      try {
-        const stored = JSON.parse(localStorage.getItem('uv-editor-image-datablocks') || '[]');
-        if (Array.isArray(stored) && JSON.stringify(stored) !== JSON.stringify(imageBlocks)) {
-          setImageBlocks(stored.filter(item => item && typeof item.id === 'string' && typeof item.dataUrl === 'string'));
-        }
-      } catch { /* ignore malformed shared data */ }
-    };
-    window.addEventListener('forma3d-image-blocks-changed', sync);
-    return () => window.removeEventListener('forma3d-image-blocks-changed', sync);
-  }, [imageBlocks]);
+  const [imageBlocks, setImageBlocks] = useImageDataBlocks();
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
   const update = (nextNodes: MaterialNode[], nextLinks: MaterialLink[]) => {
@@ -193,6 +169,15 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       : new Set([node.id]);
     update(nodes.map((item) => linkedIds.has(item.id) ? { ...item, ...patch, id: item.id } : item), links);
   };
+  React.useEffect(() => {
+    nodes.forEach((node) => {
+      if (node.type !== 'imageTexture' || !node.imageBlockId) return;
+      const block = imageBlocks.find((item) => item.id === node.imageBlockId);
+      if (block && (node.imageDataUrl !== block.dataUrl || node.imageName !== block.name)) {
+        setNode(node, { imageDataUrl: block.dataUrl, imageName: block.name });
+      }
+    });
+  }, [imageBlocks, nodes]);
   const createUniqueLinkColor = () => {
     const used = new Set(nodes.map((item) => item.linkGroupColor).filter(Boolean));
     // Randomized HSL hues are converted to hex so the stored color is stable across renders.
