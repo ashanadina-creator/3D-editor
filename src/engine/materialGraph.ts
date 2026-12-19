@@ -53,22 +53,36 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     return { color: object.color };
   };
   const resolveTexture = (node?: MaterialNode) => node?.type === 'imageTexture' ? node.imageDataUrl : undefined;
+  const resolveNumber = (node: MaterialNode | undefined, fallbackValue: number): number => {
+    if (!node) return fallbackValue;
+    if (node.type === 'value') return node.value ?? fallbackValue;
+    if (node.type === 'math') {
+      const a = resolveNumber(input(node, 'valueA'), 0);
+      const b = resolveNumber(input(node, 'valueB'), 0);
+      if (node.operation === 'add') return a + b;
+      if (node.operation === 'subtract') return a - b;
+      if (node.operation === 'divide') return Math.abs(b) < 1e-8 ? 0 : a / b;
+      return a * b;
+    }
+    return fallbackValue;
+  };
   if (!shader) {
     return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08 };
   }
   const base = resolveColor(input(shader, shader.type === 'principled' ? 'baseColor' : 'color'));
-  const bumpNode = nodes.find((node) => node.type === 'bump');
+  const normalSource = input(shader, 'normal');
+  const bumpNode = normalSource?.type === 'bump' ? normalSource : undefined;
   const alphaNode = nodes.find((node) => node.type === 'imageTexture' && links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha'));
   const bumpSource = bumpNode ? input(bumpNode, 'height') : undefined;
   const alphaSource = alphaNode ?? input(shader, 'alpha');
   const bumpStrengthSource = bumpNode ? input(bumpNode, 'strength') : undefined;
-  const strength = bumpStrengthSource?.type === 'value' ? bumpStrengthSource.value ?? bumpNode?.strength ?? 0.08 : bumpNode?.strength ?? object.bumpScale ?? 0.08;
+  const strength = resolveNumber(bumpStrengthSource, bumpNode?.strength ?? object.bumpScale ?? 0.08);
   return {
     color: base.color ?? object.color,
     map: base.map ?? (shader.type === 'diffuse' ? object.textureDataUrl : undefined),
-    roughness: shader.roughness ?? object.roughness,
-    metallic: shader.type === 'principled' ? shader.metallic ?? object.metalness : 0,
-    specular: shader.specular ?? 0.5,
+    roughness: resolveNumber(input(shader, 'roughness'), shader.roughness ?? object.roughness),
+    metallic: shader.type === 'principled' ? resolveNumber(input(shader, 'metallic'), shader.metallic ?? object.metalness) : 0,
+    specular: resolveNumber(input(shader, 'specular'), shader.specular ?? 0.5),
     alpha: resolveTexture(alphaSource) ?? object.alphaMaskDataUrl,
     bump: resolveTexture(bumpSource) ?? (bumpNode ? undefined : object.bumpMapDataUrl),
     bumpStrength: strength,
