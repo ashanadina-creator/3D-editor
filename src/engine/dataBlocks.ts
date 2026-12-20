@@ -123,7 +123,7 @@ export function useDataBlock<T = Record<string, unknown>>(id: string) {
   };
 }
 
-export function DataBlock<T = Record<string, unknown>>({
+export function DataBlockView<T = Record<string, unknown>>({
   id,
   children,
 }: {
