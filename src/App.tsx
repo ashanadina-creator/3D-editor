@@ -3372,7 +3372,7 @@ export default function App() {
     } catch (error) { showToast(error instanceof Error ? error.message : 'Gagal membuka project'); }
   }, [showToast]);
 
-  const handleSaveZeliya = useCallback(() => {
+  const handleSaveZeliya = useCallback((fileName: string) => {
     const project = {
       format: 'zeliya',
       version: 1,
@@ -3396,7 +3396,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = 'untitled.zeliya';
+    anchor.download = `${fileName || 'untitled'}.zeliya`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
@@ -3413,7 +3413,7 @@ export default function App() {
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
     armatures, activeArmatureId, sceneAnimation, history, historyIndex, projectFingerprint, showToast]);
 
-  const handleExportObj = useCallback(() => {
+  const handleExportObj = useCallback((fileName: string) => {
     const exportList = objects
       .filter((o) => o.visible)
       .map((o) => ({
@@ -3425,7 +3425,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'forma3d-model.obj';
+    a.download = `${fileName || 'forma3d-model'}.obj`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
