@@ -113,6 +113,8 @@ interface Viewport3DProps {
   bevelGesturePhase: 'idle' | 'width' | 'segments';
   onBevelPinchUpdate: (deltaPixels: number) => void;
   onBevelGestureStepComplete: () => void;
+  slideActive?: boolean;
+  onSlideDragDelta?: (deltaFactor: number) => void;
   referenceImages: ReferenceImage[];
   onSelectObject: (id: string) => void;
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
@@ -1804,6 +1806,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let bevelHadTwoPointers = false;
       let bevelPinchLast = 0;
       let bevelSegmentTravel = 0;
+      let slidePointer: { id: number; lastX: number } | null = null;
       let selectionGesture: {
         pointerId: number;
         mode: Exclude<SelectionToolMode, 'single'>;
@@ -2168,6 +2171,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (propsRef.current.navigationOnly) return;
         if (activePointers > 1) {
           multiTouchOccurred = true;
+          if (slidePointer) {
+            slidePointer = null;
+            orbit.enabled = true;
+          }
           if (runtime.paintState.painting) {
             runtime.paintState.painting = false;
             runtime.paintState.lastUv = null;
@@ -2176,6 +2183,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (runtime.smearState.active) {
             finishSmearStroke();
           }
+        } else if (propsRef.current.slideActive && e.isPrimary) {
+          slidePointer = { id: e.pointerId, lastX: e.clientX };
+          orbit.enabled = false;
+          e.preventDefault();
+          return;
         }
         if (e.isPrimary) {
           downX = e.clientX;
@@ -2402,8 +2414,29 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const p = propsRef.current;
         if (p.bevelGesturePhase !== 'idle') {
           if (bevelPointers.has(e.pointerId)) bevelPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-          if (bevelPointers.size>=2 && bevelHadTwoPointers) { const pts=Array.from(bevelPointers.values()); const distance=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y); const delta=distance-bevelPinchLast; if(p.bevelGesturePhase==='segments'){bevelSegmentTravel+=delta;while(bevelSegmentTravel>=24){p.onBevelPinchUpdate(24);bevelSegmentTravel-=24;}while(bevelSegmentTravel<=-24){p.onBevelPinchUpdate(-24);bevelSegmentTravel+=24;}}else if(Math.abs(delta)>=0.15)p.onBevelPinchUpdate(delta); bevelPinchLast=distance; }
+          if (bevelPointers.size>=2 && bevelHadTwoPointers) {
+            const pts=Array.from(bevelPointers.values());
+            const distance=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+            const delta=distance-bevelPinchLast;
+            if(p.bevelGesturePhase==='segments'){
+              bevelSegmentTravel+=delta;
+              while(bevelSegmentTravel>=18){p.onBevelPinchUpdate(18);bevelSegmentTravel-=18;}
+              while(bevelSegmentTravel<=-18){p.onBevelPinchUpdate(-18);bevelSegmentTravel+=18;}
+            } else if(Math.abs(delta)>=0.15) {
+              p.onBevelPinchUpdate(delta);
+            }
+            bevelPinchLast=distance;
+          }
           e.preventDefault(); return;
+        }
+        if (slidePointer && slidePointer.id === e.pointerId && p.slideActive) {
+          const dx = e.clientX - slidePointer.lastX;
+          slidePointer.lastX = e.clientX;
+          if (Math.abs(dx) > 0.2) {
+            p.onSlideDragDelta?.(dx / 220);
+          }
+          e.preventDefault();
+          return;
         }
         if (p.navigationOnly) return;
         const rect = renderer.domElement.getBoundingClientRect();
@@ -2664,6 +2697,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (propsRef.current.bevelGesturePhase !== 'idle') {
           e.preventDefault(); bevelPointers.delete(e.pointerId);
           if(bevelPointers.size===0){orbit.enabled=true;if(bevelHadTwoPointers)propsRef.current.onBevelGestureStepComplete();bevelHadTwoPointers=false;bevelPinchLast=0;bevelSegmentTravel=0;}
+          return;
+        }
+        if (slidePointer && slidePointer.id === e.pointerId) {
+          slidePointer = null;
+          orbit.enabled = true;
           return;
         }
         if (propsRef.current.navigationOnly) {
@@ -3018,6 +3056,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const onPointerCancel = () => {
         activePointers = 0;
         if (propsRef.current.bevelGesturePhase !== 'idle') { bevelPointers.clear(); bevelHadTwoPointers=false; bevelSegmentTravel=0; orbit.enabled=true; return; }
+        if (slidePointer) { slidePointer = null; orbit.enabled = true; }
         if (selectionGesture) {
           orbit.enabled = selectionGesture.previousOrbitEnabled;
           selectionGesture = null;

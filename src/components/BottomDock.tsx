@@ -14,6 +14,7 @@ import {
   Maximize2,
   MousePointer,
   Move,
+  MoveHorizontal,
   Plus,
   RotateCw,
   Scissors,
@@ -43,9 +44,10 @@ import {
   VertexDisplaySettings,
   VertexGroup,
 } from '../engine/types';
+import { SlideSession } from '../engine/slideTool';
 import { DrawerTab } from './DrawerPanels';
 
-export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'vertex' | 'delete';
+export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -102,9 +104,15 @@ interface BottomDockProps {
   onUpdateLoopCutSettings: (patch: Partial<LoopCutSettings>) => void;
   onUpdateSubdivSettings: (patch: Partial<SubdivideToolSettings>) => void;
   onUpdateBevelAmount: (value: number) => void;
+  onUpdateBevelSegments: (value: number) => void;
   onUpdateInsetAmount: (value: number) => void;
   onBevel: () => void;
   onInset: () => void;
+  slideSession: SlideSession | null;
+  onStartSlide: () => void;
+  onUpdateSlide: (patch: Partial<Pick<SlideSession, 'factor' | 'clamp' | 'even' | 'railIndex'>>) => void;
+  onCommitSlide: () => void;
+  onCancelSlide: () => void;
   onToggleMultiSelect: () => void;
   onToggleLoopSelect: () => void;
   onSelectEdgeRing: () => void;
@@ -161,9 +169,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   bevelGesturePhase,
   insetAmount,
   onUpdateBevelAmount,
+  onUpdateBevelSegments,
   onUpdateInsetAmount,
   onBevel,
   onInset,
+  slideSession,
+  onStartSlide,
+  onUpdateSlide,
+  onCommitSlide,
+  onCancelSlide,
   smearSettings,
   proportionalEditing,
   onUpdateProportionalEditing,
@@ -885,14 +899,125 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       )}
 
       {openToolSettings === 'bevel' && !activeDrawer && !paintEnabled && (
-        <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-orange-500/40">
-          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-orange-300">Bevel · {bevelGesturePhase === 'width' ? 'Tahap 1/2 · Width' : 'Tahap 2/2 · Segments'}</div>
-              <div className="text-[11px] text-slate-300 mt-1">{bevelGesturePhase === 'width' ? 'Cubit / renggangkan dua jari untuk mengatur lebar. Angkat kedua jari untuk lanjut.' : 'Cubit / renggangkan dua jari untuk mengatur jumlah segmen. Angkat kedua jari untuk menerapkan Bevel.'}</div>
-              <div className="text-[11px] text-orange-200 font-mono-num mt-1">Width {bevelAmount.toFixed(3)} · Segments {bevelSegments}</div>
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-orange-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-orange-300">
+                  Bevel · {bevelGesturePhase === 'width' ? 'Tahap 1/2 · Width' : bevelGesturePhase === 'segments' ? 'Tahap 2/2 · Segments' : 'Preview'}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {bevelGesturePhase === 'width'
+                    ? 'Cubit / renggangkan 2 jari atau geser slider Width'
+                    : 'Cubit / renggangkan 2 jari atau geser slider Segments'}
+                </div>
+              </div>
+              <button type="button" onClick={() => onOpenToolSettings(null)} aria-label="Batalkan Bevel" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
             </div>
-            <button type="button" onClick={() => onOpenToolSettings(null)} aria-label="Batalkan Bevel" className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
+            <label className="flex items-center gap-2 text-xs text-slate-200">
+              <span className="w-16 shrink-0">Width</span>
+              <input
+                type="range"
+                min={0.005}
+                max={0.48}
+                step={0.005}
+                value={bevelAmount}
+                onChange={(e) => onUpdateBevelAmount(parseFloat(e.target.value))}
+                className="touch-slider flex-1"
+              />
+              <span className="w-12 text-right font-mono-num">{bevelAmount.toFixed(3)}</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-200">
+              <span className="w-16 shrink-0">Segments</span>
+              <input
+                type="range"
+                min={1}
+                max={12}
+                step={1}
+                value={bevelSegments}
+                onChange={(e) => onUpdateBevelSegments(parseInt(e.target.value, 10))}
+                className="touch-slider flex-1"
+              />
+              <span className="w-12 text-right font-mono-num">{bevelSegments}</span>
+            </label>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => onOpenToolSettings(null)} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
+              <button type="button" onClick={onBevel} className="flex-1 min-h-[38px] rounded-lg bg-orange-500 text-slate-950 text-xs font-bold">Terapkan Bevel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {slideSession && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-teal-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-teal-300">
+                  {slideSession.mode === 'vertex' ? 'Slide Vertex' : 'Slide Edge'}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Geser kiri/kanan di viewport atau pakai slider di bawah
+                </div>
+              </div>
+              <button type="button" onClick={onCancelSlide} aria-label="Batalkan Slide" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-200">
+              <span className="w-14 shrink-0">Factor</span>
+              <input
+                type="range"
+                min={slideSession.clamp ? -0.98 : -1.5}
+                max={slideSession.clamp ? 0.98 : 1.5}
+                step={0.01}
+                value={slideSession.factor}
+                onChange={(e) => onUpdateSlide({ factor: parseFloat(e.target.value) })}
+                className="touch-slider flex-1"
+              />
+              <span className="w-12 text-right font-mono-num">{Math.round(slideSession.factor * 100)}%</span>
+            </label>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => onUpdateSlide({ clamp: !slideSession.clamp })}
+                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                  slideSession.clamp
+                    ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                    : 'bg-[#262b38] border-white/10 text-slate-300'
+                }`}
+              >
+                Clamp: {slideSession.clamp ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSlide({ even: !slideSession.even })}
+                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                  slideSession.even
+                    ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                    : 'bg-[#262b38] border-white/10 text-slate-300'
+                }`}
+              >
+                Even: {slideSession.even ? 'ON' : 'OFF'}
+              </button>
+              {slideSession.mode === 'vertex' && slideSession.maxRailCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateSlide({ railIndex: (slideSession.railIndex + 1) % slideSession.maxRailCount })}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] border border-white/10 text-[11px] font-semibold text-amber-200"
+                >
+                  Arah Rail {(slideSession.railIndex % slideSession.maxRailCount) + 1}/{slideSession.maxRailCount}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onUpdateSlide({ factor: 0 })}
+                className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
+              >
+                0%
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={onCancelSlide} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
+              <button type="button" onClick={onCommitSlide} className="flex-1 min-h-[38px] rounded-lg bg-teal-500 text-slate-950 text-xs font-bold">Terapkan Slide</button>
+            </div>
           </div>
         </div>
       )}
@@ -1130,6 +1255,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               >
                 <SplitSquareVertical className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
+              </button>
+
+              <button
+                type="button"
+                title="Slide Vertex / Edge sepanjang arah edge"
+                onClick={onStartSlide}
+                disabled={(selectionMode !== 'vertex' && selectionMode !== 'edge') || (!hasSelection && !slideSession)}
+                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${
+                  slideSession ? 'bg-teal-500 text-slate-950 font-semibold' : 'bg-[#222630] text-teal-200 hover:bg-[#2a2f3b]'
+                }`}
+              >
+                <MoveHorizontal className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Slide</span>
               </button>
 
               <button type="button" title="Bevel · Pinch untuk Width dan Segments" onClick={() => onOpenToolSettings('bevel')} disabled={selectionMode !== 'edge' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'bevel' ? 'bg-orange-500 text-slate-950' : 'bg-[#222630] text-orange-200'}`}><Scissors className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span></button>

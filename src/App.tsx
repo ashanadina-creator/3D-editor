@@ -108,6 +108,12 @@ import {
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
+import {
+  applySlideSession,
+  SlideSession,
+  startSlideSession,
+  updateSlideSessionParams,
+} from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 
@@ -540,6 +546,14 @@ export default function App() {
   const [bevelAmount, setBevelAmount] = useState(0.12);
   const [bevelSegments, setBevelSegments] = useState(1);
   const [bevelGesturePhase, setBevelGesturePhase] = useState<'idle' | 'width' | 'segments'>('idle');
+  const bevelSessionRef = useRef<{ objectId: string; baseMesh: MeshData; edgeKeys: EdgeKey[] } | null>(null);
+  const bevelAmountRef = useRef(bevelAmount);
+  const bevelSegmentsRef = useRef(bevelSegments);
+  useEffect(() => { bevelAmountRef.current = bevelAmount; }, [bevelAmount]);
+  useEffect(() => { bevelSegmentsRef.current = bevelSegments; }, [bevelSegments]);
+  const [slideSession, setSlideSession] = useState<SlideSession | null>(null);
+  const slideSessionRef = useRef<SlideSession | null>(slideSession);
+  useEffect(() => { slideSessionRef.current = slideSession; }, [slideSession]);
   const [insetAmount, setInsetAmount] = useState(0.15);
   const [vertexDisplay, setVertexDisplay] = useState<VertexDisplaySettings>(() => {
     try {
@@ -827,6 +841,10 @@ export default function App() {
     if (loopCutSession) {
       setLoopCutSession(null);
     }
+    bevelSessionRef.current = null;
+    setBevelGesturePhase('idle');
+    slideSessionRef.current = null;
+    setSlideSession(null);
     setOpenToolSettings(null);
     setLoopCutPickMode(false);
     if (historyIndex <= 0) return;
@@ -840,6 +858,10 @@ export default function App() {
   }, [history, historyIndex, bridgeSession, loopCutSession]);
 
   const handleRedo = useCallback(() => {
+    bevelSessionRef.current = null;
+    setBevelGesturePhase('idle');
+    slideSessionRef.current = null;
+    setSlideSession(null);
     setOpenToolSettings(null);
     if (historyIndex >= history.length - 1) return;
     const nextIdx = historyIndex + 1;
@@ -1336,12 +1358,72 @@ export default function App() {
     showToast,
   ]);
 
+  const restoreBevelSession = useCallback(() => {
+    const sess = bevelSessionRef.current;
+    if (!sess) return;
+    bevelSessionRef.current = null;
+    setObjects((prev) =>
+      prev.map((o) => (o.id === sess.objectId ? { ...o, mesh: cloneMeshData(sess.baseMesh) } : o))
+    );
+  }, []);
+
+  const applyBevelPreview = useCallback((width: number, segments: number) => {
+    const sess = bevelSessionRef.current;
+    if (!sess) return;
+    const previewMesh = bevelEdgesFromMesh(sess.baseMesh, sess.edgeKeys, width, segments);
+    setObjects((prev) =>
+      prev.map((o) => (o.id === sess.objectId ? { ...o, mesh: previewMesh } : o))
+    );
+  }, []);
+
+  const handleUpdateBevelAmount = useCallback((value: number) => {
+    const clamped = Math.max(0.005, Math.min(0.48, value));
+    bevelAmountRef.current = clamped;
+    setBevelAmount(clamped);
+    applyBevelPreview(clamped, bevelSegmentsRef.current);
+  }, [applyBevelPreview]);
+
+  const handleUpdateBevelSegments = useCallback((value: number) => {
+    const clamped = Math.max(1, Math.min(12, Math.round(value)));
+    bevelSegmentsRef.current = clamped;
+    setBevelSegments(clamped);
+    applyBevelPreview(bevelAmountRef.current, clamped);
+  }, [applyBevelPreview]);
+
   const handleBevel = useCallback(() => {
-    if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) { showToast('Pilih edge terlebih dahulu untuk Bevel'); return; }
-    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmount, bevelSegments);
-    pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
-    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Bevel diterapkan');
-  }, [activeObject, selectionMode, selectedEdges, bevelAmount, bevelSegments, objects, pushHistory, showToast]);
+    const sess = bevelSessionRef.current;
+    if (sess) {
+      const finalMesh = bevelEdgesFromMesh(
+        sess.baseMesh,
+        sess.edgeKeys,
+        bevelAmountRef.current,
+        bevelSegmentsRef.current
+      );
+      bevelSessionRef.current = null;
+      setBevelGesturePhase('idle');
+      const next = objects.map((o) =>
+        o.id === sess.objectId ? { ...o, mesh: finalMesh } : o
+      );
+      pushHistory(next);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      setOpenToolSettings(null);
+      showToast(`Bevel diterapkan (Width ${bevelAmountRef.current.toFixed(3)}, Seg ${bevelSegmentsRef.current})`);
+      return;
+    }
+    if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) {
+      showToast('Pilih edge terlebih dahulu untuk Bevel');
+      return;
+    }
+    const mesh = bevelEdgesFromMesh(activeObject.mesh, selectedEdges, bevelAmountRef.current, bevelSegmentsRef.current);
+    pushHistory(objects.map((o) => (o.id === activeObject.id ? { ...o, mesh } : o)));
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setOpenToolSettings(null);
+    showToast('Bevel diterapkan');
+  }, [activeObject, selectionMode, selectedEdges, objects, pushHistory, showToast]);
 
   const handleInset = useCallback(() => {
     if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) { showToast('Pilih face terlebih dahulu untuk Inset'); return; }
@@ -1351,26 +1433,173 @@ export default function App() {
   }, [activeObject, selectionMode, selectedFaces, insetAmount, objects, pushHistory, showToast]);
 
   const handleBevelPinchUpdate = useCallback((deltaPixels: number) => {
-    if (bevelGesturePhase === 'width') setBevelAmount((value) => Math.max(0.005, Math.min(0.45, value + deltaPixels * 0.0015)));
-    else if (bevelGesturePhase === 'segments') setBevelSegments((value) => Math.max(1, Math.min(16, value + (deltaPixels > 0 ? 1 : -1) * Math.max(1, Math.floor(Math.abs(deltaPixels) / 28)))));
-  }, [bevelGesturePhase]);
+    if (bevelGesturePhase === 'width') {
+      const nextW = Math.max(0.005, Math.min(0.48, bevelAmountRef.current + deltaPixels * 0.0018));
+      bevelAmountRef.current = nextW;
+      setBevelAmount(nextW);
+      applyBevelPreview(nextW, bevelSegmentsRef.current);
+    } else if (bevelGesturePhase === 'segments') {
+      const step = (deltaPixels > 0 ? 1 : -1) * Math.max(1, Math.round(Math.abs(deltaPixels) / 18));
+      const nextS = Math.max(1, Math.min(12, bevelSegmentsRef.current + step));
+      if (nextS !== bevelSegmentsRef.current) {
+        bevelSegmentsRef.current = nextS;
+        setBevelSegments(nextS);
+        applyBevelPreview(bevelAmountRef.current, nextS);
+      }
+    }
+  }, [bevelGesturePhase, applyBevelPreview]);
 
   const handleBevelGestureStepComplete = useCallback(() => {
-    if (bevelGesturePhase === 'width') { setBevelGesturePhase('segments'); showToast('Atur Segments dengan pinch dua jari'); }
-    else if (bevelGesturePhase === 'segments') { setBevelGesturePhase('idle'); handleBevel(); }
+    if (bevelGesturePhase === 'width') {
+      setBevelGesturePhase('segments');
+      showToast('Atur Segments dengan pinch/spread dua jari atau tekan Terapkan');
+    } else if (bevelGesturePhase === 'segments') {
+      setBevelGesturePhase('idle');
+      handleBevel();
+    }
   }, [bevelGesturePhase, handleBevel, showToast]);
+
+  // Slide Vertex / Edge Tool handlers
+  const handleCancelSlide = useCallback(() => {
+    const sess = slideSessionRef.current;
+    if (sess) {
+      setObjects((prev) =>
+        prev.map((o) => (o.id === sess.objectId ? { ...o, mesh: cloneMeshData(sess.baseMesh) } : o))
+      );
+    }
+    slideSessionRef.current = null;
+    setSlideSession(null);
+    setOpenToolSettings((cur) => (cur === 'slide' ? null : cur));
+  }, []);
+
+  const handleStartSlide = useCallback(() => {
+    if (slideSessionRef.current) {
+      handleCancelSlide();
+      return;
+    }
+    if (!activeObject || (selectionMode !== 'vertex' && selectionMode !== 'edge')) {
+      showToast('Pilih vertex atau edge terlebih dahulu untuk Slide');
+      return;
+    }
+    restoreBevelSession();
+    setBevelGesturePhase('idle');
+    setBridgeSession(null);
+    setLoopCutSession(null);
+    setLoopCutPickMode(false);
+    setActiveDrawer(null);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+    setTransformMode('select');
+
+    const sess = startSlideSession(
+      activeObject.id,
+      activeObject.mesh,
+      selectionMode,
+      selectedVerts,
+      selectedEdges,
+      0
+    );
+    if (!sess) {
+      showToast(
+        selectionMode === 'vertex'
+          ? 'Pilih vertex yang terhubung edge untuk Slide'
+          : 'Pilih edge yang memiliki face tetangga untuk Slide'
+      );
+      return;
+    }
+    slideSessionRef.current = sess;
+    setSlideSession(sess);
+    setOpenToolSettings('slide');
+    showToast(
+      selectionMode === 'vertex'
+        ? 'Slide Vertex aktif · Geser kiri/kanan di viewport'
+        : 'Slide Edge aktif · Geser kiri/kanan di viewport'
+    );
+  }, [
+    activeObject,
+    selectionMode,
+    selectedVerts,
+    selectedEdges,
+    handleCancelSlide,
+    restoreBevelSession,
+    showToast,
+  ]);
+
+  const handleUpdateSlide = useCallback(
+    (patch: Partial<Pick<SlideSession, 'factor' | 'clamp' | 'even' | 'railIndex'>>) => {
+      const cur = slideSessionRef.current;
+      if (!cur) return;
+      const updated = updateSlideSessionParams(cur, patch);
+      slideSessionRef.current = updated;
+      setSlideSession(updated);
+      const nextMesh = applySlideSession(updated);
+      setObjects((prev) =>
+        prev.map((o) => (o.id === updated.objectId ? { ...o, mesh: nextMesh } : o))
+      );
+    },
+    []
+  );
+
+  const handleSlideDragDelta = useCallback(
+    (deltaFactor: number) => {
+      const cur = slideSessionRef.current;
+      if (!cur) return;
+      handleUpdateSlide({ factor: cur.factor + deltaFactor });
+    },
+    [handleUpdateSlide]
+  );
+
+  const handleCommitSlide = useCallback(() => {
+    const sess = slideSessionRef.current;
+    if (!sess) return;
+    const finalMesh = applySlideSession(sess);
+    slideSessionRef.current = null;
+    setSlideSession(null);
+    setOpenToolSettings(null);
+    const next = objects.map((o) =>
+      o.id === sess.objectId ? { ...o, mesh: finalMesh } : o
+    );
+    pushHistory(next);
+    showToast(
+      sess.mode === 'vertex'
+        ? `Slide Vertex diterapkan (${Math.round(sess.factor * 100)}%)`
+        : `Slide Edge diterapkan (${Math.round(sess.factor * 100)}%)`
+    );
+  }, [objects, pushHistory, showToast]);
 
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
     (tab: ToolSettingsTab | null) => {
       if (tab === null) {
+        restoreBevelSession();
         setBevelGesturePhase('idle');
         setOpenToolSettings(null);
         return;
       }
 
-      if (tab === 'bevel') { setBevelGesturePhase('width'); setBevelSegments(1); }
-      else setBevelGesturePhase('idle');
+      if (tab === 'bevel') {
+        if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) {
+          showToast('Pilih edge terlebih dahulu untuk Bevel');
+          return;
+        }
+        handleCancelSlide();
+        if (!bevelSessionRef.current) {
+          bevelSessionRef.current = {
+            objectId: activeObject.id,
+            baseMesh: cloneMeshData(activeObject.mesh),
+            edgeKeys: [...selectedEdges],
+          };
+        }
+        bevelSegmentsRef.current = 1;
+        setBevelSegments(1);
+        setBevelGesturePhase('width');
+        applyBevelPreview(bevelAmountRef.current, 1);
+      } else {
+        restoreBevelSession();
+        setBevelGesturePhase('idle');
+      }
+      if (tab !== 'slide' && slideSessionRef.current) {
+        handleCancelSlide();
+      }
       setActiveDrawer(null);
       setEditMirrorPlane(false);
       setLoopCutPickMode(false);
@@ -1498,6 +1727,10 @@ export default function App() {
       selectionMode,
       selectedEdges,
       selectedFaces,
+      restoreBevelSession,
+      applyBevelPreview,
+      handleCancelSlide,
+      showToast,
     ]
   );
 
@@ -3273,6 +3506,8 @@ export default function App() {
           bevelGesturePhase={bevelGesturePhase}
           onBevelPinchUpdate={handleBevelPinchUpdate}
           onBevelGestureStepComplete={handleBevelGestureStepComplete}
+          slideActive={Boolean(slideSession)}
+          onSlideDragDelta={handleSlideDragDelta}
           smearSettings={smearSettings}
           proportionalEditing={proportionalEditing}
           vertexDisplay={vertexDisplay}
@@ -3321,6 +3556,10 @@ export default function App() {
           <div className="pointer-events-none absolute top-2.5 left-3 z-10 text-xs font-medium text-slate-300 font-mono-num">
             {editMirrorPlane
               ? 'Geser Bidang Mirror · Seret panah gizmo 3D'
+              : slideSession
+              ? `${slideSession.mode === 'vertex' ? 'Slide Vertex' : 'Slide Edge'} · ${Math.round(slideSession.factor * 100)}%`
+              : bevelGesturePhase !== 'idle'
+              ? `Bevel Live · Width ${bevelAmount.toFixed(3)} · Seg ${bevelSegments}`
               : activeDrawer === 'rig'
               ? activeArmature
                 ? rigSelection?.kind === 'bone'
@@ -3479,10 +3718,16 @@ export default function App() {
         bevelSegments={bevelSegments}
         bevelGesturePhase={bevelGesturePhase}
         insetAmount={insetAmount}
-        onUpdateBevelAmount={setBevelAmount}
+        onUpdateBevelAmount={handleUpdateBevelAmount}
+        onUpdateBevelSegments={handleUpdateBevelSegments}
         onUpdateInsetAmount={setInsetAmount}
         onBevel={handleBevel}
         onInset={handleInset}
+        slideSession={slideSession}
+        onStartSlide={handleStartSlide}
+        onUpdateSlide={handleUpdateSlide}
+        onCommitSlide={handleCommitSlide}
+        onCancelSlide={handleCancelSlide}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
