@@ -53,10 +53,12 @@ interface DrawerPanelsProps {
   referenceImages: ReferenceImage[];
   paintSettings: PaintSettings;
   addIntoActiveMesh: boolean;
+  drawPrimitiveType: PrimitiveType;
   editMirrorPlane: boolean;
   onToggleAddIntoActiveMesh: () => void;
   onAddPrimitive: (type: PrimitiveType) => void;
-  onStartDraw: () => void;
+  onChangeDrawPrimitive: (type: PrimitiveType) => void;
+  onStartDraw: (type: PrimitiveType) => void;
   onUpdateMirror: (patch: Partial<MirrorConfig>) => void;
   onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
   onToggleEditMirrorPlane: () => void;
@@ -163,9 +165,11 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   referenceImages,
   paintSettings,
   addIntoActiveMesh,
+  drawPrimitiveType,
   editMirrorPlane,
   onToggleAddIntoActiveMesh,
   onAddPrimitive,
+  onChangeDrawPrimitive,
   onStartDraw,
   onUpdateMirror,
   onUpdateMirrorLive,
@@ -285,32 +289,47 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           </div>
           <button
             type="button"
-            onClick={onStartDraw}
+            onClick={() => onStartDraw(drawPrimitiveType)}
             className="w-full min-h-[52px] px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 flex items-center justify-between text-left transition-colors"
           >
             <div>
-              <div className="text-sm font-semibold text-amber-200">Gambar di Viewport</div>
+              <div className="text-sm font-semibold text-amber-200">Aktifkan Gambar</div>
               <div className="text-[11px] text-slate-400">
-                Seret di objek atau ruang kosong untuk membuat balok
+                Gambar {PRIMITIVES.find((item) => item.id === drawPrimitiveType)?.label ?? 'Cube'} pada objek aktif
               </div>
             </div>
             <Pencil className="w-4 h-4 text-amber-400 shrink-0" />
           </button>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {PRIMITIVES.map((prim) => (
-              <button
-                key={prim.id}
-                type="button"
-                onClick={() => onAddPrimitive(prim.id)}
-                className="min-h-[52px] px-3 py-2 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] active:scale-[0.98] border border-white/10 flex items-center justify-between text-left transition-all"
-              >
-                <div>
-                  <div className="text-sm font-semibold text-slate-100">{prim.label}</div>
-                  <div className="text-[11px] text-slate-400">{prim.desc}</div>
+          <div className="space-y-1.5">
+            <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Jenis objek gambar</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {PRIMITIVES.filter((prim) => prim.id !== 'archDemo').map((prim) => (
+                <div key={prim.id} className="flex min-w-0 items-stretch gap-1.5">
+                  <button
+                    type="button"
+                    aria-pressed={drawPrimitiveType === prim.id}
+                    onClick={() => onChangeDrawPrimitive(prim.id)}
+                    className={`flex-1 min-w-0 min-h-[48px] px-2 py-2 rounded-xl border text-left transition-colors ${
+                      drawPrimitiveType === prim.id
+                        ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                        : 'bg-[#222630] hover:bg-[#2a2f3b] border-white/10 text-slate-100'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold truncate">{prim.label}</div>
+                    <div className="text-[10px] text-slate-400 truncate">{prim.desc}</div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Tambah ${prim.label} sebagai objek baru`}
+                    title={`Tambah ${prim.label} sebagai objek baru`}
+                    onClick={() => onAddPrimitive(prim.id)}
+                    className="min-w-[42px] min-h-[48px] rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-amber-400 flex items-center justify-center"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
                 </div>
-                <Plus className="w-4 h-4 text-amber-400 shrink-0" />
-              </button>
-            ))}
+              ))}
+            </div>
           </div>
         </div>
       )}
