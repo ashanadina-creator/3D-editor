@@ -1882,7 +1882,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         let depth = Math.abs(footprint.dot(drawAxisZ));
         if (propsRef.current.drawModeType === 'uniform') width = depth = Math.max(width, depth);
         const height = propsRef.current.drawModeType === 'sequence' && drawHeightStart
-          ? Math.max(0.2, Math.abs(delta.dot(drawNormal)))
+          ? Math.max(0.2, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)))
           : Math.max(0.2, propsRef.current.drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6);
         const previewEnd = propsRef.current.drawModeType === 'sequence' && drawFootprintEnd ? drawFootprintEnd : point;
         drawPreview.position.copy(drawStart).add(previewEnd).multiplyScalar(0.5).addScaledVector(drawNormal, height / 2);
