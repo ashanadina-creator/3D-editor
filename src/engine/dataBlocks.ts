@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import React, { createContext, useContext, useSyncExternalStore } from 'react';
 
 export type DataBlockType = 'image' | 'material' | 'texture' | 'mesh' | 'nodeGroup';
 export interface DataBlock<T = Record<string, unknown>> {
@@ -85,6 +85,82 @@ async function initialize() {
   }
 }
 void initialize();
+
+
+export interface DataBlockActions {
+  upsert: <T>(input: { id: string; name: string; type: DataBlockType; data: T }) => Promise<DataBlock<T>>;
+  remove: (id: string) => Promise<void>;
+  get: <T = Record<string, unknown>>(id: string) => DataBlock<T> | undefined;
+}
+const DataBlockContext = createContext<DataBlockActions | null>(null);
+
+export function DataBlockProvider({ children }: { children: React.ReactNode }) {
+  const actions = React.useMemo<DataBlockActions>(() => ({
+    upsert: upsertDataBlock,
+    remove: deleteDataBlock,
+    get: getDataBlock,
+  }), []);
+  return <DataBlockContext.Provider value={actions}>{children}</DataBlockContext.Provider>;
+}
+
+export function useDataBlockActions() {
+  const actions = useContext(DataBlockContext);
+  if (!actions) throw new Error('DataBlock hooks must be used inside DataBlockProvider.');
+  return actions;
+}
+
+export function useDataBlock<T = Record<string, unknown>>(id: string) {
+  const all = useDataBlocks();
+  const actions = useDataBlockActions();
+  const block = all.find((item) => item.id === id) as DataBlock<T> | undefined;
+  return {
+    block,
+    update: (patch: { name?: string; type?: DataBlockType; data?: T }) => {
+      if (!block) return Promise.resolve(undefined);
+      return actions.upsert({ id, name: patch.name ?? block.name, type: patch.type ?? block.type, data: patch.data ?? block.data });
+    },
+    remove: () => actions.remove(id),
+  };
+}
+
+export function DataBlock<T = Record<string, unknown>>({
+  id,
+  children,
+}: {
+  id: string;
+  children: (value: ReturnType<typeof useDataBlock<T>>) => React.ReactNode;
+}) {
+  return <>{children(useDataBlock<T>(id))}</>;
+}
+
+export function DataBlockImage({
+  id,
+  children,
+}: {
+  id: string;
+  children: (value: { block: ImageDataBlock | undefined; update: (patch: Partial<Omit<ImageDataBlock, 'id'>>) => Promise<unknown>; remove: () => Promise<void> }) => React.ReactNode;
+}) {
+  const value = useDataBlock<{ dataUrl: string; width: number; height: number }>(id);
+  const block = value.block?.type === 'image' ? {
+    id: value.block.id,
+    name: value.block.name,
+    dataUrl: value.block.data.dataUrl,
+    width: value.block.data.width,
+    height: value.block.data.height,
+  } : undefined;
+  return <>{children({
+    block,
+    update: (patch) => value.update({
+      name: patch.name ?? block?.name ?? 'Image',
+      data: {
+        dataUrl: patch.dataUrl ?? block?.dataUrl ?? '',
+        width: patch.width ?? block?.width ?? 1024,
+        height: patch.height ?? block?.height ?? 1024,
+      },
+    }),
+    remove: value.remove,
+  })}</>;
+}
 
 export function subscribeDataBlocks(listener: Listener) {
   listeners.add(listener);
