@@ -100,7 +100,7 @@ export function DataBlockProvider({ children }: { children: React.ReactNode }) {
     remove: deleteDataBlock,
     get: getDataBlock,
   }), []);
-  return <DataBlockContext.Provider value={actions}>{children}</DataBlockContext.Provider>;
+  return React.createElement(DataBlockContext.Provider, { value: actions }, children);
 }
 
 export function useDataBlockActions() {
@@ -128,9 +128,9 @@ export function DataBlock<T = Record<string, unknown>>({
   children,
 }: {
   id: string;
-  children: (value: ReturnType<typeof useDataBlock<T>>) => React.ReactNode;
+  children: (value: { block: DataBlock<T> | undefined; update: (patch: { name?: string; type?: DataBlockType; data?: T }) => Promise<DataBlock<T> | undefined>; remove: () => Promise<void> }) => React.ReactNode;
 }) {
-  return <>{children(useDataBlock<T>(id))}</>;
+  return React.createElement(React.Fragment, null, children(useDataBlock<T>(id)));
 }
 
 export function DataBlockImage({
@@ -148,7 +148,7 @@ export function DataBlockImage({
     width: value.block.data.width,
     height: value.block.data.height,
   } : undefined;
-  return <>{children({
+  return React.createElement(React.Fragment, null, children({
     block,
     update: (patch) => value.update({
       name: patch.name ?? block?.name ?? 'Image',
