@@ -3840,7 +3840,7 @@ export default function App() {
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
             <span className="text-xs font-medium text-amber-100">
-              Seret di permukaan objek atau ruang kosong untuk menggambar balok
+              Seret untuk menggambar {drawPrimitiveType} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
             </span>
             <button
               type="button"
