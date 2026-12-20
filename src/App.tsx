@@ -42,7 +42,6 @@ import {
 import { applyMirrorModifier } from './engine/mirrorModifier';
 import {
   cloneMeshData,
-  createBoxMesh,
   createPrimitiveMesh,
   mergeMeshesIntoOne,
 } from './engine/primitives';
