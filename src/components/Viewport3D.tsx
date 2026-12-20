@@ -111,6 +111,7 @@ interface Viewport3DProps {
   loopSelect: boolean;
   paintSettings: PaintSettings;
   drawMode: boolean;
+  drawOrientation: 'camera' | 'world';
   bevelGesturePhase: 'idle' | 'width' | 'segments';
   onBevelPinchUpdate: (deltaPixels: number) => void;
   onBevelGestureStepComplete: () => void;
@@ -2243,30 +2244,43 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
             const hitMeshes = Array.from(runtime.activeHitMeshes.values(), (entry) => entry.mesh);
             const surfaceHit = raycaster.intersectObjects(hitMeshes, false)[0];
-            if (surfaceHit?.face) {
-              drawNormal
-                .copy(surfaceHit.face.normal)
-                .applyMatrix3(
-                  new THREE.Matrix3().getNormalMatrix(surfaceHit.object.matrixWorld)
-                )
-                .normalize();
-              runtime.activeCamera.getWorldDirection(_vec3C);
-              if (drawNormal.dot(_vec3C) > 0) drawNormal.negate();
-              drawPlane.setFromNormalAndCoplanarPoint(drawNormal, surfaceHit.point);
+            if (p.drawOrientation === 'world') {
+              // World mode always sketches on a horizontal XZ plane and keeps
+              // the primitive aligned to the global XYZ axes.
+              drawNormal.set(0, 1, 0);
+              const planeHeight = surfaceHit?.point.y ?? runtime.orbit.target.y;
+              drawPlane.setFromNormalAndCoplanarPoint(
+                drawNormal,
+                new THREE.Vector3(0, planeHeight, 0)
+              );
+              drawAxisX.set(1, 0, 0);
+              drawAxisZ.set(0, 0, 1);
             } else {
-              runtime.activeCamera.getWorldDirection(drawNormal);
-              drawPlane.setFromNormalAndCoplanarPoint(drawNormal, runtime.orbit.target);
-            }
-            runtime.activeCamera.updateMatrixWorld();
-            drawAxisX.setFromMatrixColumn(runtime.activeCamera.matrixWorld, 0);
-            drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
-            if (drawAxisX.lengthSq() < 1e-8) {
-              const fallbackX = Math.abs(drawNormal.x) < 0.9 ? 1 : 0;
-              drawAxisX.set(fallbackX, 0, 1 - fallbackX);
+              if (surfaceHit?.face) {
+                drawNormal
+                  .copy(surfaceHit.face.normal)
+                  .applyMatrix3(
+                    new THREE.Matrix3().getNormalMatrix(surfaceHit.object.matrixWorld)
+                  )
+                  .normalize();
+                runtime.activeCamera.getWorldDirection(_vec3C);
+                if (drawNormal.dot(_vec3C) > 0) drawNormal.negate();
+                drawPlane.setFromNormalAndCoplanarPoint(drawNormal, surfaceHit.point);
+              } else {
+                runtime.activeCamera.getWorldDirection(drawNormal);
+                drawPlane.setFromNormalAndCoplanarPoint(drawNormal, runtime.orbit.target);
+              }
+              runtime.activeCamera.updateMatrixWorld();
+              drawAxisX.setFromMatrixColumn(runtime.activeCamera.matrixWorld, 0);
               drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+              if (drawAxisX.lengthSq() < 1e-8) {
+                const fallbackX = Math.abs(drawNormal.x) < 0.9 ? 1 : 0;
+                drawAxisX.set(fallbackX, 0, 1 - fallbackX);
+                drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+              }
+              drawAxisX.normalize();
+              drawAxisZ.crossVectors(drawAxisX, drawNormal).normalize();
             }
-            drawAxisX.normalize();
-            drawAxisZ.crossVectors(drawAxisX, drawNormal).normalize();
             const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
             if (point) {
               drawStart = point.clone();
