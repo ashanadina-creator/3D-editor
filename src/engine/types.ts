@@ -403,6 +403,8 @@ export interface MaterialNode {
   metallic?: number;
   roughness?: number;
   specular?: number;
+  aoIntensity?: number;
+  displacementScale?: number;
   strength?: number;
   distance?: number;
   operation?: 'add' | 'subtract' | 'multiply' | 'divide';

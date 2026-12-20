@@ -3400,7 +3400,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
         const materialGraph = evaluateMaterialGraph(obj);
-        if (materialGraph.map || materialGraph.alpha || materialGraph.bump || materialGraph.normalMap) {
+        if (
+          materialGraph.map ||
+          materialGraph.alpha ||
+          materialGraph.bump ||
+          materialGraph.normalMap ||
+          materialGraph.roughnessMap ||
+          materialGraph.metalnessMap ||
+          materialGraph.aoMap ||
+          materialGraph.displacementMap
+        ) {
           applyTextureProjection(displayBuilt.solidGeo, materialGraph.uvMapping);
         }
         const textureLoader = new THREE.TextureLoader();
@@ -3412,6 +3421,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const alphaMaskTexture = materialGraph.alpha ? textureLoader.load(materialGraph.alpha) : null;
         const bumpMapTexture = materialGraph.bump ? textureLoader.load(materialGraph.bump) : null;
         const normalMapTexture = materialGraph.normalMap ? textureLoader.load(materialGraph.normalMap) : null;
+        const roughnessMapTexture = materialGraph.roughnessMap ? textureLoader.load(materialGraph.roughnessMap) : null;
+        const metalnessMapTexture = materialGraph.metalnessMap ? textureLoader.load(materialGraph.metalnessMap) : null;
+        const aoMapTexture = materialGraph.aoMap ? textureLoader.load(materialGraph.aoMap) : null;
+        const displacementMapTexture = materialGraph.displacementMap ? textureLoader.load(materialGraph.displacementMap) : null;
         if (normalMapTexture) {
           normalMapTexture.colorSpace = THREE.NoColorSpace;
           applyTextureVectorTransform(normalMapTexture, materialGraph.normalTransform);
@@ -3423,6 +3436,23 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (bumpMapTexture) {
           bumpMapTexture.colorSpace = THREE.NoColorSpace;
           applyTextureVectorTransform(bumpMapTexture, materialGraph.bumpTransform);
+        }
+        if (roughnessMapTexture) {
+          roughnessMapTexture.colorSpace = THREE.NoColorSpace;
+          applyTextureVectorTransform(roughnessMapTexture, materialGraph.roughnessTransform);
+        }
+        if (metalnessMapTexture) {
+          metalnessMapTexture.colorSpace = THREE.NoColorSpace;
+          applyTextureVectorTransform(metalnessMapTexture, materialGraph.metalnessTransform);
+        }
+        if (aoMapTexture) {
+          aoMapTexture.colorSpace = THREE.NoColorSpace;
+          aoMapTexture.channel = 0;
+          applyTextureVectorTransform(aoMapTexture, materialGraph.aoTransform);
+        }
+        if (displacementMapTexture) {
+          displacementMapTexture.colorSpace = THREE.NoColorSpace;
+          applyTextureVectorTransform(displacementMapTexture, materialGraph.displacementTransform);
         }
         const nodeShader = !weightColorsByVertId ? compileMaterialNodeShader(obj) : null;
         const shaderActive = Boolean(nodeShader && nodeShader.active);
@@ -3459,8 +3489,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           bumpScale: materialGraph.bumpStrength,
           normalMap: normalMapTexture,
           normalScale: new THREE.Vector2(materialGraph.normalStrength, materialGraph.normalStrength),
-          roughness: materialGraph.roughness,
-          metalness: materialGraph.metallic,
+          roughnessMap: roughnessMapTexture,
+          roughness: roughnessMapTexture ? 1.0 : materialGraph.roughness,
+          metalnessMap: metalnessMapTexture,
+          metalness: metalnessMapTexture ? 1.0 : materialGraph.metallic,
+          aoMap: aoMapTexture,
+          aoMapIntensity: materialGraph.aoIntensity,
+          displacementMap: displacementMapTexture,
+          displacementScale: displacementMapTexture ? materialGraph.displacementScale : 0,
+          displacementBias: displacementMapTexture ? -materialGraph.displacementScale * 0.5 : 0,
           specularIntensity: materialGraph.specular,
           side: THREE.DoubleSide,
           transparent: props.shadingMode === 'xray' || (obj.opacity ?? 1) < 1 || Boolean(alphaMaskTexture),
@@ -3509,6 +3546,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           alphaMaskTexture?.dispose();
           bumpMapTexture?.dispose();
           normalMapTexture?.dispose();
+          roughnessMapTexture?.dispose();
+          metalnessMapTexture?.dispose();
+          aoMapTexture?.dispose();
+          displacementMapTexture?.dispose();
         }
 
         let activeWireLines: THREE.LineSegments | null = null;

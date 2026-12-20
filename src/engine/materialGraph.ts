@@ -18,8 +18,14 @@ export interface MaterialEvaluation {
   color: string;
   map?: string;
   roughness: number;
+  roughnessMap?: string;
   metallic: number;
+  metalnessMap?: string;
   specular: number;
+  aoMap?: string;
+  aoIntensity: number;
+  displacementMap?: string;
+  displacementScale: number;
   alpha?: string;
   bump?: string;
   bumpStrength: number;
@@ -27,6 +33,10 @@ export interface MaterialEvaluation {
   normalStrength: number;
   uvMapping: TextureProjection;
   textureTransform: TextureVectorTransform;
+  roughnessTransform: TextureVectorTransform;
+  metalnessTransform: TextureVectorTransform;
+  aoTransform: TextureVectorTransform;
+  displacementTransform: TextureVectorTransform;
   alphaTransform: TextureVectorTransform;
   bumpTransform: TextureVectorTransform;
   normalTransform: TextureVectorTransform;
@@ -473,8 +483,14 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       color: object.color,
       map: object.textureDataUrl,
       roughness: object.roughness,
+      roughnessMap: undefined,
       metallic: object.metalness,
+      metalnessMap: undefined,
       specular: 0.5,
+      aoMap: undefined,
+      aoIntensity: 1,
+      displacementMap: undefined,
+      displacementScale: 0,
       alpha: object.alphaMaskDataUrl,
       bump: object.bumpMapDataUrl,
       bumpStrength: object.bumpScale ?? 0.08,
@@ -482,6 +498,10 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       normalStrength: 1,
       uvMapping: 'uv',
       textureTransform: defaultTx,
+      roughnessTransform: defaultTx,
+      metalnessTransform: defaultTx,
+      aoTransform: defaultTx,
+      displacementTransform: defaultTx,
       alphaTransform: defaultTx,
       bumpTransform: defaultTx,
       normalTransform: defaultTx,
@@ -496,6 +516,10 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       node.type === 'imageTexture' &&
       links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha')
   );
+  const roughnessInputNode = input(shader, 'roughness');
+  const metallicInputNode = shader.type === 'principled' ? input(shader, 'metallic') : undefined;
+  const aoInputNode = shader.type === 'principled' ? input(shader, 'ao') : undefined;
+  const heightInputNode = shader.type === 'principled' ? input(shader, 'height') : undefined;
   const bumpSource = bumpNode ? input(bumpNode, 'height') : undefined;
   const normalMapNode = normalSource?.type === 'normalMap' ? normalSource : undefined;
   const normalMapSource = normalMapNode ? input(normalMapNode, 'color') : undefined;
@@ -503,8 +527,25 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
   const bumpStrengthSource = bumpNode ? input(bumpNode, 'strength') : undefined;
   const strength = resolveNumber(bumpStrengthSource, bumpNode?.strength ?? object.bumpScale ?? 0.08);
 
+  const roughnessMap = resolveTexture(roughnessInputNode);
+  const metalnessMap = resolveTexture(metallicInputNode);
+  const aoMap = resolveTexture(aoInputNode);
+  const displacementMap = resolveTexture(heightInputNode);
+
   const colorTransform = base.map
     ? resolveTextureVector(colorInputNode, byId, links)
+    : defaultTx;
+  const roughnessTransform = roughnessMap
+    ? resolveTextureVector(roughnessInputNode, byId, links)
+    : defaultTx;
+  const metalnessTransform = metalnessMap
+    ? resolveTextureVector(metallicInputNode, byId, links)
+    : defaultTx;
+  const aoTransform = aoMap
+    ? resolveTextureVector(aoInputNode, byId, links)
+    : defaultTx;
+  const displacementTransform = displacementMap
+    ? resolveTextureVector(heightInputNode, byId, links)
     : defaultTx;
   const alphaTransform = alphaSource?.type === 'imageTexture'
     ? resolveTextureVector(alphaSource, byId, links)
@@ -518,10 +559,18 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
 
   const uvMapping = base.map
     ? colorTransform.projection
-    : bumpSource?.type === 'imageTexture'
-    ? bumpTransform.projection
     : normalMapSource?.type === 'imageTexture'
     ? normalTransform.projection
+    : roughnessMap
+    ? roughnessTransform.projection
+    : metalnessMap
+    ? metalnessTransform.projection
+    : aoMap
+    ? aoTransform.projection
+    : displacementMap
+    ? displacementTransform.projection
+    : bumpSource?.type === 'imageTexture'
+    ? bumpTransform.projection
     : alphaSource?.type === 'imageTexture'
     ? alphaTransform.projection
     : 'uv';
@@ -529,9 +578,15 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
   return {
     color: base.color ?? object.color,
     map: base.map ?? (shader.type === 'diffuse' ? object.textureDataUrl : undefined),
-    roughness: resolveNumber(input(shader, 'roughness'), shader.roughness ?? object.roughness),
-    metallic: shader.type === 'principled' ? resolveNumber(input(shader, 'metallic'), shader.metallic ?? object.metalness) : 0,
+    roughness: resolveNumber(roughnessInputNode, shader.roughness ?? object.roughness),
+    roughnessMap,
+    metallic: shader.type === 'principled' ? resolveNumber(metallicInputNode, shader.metallic ?? object.metalness) : 0,
+    metalnessMap,
     specular: resolveNumber(input(shader, 'specular'), shader.specular ?? 0.5),
+    aoMap,
+    aoIntensity: shader.aoIntensity ?? 1,
+    displacementMap,
+    displacementScale: shader.displacementScale ?? 0.04,
     alpha: resolveTexture(alphaSource) ?? object.alphaMaskDataUrl,
     bump: resolveTexture(bumpSource) ?? (bumpNode ? undefined : object.bumpMapDataUrl),
     bumpStrength: strength * (bumpNode?.distance ?? 1),
@@ -539,6 +594,10 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     normalStrength: normalMapNode?.strength ?? 1,
     uvMapping,
     textureTransform: colorTransform,
+    roughnessTransform,
+    metalnessTransform,
+    aoTransform,
+    displacementTransform,
     alphaTransform,
     bumpTransform,
     normalTransform,

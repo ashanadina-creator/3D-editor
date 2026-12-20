@@ -1,6 +1,7 @@
 import React from 'react';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X, Upload } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Sparkles, Split, Trash2, X, Upload } from 'lucide-react';
 import { createDefaultMaterialGraph, createTerrainMaterialGraph, migrateLegacyMaterialGraph } from '../engine/materialGraph';
+import { PbrMapGeneratorModal } from './PbrMapGeneratorModal';
 import {
   ColorRampStop,
   MappingVectorType,
@@ -81,7 +82,16 @@ const inputs: Partial<Record<MaterialNodeType, Socket[]>> = {
     { id: 'colorB', label: 'B', kind: 'color' },
   ],
   diffuse: [{ id: 'color', label: 'Color', kind: 'color' }, { id: 'roughness', label: 'Roughness', kind: 'value' }],
-  principled: [{ id: 'baseColor', label: 'Base Color', kind: 'color' }, { id: 'metallic', label: 'Metallic', kind: 'value' }, { id: 'roughness', label: 'Roughness', kind: 'value' }, { id: 'specular', label: 'Specular', kind: 'value' }, { id: 'alpha', label: 'Alpha', kind: 'value' }, { id: 'normal', label: 'Normal', kind: 'normal' }],
+  principled: [
+    { id: 'baseColor', label: 'Base Color', kind: 'color' },
+    { id: 'metallic', label: 'Metallic', kind: 'value' },
+    { id: 'roughness', label: 'Roughness', kind: 'value' },
+    { id: 'specular', label: 'Specular', kind: 'value' },
+    { id: 'ao', label: 'AO', kind: 'value' },
+    { id: 'height', label: 'Height / Disp', kind: 'value' },
+    { id: 'alpha', label: 'Alpha', kind: 'value' },
+    { id: 'normal', label: 'Normal', kind: 'normal' },
+  ],
   bump: [{ id: 'strength', label: 'Strength', kind: 'value' }, { id: 'distance', label: 'Distance', kind: 'value' }, { id: 'height', label: 'Height', kind: 'value' }, { id: 'normal', label: 'Normal', kind: 'normal' }],
   normalMap: [{ id: 'strength', label: 'Strength', kind: 'value' }, { id: 'color', label: 'Color', kind: 'color' }],
   math: [{ id: 'valueA', label: 'Value A', kind: 'value' }, { id: 'valueB', label: 'Value B', kind: 'value' }],
@@ -188,6 +198,8 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const [openSourceKey, setOpenSourceKey] = React.useState<string | null>(null);
   const [addNodePanelOpen, setAddNodePanelOpen] = React.useState(false);
   const [activeAddCategory, setActiveAddCategory] = React.useState<string>(groups[0].title);
+  const [pbrModalOpen, setPbrModalOpen] = React.useState(false);
+  const [pbrInitialBlockId, setPbrInitialBlockId] = React.useState<string | undefined>(undefined);
   const [imageBlocks, setImageBlocks] = useImageDataBlocks();
   const outputIndex = nodes.findIndex((node) => node.type === 'output');
   const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
@@ -229,7 +241,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
         ? { blendMode: 'mix' as const, factor: 0.5, colorA: '#72ad44', colorB: '#c4a47b' }
         : {}),
       ...(type === 'value' ? { value: 0.5 } : {}),
-      ...(type === 'principled' ? { metallic: 0, roughness: 0.5, specular: 0.5 } : {}),
+      ...(type === 'principled' ? { metallic: 0, roughness: 0.5, specular: 0.5, aoIntensity: 1, displacementScale: 0.04 } : {}),
       ...(type === 'diffuse' ? { roughness: 0.5 } : {}),
       ...(type === 'bump' ? { strength: 0.08, distance: 1 } : {}),
       ...(type === 'normalMap' ? { strength: 1 } : {}),
@@ -565,6 +577,21 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                 </section>
               ))}
             </div>}
+          </section>
+          <section className="mt-2.5 rounded-lg border border-sky-400/25 bg-sky-500/10 p-2 space-y-1.5">
+            <div className="text-[9px] uppercase tracking-wider text-sky-200 font-bold">Materialize Tools</div>
+            <button
+              type="button"
+              disabled={!object}
+              onClick={() => {
+                setPbrInitialBlockId(undefined);
+                setPbrModalOpen(true);
+              }}
+              className="w-full min-h-[38px] rounded-md bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-[10px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-40"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              PBR Maps Generator
+            </button>
           </section>
           <section className="mt-2.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 p-2 space-y-1.5">
             <div className="text-[9px] uppercase tracking-wider text-emerald-200 font-bold">Preset Cepat</div>
@@ -1079,6 +1106,20 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               <button type="button" onClick={() => createImageBlock(node)} className="min-h-[36px] rounded-md bg-emerald-500/10 border border-emerald-400/20 text-emerald-200 text-[10px] font-semibold flex items-center justify-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New</button>
                             </div>
                             {imageBlocks.length === 0 && <div className="text-[9px] text-slate-500">No image data blocks yet.</div>}
+                            {node.imageDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const bid = node.imageBlockId ?? imageBlocks.find((item) => item.dataUrl === node.imageDataUrl)?.id;
+                                  setPbrInitialBlockId(bid);
+                                  setPbrModalOpen(true);
+                                }}
+                                className="w-full min-h-[32px] rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-[9px] font-semibold flex items-center justify-center gap-1"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                Generate PBR Maps dari Gambar Ini
+                              </button>
+                            )}
                             {!getLink(node, 'vector') && (
                               <button
                                 type="button"
@@ -1089,6 +1130,39 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               </button>
                             )}
                           </div>}
+                          {node.type === 'principled' && (getLink(node, 'ao') || getLink(node, 'height')) && (() => {
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-1.5 pt-1 border-t border-white/5">
+                                {getLink(node, 'ao') && (
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.aoIntensity`}
+                                    label="AO"
+                                    value={node.aoIntensity ?? 1}
+                                    min={0}
+                                    max={2}
+                                    step={0.05}
+                                    onChangeLive={(v) => setNode(node, { aoIntensity: v })}
+                                    labelWidthClass="w-10"
+                                    valueWidthClass="w-9"
+                                  />
+                                )}
+                                {getLink(node, 'height') && (
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.displacementScale`}
+                                    label="Disp"
+                                    value={node.displacementScale ?? 0.04}
+                                    min={0}
+                                    max={0.4}
+                                    step={0.005}
+                                    onChangeLive={(v) => setNode(node, { displacementScale: v })}
+                                    labelWidthClass="w-10"
+                                    valueWidthClass="w-9"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })()}
                           {node.type === 'math' && <select aria-label="Math operation" value={node.operation ?? 'multiply'} onChange={(e) => setNode(node, { operation: e.target.value as MaterialNode['operation'] })} className="w-full bg-[#111720] rounded-md p-1.5 text-[10px]"><option value="add">Add</option><option value="subtract">Subtract</option><option value="multiply">Multiply</option><option value="divide">Divide</option></select>}
                         </div>
                         <div className="min-w-0 space-y-2 border-l border-white/5 pl-2">
@@ -1117,6 +1191,18 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
           )}
         </main>
       </div>
+      <PbrMapGeneratorModal
+        open={pbrModalOpen}
+        initialBlockId={pbrInitialBlockId}
+        imageBlocks={imageBlocks}
+        onSaveImageBlocks={setImageBlocks}
+        currentNodes={nodes}
+        currentLinks={links}
+        onApplyGraph={(nextNodes, nextLinks) => {
+          if (object) onUpdate(object.id, { materialNodes: nextNodes, materialLinks: nextLinks });
+        }}
+        onClose={() => setPbrModalOpen(false)}
+      />
     </div>
   );
 };
