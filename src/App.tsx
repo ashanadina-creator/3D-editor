@@ -455,6 +455,8 @@ export default function App() {
   const [drawMode, setDrawMode] = useState(false);
   const [drawPrimitiveType, setDrawPrimitiveType] = useState<PrimitiveType>('cube');
   const [drawOrientation, setDrawOrientation] = useState<'camera' | 'world'>('camera');
+  const [drawModeType, setDrawModeType] = useState<'free' | 'uniform' | 'sequence'>('free');
+  const [drawSequenceStep, setDrawSequenceStep] = useState(1);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
@@ -2003,7 +2005,7 @@ export default function App() {
       }
       setActiveDrawer(null);
     },
-    [addIntoActiveMesh, activeObject, objects, pushHistory, showToast]
+    [addIntoActiveMesh, activeObject, drawModeType, objects, pushHistory, showToast]
   );
 
   const handleDrawObject = useCallback(
@@ -2012,7 +2014,8 @@ export default function App() {
       end: Vec3,
       normal: Vec3,
       axisX: Vec3,
-      axisZ: Vec3
+      axisZ: Vec3,
+      heightOverride?: number
     ) => {
       const delta: Vec3 = [
         end[0] - start[0],
@@ -2027,7 +2030,9 @@ export default function App() {
         0.12,
         Math.abs(delta[0] * axisZ[0] + delta[1] * axisZ[1] + delta[2] * axisZ[2])
       );
-      const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+      const drawWidth = drawModeType === 'uniform' ? Math.max(width, depth) : width;
+      const drawDepth = drawModeType === 'uniform' ? Math.max(width, depth) : depth;
+      const height = Math.max(0.2, heightOverride ?? (drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6));
       const normalOffset = drawPrimitiveType === 'plane' ? 0 : height / 2;
       const center: Vec3 = [
         (start[0] + end[0]) / 2 + normal[0] * normalOffset,
@@ -2047,9 +2052,9 @@ export default function App() {
         ...primitiveMesh,
         vertices: primitiveMesh.vertices.map((vertex) => {
           const local: Vec3 = [
-            (vertex.pos[0] - (bounds.min[0] + bounds.max[0]) / 2) / spans[0] * width,
+            (vertex.pos[0] - (bounds.min[0] + bounds.max[0]) / 2) / spans[0] * drawWidth,
             (vertex.pos[1] - (bounds.min[1] + bounds.max[1]) / 2) / spans[1] * height,
-            (vertex.pos[2] - (bounds.min[2] + bounds.max[2]) / 2) / spans[2] * depth,
+            (vertex.pos[2] - (bounds.min[2] + bounds.max[2]) / 2) / spans[2] * drawDepth,
           ];
           return {
             id: vertex.id,
@@ -3803,6 +3808,8 @@ export default function App() {
           paintSettings={paintSettings}
           drawMode={drawMode}
           drawOrientation={drawOrientation}
+          drawModeType={drawModeType}
+          onDrawSequenceStepChange={setDrawSequenceStep}
           bevelGesturePhase={bevelGesturePhase}
           onBevelPinchUpdate={handleBevelPinchUpdate}
           onBevelGestureStepComplete={handleBevelGestureStepComplete}
@@ -3848,7 +3855,7 @@ export default function App() {
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
             <span className="text-xs font-medium text-amber-100">
-              Seret untuk menggambar {drawPrimitiveType} · {drawOrientation === 'world' ? 'World Axis' : 'Camera'} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
+              {drawModeType === 'sequence' ? `Step ${drawSequenceStep}/2 · ${drawSequenceStep === 1 ? 'Tentukan lebar' : 'Tentukan tinggi'}` : `Seret untuk menggambar ${drawPrimitiveType}`} · {drawOrientation === 'world' ? 'World Axis' : 'Camera'} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
             </span>
             <button
               type="button"
@@ -4161,10 +4168,13 @@ export default function App() {
             onAddPrimitive={handleAddPrimitive}
             drawPrimitiveType={drawPrimitiveType}
             drawOrientation={drawOrientation}
+            drawModeType={drawModeType}
+            onChangeDrawModeType={(mode) => { setDrawModeType(mode); setDrawSequenceStep(1); }}
             onChangeDrawOrientation={setDrawOrientation}
             onChangeDrawPrimitive={setDrawPrimitiveType}
             onStartDraw={(type) => {
               setDrawPrimitiveType(type);
+              setDrawSequenceStep(1);
               setDrawMode(true);
               setActiveDrawer(null);
               setPaintSettings((settings) =>
