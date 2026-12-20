@@ -3527,6 +3527,37 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
+        // Object Mode selection outline: keep selection unmistakable without changing
+        // the object's material or interfering with edit-mode component overlays.
+        if (
+          isActive &&
+          props.selectionMode === 'object' &&
+          obj.visible &&
+          props.transformMode !== 'smear'
+        ) {
+          const outlineGeometry = new THREE.EdgesGeometry(displayBuilt.solidGeo, 1);
+          const outlinePositions = outlineGeometry.getAttribute('position');
+          if (outlinePositions && outlinePositions.count > 0) {
+            const wideGeometry = new LineSegmentsGeometry();
+            wideGeometry.setPositions(Array.from(outlinePositions.array as ArrayLike<number>));
+            const viewportSize = rt.renderer.getSize(new THREE.Vector2());
+            const outlineMaterial = new LineMaterial({
+              color: 0xffa21a,
+              linewidth: 2.5,
+              transparent: true,
+              opacity: 1,
+              depthTest: props.shadingMode !== 'xray',
+              depthWrite: false,
+            });
+            outlineMaterial.resolution.set(viewportSize.x, viewportSize.y);
+            const outline = new LineSegments2(wideGeometry, outlineMaterial);
+            outline.computeLineDistances();
+            outline.renderOrder = 7;
+            rt.overlayGroup.add(outline);
+          }
+          outlineGeometry.dispose();
+        }
+
         // Active Object Overlays (Selected Faces, Selected Edges, Vertices, Mirror Guide)
         if (isActive) {
           if (
