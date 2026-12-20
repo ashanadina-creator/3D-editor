@@ -823,10 +823,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const activeObject = useMemo(
-    () => objects.find((o) => o.id === activeObjectId) ?? objects[0],
+  // The selected object must be null when the user clears selection.
+  // Keep the legacy fallback separately for older operations that still expect an object.
+  const selectedObject = useMemo(
+    () => objects.find((o) => o.id === activeObjectId),
     [objects, activeObjectId]
   );
+  const activeObject = selectedObject ?? objects[0];
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
@@ -3503,21 +3506,21 @@ export default function App() {
   }, [activeObject]);
 
   const hasSelection = useMemo(() => {
-    if (selectionMode === 'object') return Boolean(activeObject);
+    if (selectionMode === 'object') return Boolean(selectedObject);
     if (selectionMode === 'vertex') return selectedVerts.length > 0;
     if (selectionMode === 'edge') return selectedEdges.length > 0;
     return selectedFaces.length > 0;
-  }, [selectionMode, activeObject, selectedVerts, selectedEdges, selectedFaces]);
+  }, [selectionMode, selectedObject, selectedVerts, selectedEdges, selectedFaces]);
 
   const selectionSummary = useMemo(() => {
-    if (!activeObject) return '';
+    if (!selectedObject) return '';
     if (selectionMode === 'object') {
-      return `${activeObject.name} · ${activeObject.mesh.vertices.length}v ${activeObject.mesh.faces.length}f`;
+      return `${selectedObject.name} · ${selectedObject.mesh.vertices.length}v ${selectedObject.mesh.faces.length}f`;
     }
     if (selectionMode === 'vertex') return `${selectedVerts.length} Vert dipilih`;
     if (selectionMode === 'edge') return `${selectedEdges.length} Edge dipilih`;
     return `${selectedFaces.length} Face dipilih`;
-  }, [activeObject, selectionMode, selectedVerts, selectedEdges, selectedFaces]);
+  }, [selectedObject, selectionMode, selectedVerts, selectedEdges, selectedFaces]);
 
   const handleCameraPreset = (preset: CameraPreset) => {
     viewportRef.current?.setCameraPreset(preset);
@@ -3918,7 +3921,7 @@ export default function App() {
         {activeDrawer && (
           <DrawerPanels
             activeTab={activeDrawer}
-            activeObject={activeObject}
+            activeObject={selectedObject}
             objects={objects}
             referenceImages={referenceImages}
             paintSettings={paintSettings}
