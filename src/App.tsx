@@ -1072,7 +1072,17 @@ export default function App() {
       }
       setSelectionMode(mode);
     },
-    [autoSelectBeforeTransform, transformMode, deleteBrushMode, restoreSelectionToolModeAfterDeleteBrush]
+    [
+      autoSelectBeforeTransform,
+      transformMode,
+      deleteBrushMode,
+      restoreSelectionToolModeAfterDeleteBrush,
+      activeObject,
+      selectionMode,
+      selectedVerts,
+      selectedEdges,
+      selectedFaces,
+    ]
   );
 
   const handleChangeTransformMode = useCallback(
