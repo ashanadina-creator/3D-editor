@@ -1172,10 +1172,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5 shrink-0" /> },
                 {
                   id: 'modifiers',
-                  label:
-                    activeModifierCount > 0
-                      ? `Mod · ${activeModifierCount}`
-                      : 'Modifier',
+                  label: activeModifierCount > 0 ? `Mod · ${activeModifierCount}` : 'Modifier',
                   icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
                 },
                 {
@@ -1199,8 +1196,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   icon: <Brush className="w-3.5 h-3.5 shrink-0" />,
                 },
                 { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
-                { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
-              ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab | 'vertex'; label: string; icon: React.ReactNode }[]
