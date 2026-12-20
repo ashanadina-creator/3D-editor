@@ -1,8 +1,18 @@
 export type Vec3 = [number, number, number];
 
+export interface MeshVertexAttrs {
+  /** Painted path mask [0..1] (e.g. terrain dirt trail). */
+  path?: number;
+  /** Painted river/water mask [0..1] (e.g. terrain river gorge). */
+  river?: number;
+  /** Concavity/crevice factor [0..1] (0 = ridge, 0.5 = flat, 1 = deep crevice). */
+  cavity?: number;
+}
+
 export interface MeshVertex {
   id: number;
   pos: Vec3;
+  attrs?: MeshVertexAttrs;
 }
 
 export interface MeshFace {
@@ -324,7 +334,33 @@ export interface VertexGroup {
   parentGroupId?: string;
 }
 
-export type MaterialNodeType = 'solidColor' | 'imageTexture' | 'value' | 'diffuse' | 'principled' | 'bump' | 'normalMap' | 'math' | 'output';
+export type TextureProjection = 'uv' | 'generated' | 'object' | 'normal' | 'spherical' | 'planar' | 'cubic';
+export type MappingVectorType = 'point' | 'texture' | 'vector';
+export type MixBlendMode = 'mix' | 'multiply' | 'add' | 'overlay';
+export type WaveDirection = 'y' | 'x' | 'z' | 'diagonal';
+export interface ColorRampStop {
+  pos: number;
+  color: string;
+}
+
+export type MaterialNodeType =
+  | 'solidColor'
+  | 'imageTexture'
+  | 'textureCoordinate'
+  | 'mapping'
+  | 'geometry'
+  | 'mapRange'
+  | 'noiseTexture'
+  | 'waveTexture'
+  | 'colorRamp'
+  | 'mixColor'
+  | 'value'
+  | 'diffuse'
+  | 'principled'
+  | 'bump'
+  | 'normalMap'
+  | 'math'
+  | 'output';
 
 export interface MaterialNode {
   id: string;
@@ -334,7 +370,35 @@ export interface MaterialNode {
   imageDataUrl?: string;
   imageName?: string;
   imageBlockId?: string;
+  /** @deprecated Migrated to a separate Texture Coordinate node wired into Image Texture -> Vector. Kept for reading legacy .zeliya files. */
   uvMapping?: 'uv' | 'planar' | 'cubic' | 'spherical';
+  /** Mapping node transform mode matching Blender's Mapping node. */
+  mappingType?: MappingVectorType;
+  /** Mapping node translation offset [X, Y, Z]. */
+  location?: [number, number, number];
+  /** Mapping node Euler rotation in degrees [X, Y, Z]. */
+  rotation?: [number, number, number];
+  /** Mapping node scale/tiling [X, Y, Z]. */
+  scale?: [number, number, number];
+  /** Map Range fields. */
+  fromMin?: number;
+  fromMax?: number;
+  toMin?: number;
+  toMax?: number;
+  interpolation?: 'linear' | 'smooth';
+  clamp?: boolean;
+  /** Procedural Noise / Wave Texture fields. */
+  scaleValue?: number;
+  detail?: number;
+  distortion?: number;
+  waveDirection?: WaveDirection;
+  /** Color Ramp stops sorted by pos [0..1]. */
+  rampStops?: ColorRampStop[];
+  /** Mix Color fields. */
+  blendMode?: MixBlendMode;
+  factor?: number;
+  colorA?: string;
+  colorB?: string;
   value?: number;
   metallic?: number;
   roughness?: number;

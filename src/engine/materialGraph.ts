@@ -1,4 +1,18 @@
-import { MaterialLink, MaterialNode, SceneObject } from './types';
+import {
+  MappingVectorType,
+  MaterialLink,
+  MaterialNode,
+  SceneObject,
+  TextureProjection,
+} from './types';
+
+export interface TextureVectorTransform {
+  projection: TextureProjection;
+  mappingType: MappingVectorType;
+  location: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+}
 
 export interface MaterialEvaluation {
   color: string;
@@ -11,7 +25,23 @@ export interface MaterialEvaluation {
   bumpStrength: number;
   normalMap?: string;
   normalStrength: number;
-  uvMapping: 'uv' | 'planar' | 'cubic' | 'spherical';
+  uvMapping: TextureProjection;
+  textureTransform: TextureVectorTransform;
+  alphaTransform: TextureVectorTransform;
+  bumpTransform: TextureVectorTransform;
+  normalTransform: TextureVectorTransform;
+}
+
+export function createDefaultTextureTransform(
+  projection: TextureProjection = 'uv'
+): TextureVectorTransform {
+  return {
+    projection,
+    mappingType: 'point',
+    location: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
 }
 
 export function createDefaultMaterialGraph(color = '#cbd5e1'): {
@@ -28,6 +58,363 @@ export function createDefaultMaterialGraph(color = '#cbd5e1'): {
       { id: 'material-link-color', fromNodeId: 'material-color', fromSocket: 'color', toNodeId: 'material-principled', toSocket: 'baseColor' },
       { id: 'material-link-output', fromNodeId: 'material-principled', fromSocket: 'bsdf', toNodeId: 'material-output', toSocket: 'surface' },
     ],
+  };
+}
+
+/**
+ * Builds a complete Blender-style textured material graph:
+ * Texture Coordinate [UV] -> Mapping [Vector] -> Image Texture [Color] -> Principled BSDF [BSDF] -> Material Output.
+ */
+export function createTexturedMaterialGraph(params: {
+  imageBlockId: string;
+  imageName: string;
+  imageDataUrl: string;
+  roughness?: number;
+  metallic?: number;
+  specular?: number;
+  projection?: 'uv' | 'generated' | 'object' | 'normal' | 'spherical';
+  scale?: [number, number, number];
+  location?: [number, number, number];
+  rotation?: [number, number, number];
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  const proj = params.projection ?? 'uv';
+  const coordId = 'material-tex-coord';
+  const mapId = 'material-mapping';
+  const texId = 'material-image-tex';
+  const bsdfId = 'material-principled';
+  const outId = 'material-output';
+
+  return {
+    materialNodes: [
+      {
+        id: coordId,
+        type: 'textureCoordinate',
+        name: 'Texture Coordinate',
+      },
+      {
+        id: mapId,
+        type: 'mapping',
+        name: 'Mapping',
+        mappingType: 'point',
+        location: params.location ?? [0, 0, 0],
+        rotation: params.rotation ?? [0, 0, 0],
+        scale: params.scale ?? [1, 1, 1],
+      },
+      {
+        id: texId,
+        type: 'imageTexture',
+        name: 'Image Texture',
+        imageBlockId: params.imageBlockId,
+        imageName: params.imageName,
+        imageDataUrl: params.imageDataUrl,
+      },
+      {
+        id: bsdfId,
+        type: 'principled',
+        name: 'Principled BSDF',
+        roughness: params.roughness ?? 0.85,
+        metallic: params.metallic ?? 0.02,
+        specular: params.specular ?? 0.35,
+      },
+      {
+        id: outId,
+        type: 'output',
+        name: 'Material Output',
+      },
+    ],
+    materialLinks: [
+      { id: 'link-coord-map', fromNodeId: coordId, fromSocket: proj, toNodeId: mapId, toSocket: 'vector' },
+      { id: 'link-map-tex', fromNodeId: mapId, fromSocket: 'vector', toNodeId: texId, toSocket: 'vector' },
+      { id: 'link-tex-bsdf', fromNodeId: texId, fromSocket: 'color', toNodeId: bsdfId, toSocket: 'baseColor' },
+      { id: 'link-bsdf-out', fromNodeId: bsdfId, fromSocket: 'bsdf', toNodeId: outId, toSocket: 'surface' },
+    ],
+  };
+}
+
+/**
+ * Builds a pure procedural Blender-style terrain material graph with ZERO baked image Data-Blocks!
+ * Layers:
+ * - Grass plateaus (Noise -> Color Ramp)
+ * - Stratified cliff limestone walls (Wave Y Strata -> Color Ramp)
+ * - Slope angle mask (Geometry [Slope °] -> Map Range 30°..48°) blending Grass <-> Cliff
+ * - Dirt path mask (Geometry [Path Mask] -> Mix Color)
+ * - River & waterfall foam (Geometry [River Mask] + Slope -> Mix Color)
+ * - Subtle Cavity AO shading (Geometry [Cavity] -> Map Range -> Multiply)
+ */
+export function createTerrainMaterialGraph(colors?: {
+  grassColor?: string;
+  rockColor?: string;
+  pathColor?: string;
+  waterColor?: string;
+  strataContrast?: number;
+  slopeStartDeg?: number;
+  slopeEndDeg?: number;
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  const grass = colors?.grassColor ?? '#72ad44';
+  const rock = colors?.rockColor ?? '#c4a47b';
+  const path = colors?.pathColor ?? '#dbb87c';
+  const water = colors?.waterColor ?? '#4da7c9';
+  const slopeStart = colors?.slopeStartDeg ?? 28;
+  const slopeEnd = colors?.slopeEndDeg ?? 46;
+
+  const nodes: MaterialNode[] = [
+    { id: 't-geo', type: 'geometry', name: 'Geometry (Terrain Data)' },
+    { id: 't-noise', type: 'noiseTexture', name: 'Noise (Grass Variation)', scaleValue: 1.8, detail: 3 },
+    {
+      id: 't-grass-ramp',
+      type: 'colorRamp',
+      name: 'Grass Palette',
+      rampStops: [
+        { pos: 0.2, color: '#4d7f30' },
+        { pos: 0.55, color: grass },
+        { pos: 0.88, color: '#99c95d' },
+      ],
+    },
+    { id: 't-strata', type: 'waveTexture', name: 'Cliff Strata (Wave Y)', waveDirection: 'y', scaleValue: 11.5, distortion: 2.6 },
+    {
+      id: 't-rock-ramp',
+      type: 'colorRamp',
+      name: 'Cliff Rock Palette',
+      rampStops: [
+        { pos: 0.15, color: '#786048' },
+        { pos: 0.52, color: rock },
+        { pos: 0.88, color: '#e2cba5' },
+      ],
+    },
+    {
+      id: 't-slope-range',
+      type: 'mapRange',
+      name: 'Slope Cliff Angle (°)',
+      fromMin: slopeStart,
+      fromMax: slopeEnd,
+      toMin: 0,
+      toMax: 1,
+      interpolation: 'smooth',
+      clamp: true,
+    },
+    { id: 't-mix-cliff', type: 'mixColor', name: 'Mix Grass / Cliff', blendMode: 'mix', factor: 0.5, colorA: grass, colorB: rock },
+    { id: 't-mix-path', type: 'mixColor', name: 'Mix Dirt Path', blendMode: 'mix', factor: 0, colorA: grass, colorB: path },
+    { id: 't-mix-river', type: 'mixColor', name: 'Mix River Water', blendMode: 'mix', factor: 0, colorA: grass, colorB: water },
+    { id: 't-foam-mul', type: 'math', name: 'Waterfall Mask', operation: 'multiply' },
+    {
+      id: 't-foam-range',
+      type: 'mapRange',
+      name: 'Foam Threshold',
+      fromMin: 0.12,
+      fromMax: 0.42,
+      toMin: 0,
+      toMax: 0.9,
+      interpolation: 'smooth',
+      clamp: true,
+    },
+    { id: 't-mix-foam', type: 'mixColor', name: 'Mix Waterfall Foam', blendMode: 'mix', factor: 0, colorA: water, colorB: '#e9f6fc' },
+    {
+      id: 't-cavity-range',
+      type: 'mapRange',
+      name: 'Cavity Shadow',
+      fromMin: 0,
+      fromMax: 1,
+      toMin: 1,
+      toMax: 0.72,
+      interpolation: 'smooth',
+      clamp: true,
+    },
+    { id: 't-mix-ao', type: 'mixColor', name: 'Apply Cavity AO', blendMode: 'multiply', factor: 0.65, colorA: '#ffffff', colorB: '#cbd5e1' },
+    { id: 't-bsdf', type: 'principled', name: 'Principled BSDF', roughness: 0.88, metallic: 0.02, specular: 0.35 },
+    { id: 't-out', type: 'output', name: 'Material Output' },
+  ];
+
+  const links: MaterialLink[] = [
+    { id: 'tl-1', fromNodeId: 't-geo', fromSocket: 'position', toNodeId: 't-noise', toSocket: 'vector' },
+    { id: 'tl-2', fromNodeId: 't-noise', fromSocket: 'fac', toNodeId: 't-grass-ramp', toSocket: 'fac' },
+    { id: 'tl-3', fromNodeId: 't-geo', fromSocket: 'position', toNodeId: 't-strata', toSocket: 'vector' },
+    { id: 'tl-4', fromNodeId: 't-strata', fromSocket: 'fac', toNodeId: 't-rock-ramp', toSocket: 'fac' },
+    { id: 'tl-5', fromNodeId: 't-geo', fromSocket: 'slope', toNodeId: 't-slope-range', toSocket: 'value' },
+    { id: 'tl-6', fromNodeId: 't-slope-range', fromSocket: 'result', toNodeId: 't-mix-cliff', toSocket: 'fac' },
+    { id: 'tl-7', fromNodeId: 't-grass-ramp', fromSocket: 'color', toNodeId: 't-mix-cliff', toSocket: 'colorA' },
+    { id: 'tl-8', fromNodeId: 't-rock-ramp', fromSocket: 'color', toNodeId: 't-mix-cliff', toSocket: 'colorB' },
+    { id: 'tl-9', fromNodeId: 't-geo', fromSocket: 'path', toNodeId: 't-mix-path', toSocket: 'fac' },
+    { id: 'tl-10', fromNodeId: 't-mix-cliff', fromSocket: 'color', toNodeId: 't-mix-path', toSocket: 'colorA' },
+    { id: 'tl-11', fromNodeId: 't-geo', fromSocket: 'river', toNodeId: 't-mix-river', toSocket: 'fac' },
+    { id: 'tl-12', fromNodeId: 't-mix-path', fromSocket: 'color', toNodeId: 't-mix-river', toSocket: 'colorA' },
+    { id: 'tl-13', fromNodeId: 't-geo', fromSocket: 'river', toNodeId: 't-foam-mul', toSocket: 'valueA' },
+    { id: 'tl-14', fromNodeId: 't-geo', fromSocket: 'slopeFactor', toNodeId: 't-foam-mul', toSocket: 'valueB' },
+    { id: 'tl-15', fromNodeId: 't-foam-mul', fromSocket: 'value', toNodeId: 't-foam-range', toSocket: 'value' },
+    { id: 'tl-16', fromNodeId: 't-foam-range', fromSocket: 'result', toNodeId: 't-mix-foam', toSocket: 'fac' },
+    { id: 'tl-17', fromNodeId: 't-mix-river', fromSocket: 'color', toNodeId: 't-mix-foam', toSocket: 'colorA' },
+    { id: 'tl-18', fromNodeId: 't-geo', fromSocket: 'cavity', toNodeId: 't-cavity-range', toSocket: 'value' },
+    { id: 'tl-19', fromNodeId: 't-mix-foam', fromSocket: 'color', toNodeId: 't-mix-ao', toSocket: 'colorA' },
+    { id: 'tl-20', fromNodeId: 't-cavity-range', fromSocket: 'result', toNodeId: 't-mix-ao', toSocket: 'colorB' },
+    { id: 'tl-21', fromNodeId: 't-mix-ao', fromSocket: 'color', toNodeId: 't-bsdf', toSocket: 'baseColor' },
+    { id: 'tl-22', fromNodeId: 't-bsdf', fromSocket: 'bsdf', toNodeId: 't-out', toSocket: 'surface' },
+  ];
+
+  return { materialNodes: nodes, materialLinks: links };
+}
+
+function legacyUvMappingToSocket(
+  mapping: MaterialNode['uvMapping']
+): 'uv' | 'generated' | 'object' | 'spherical' {
+  if (mapping === 'planar') return 'generated';
+  if (mapping === 'cubic') return 'object';
+  if (mapping === 'spherical') return 'spherical';
+  return 'uv';
+}
+
+function coordSocketToProjection(socket: string | undefined): TextureProjection {
+  switch (socket) {
+    case 'generated':
+    case 'planar':
+      return 'generated';
+    case 'object':
+    case 'cubic':
+      return 'object';
+    case 'normal':
+      return 'normal';
+    case 'spherical':
+      return 'spherical';
+    case 'uv':
+    default:
+      return 'uv';
+  }
+}
+
+/**
+ * Migrates legacy Image Texture nodes that stored `uvMapping` inline into separate
+ * Texture Coordinate nodes wired into Image Texture -> Vector.
+ * Returns `migrated: false` if no changes are needed.
+ */
+export function migrateLegacyMaterialGraph(
+  nodes: MaterialNode[],
+  links: MaterialLink[]
+): { nodes: MaterialNode[]; links: MaterialLink[]; migrated: boolean } {
+  let nextNodes = nodes;
+  let nextLinks = links;
+  let migrated = false;
+
+  for (const node of nodes) {
+    if (node.type !== 'imageTexture' || !node.uvMapping) continue;
+    const hasVectorLink = nextLinks.some(
+      (link) => link.toNodeId === node.id && link.toSocket === 'vector'
+    );
+    const socket = legacyUvMappingToSocket(node.uvMapping);
+    const idx = nextNodes.findIndex((n) => n.id === node.id);
+    if (idx < 0) continue;
+
+    if (!hasVectorLink && node.uvMapping !== 'uv') {
+      const coordId = `mat-texcoord-mig-${node.id}`;
+      const coordNode: MaterialNode = {
+        id: coordId,
+        type: 'textureCoordinate',
+        name: 'Texture Coordinate',
+      };
+      const updated = nextNodes.map((item) => {
+        if (item.id !== node.id) return item;
+        const { uvMapping: _removed, ...rest } = item;
+        return rest;
+      });
+      updated.splice(idx, 0, coordNode);
+      nextNodes = updated;
+      nextLinks = [
+        ...nextLinks,
+        {
+          id: `link-${coordId}-${node.id}-vector`,
+          fromNodeId: coordId,
+          fromSocket: socket,
+          toNodeId: node.id,
+          toSocket: 'vector',
+        },
+      ];
+      migrated = true;
+    } else if (node.uvMapping !== undefined) {
+      nextNodes = nextNodes.map((item) => {
+        if (item.id !== node.id) return item;
+        const { uvMapping: _removed, ...rest } = item;
+        return rest;
+      });
+      migrated = true;
+    }
+  }
+
+  return { nodes: nextNodes, links: nextLinks, migrated };
+}
+
+/**
+ * Resolves Blender-style Texture Coordinate -> Mapping -> Image Texture vector transform chain.
+ * Supports arbitrary chains of Mapping nodes and guards against cycles.
+ */
+export function resolveTextureVector(
+  imageNode: MaterialNode | undefined,
+  byId: Map<string, MaterialNode>,
+  links: MaterialLink[]
+): TextureVectorTransform {
+  if (!imageNode) return createDefaultTextureTransform('uv');
+
+  let projection: TextureProjection = imageNode.uvMapping ?? 'uv';
+  let mappingType: MappingVectorType = 'point';
+  let locX = 0;
+  let locY = 0;
+  let locZ = 0;
+  let rotX = 0;
+  let rotY = 0;
+  let rotZ = 0;
+  let scaleX = 1;
+  let scaleY = 1;
+  let scaleZ = 1;
+  let foundMapping = false;
+
+  const visited = new Set<string>([imageNode.id]);
+  let currentId = imageNode.id;
+
+  // Walk backwards from Image Texture [vector] -> Mapping [vector] -> Texture Coordinate [socket]
+  for (let depth = 0; depth < 8; depth++) {
+    const link = links.find((item) => item.toNodeId === currentId && item.toSocket === 'vector');
+    if (!link || visited.has(link.fromNodeId)) break;
+    visited.add(link.fromNodeId);
+    const source = byId.get(link.fromNodeId);
+    if (!source) break;
+
+    if (source.type === 'textureCoordinate') {
+      projection = coordSocketToProjection(link.fromSocket);
+      break;
+    }
+
+    if (source.type === 'mapping') {
+      if (!foundMapping) {
+        mappingType = source.mappingType ?? 'point';
+        foundMapping = true;
+      }
+      const loc = source.location ?? [0, 0, 0];
+      const rot = source.rotation ?? [0, 0, 0];
+      const scl = source.scale ?? [1, 1, 1];
+      locX += Number.isFinite(loc[0]) ? loc[0] : 0;
+      locY += Number.isFinite(loc[1]) ? loc[1] : 0;
+      locZ += Number.isFinite(loc[2]) ? loc[2] : 0;
+      rotX += Number.isFinite(rot[0]) ? rot[0] : 0;
+      rotY += Number.isFinite(rot[1]) ? rot[1] : 0;
+      rotZ += Number.isFinite(rot[2]) ? rot[2] : 0;
+      scaleX *= Number.isFinite(scl[0]) ? scl[0] : 1;
+      scaleY *= Number.isFinite(scl[1]) ? scl[1] : 1;
+      scaleZ *= Number.isFinite(scl[2]) ? scl[2] : 1;
+      currentId = source.id;
+      continue;
+    }
+
+    break;
+  }
+
+  return {
+    projection,
+    mappingType,
+    location: [locX, locY, locZ],
+    rotation: [rotX, rotY, rotZ],
+    scale: [scaleX, scaleY, scaleZ],
   };
 }
 
@@ -66,7 +453,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     if (node.type === 'imageTexture') return { map: node.imageDataUrl };
     return { color: object.color };
   };
-  const resolveTexture = (node?: MaterialNode) => node?.type === 'imageTexture' ? node.imageDataUrl : undefined;
+  const resolveTexture = (node?: MaterialNode) => (node?.type === 'imageTexture' ? node.imageDataUrl : undefined);
   const resolveNumber = (node: MaterialNode | undefined, fallbackValue: number): number => {
     if (!node) return fallbackValue;
     if (node.type === 'value') return node.value ?? fallbackValue;
@@ -80,19 +467,65 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     }
     return fallbackValue;
   };
+  const defaultTx = createDefaultTextureTransform('uv');
   if (!shader) {
-    return { color: object.color, map: object.textureDataUrl, roughness: object.roughness, metallic: object.metalness, specular: 0.5, alpha: object.alphaMaskDataUrl, bump: object.bumpMapDataUrl, bumpStrength: object.bumpScale ?? 0.08, normalMap: undefined, normalStrength: 1, uvMapping: 'uv' };
+    return {
+      color: object.color,
+      map: object.textureDataUrl,
+      roughness: object.roughness,
+      metallic: object.metalness,
+      specular: 0.5,
+      alpha: object.alphaMaskDataUrl,
+      bump: object.bumpMapDataUrl,
+      bumpStrength: object.bumpScale ?? 0.08,
+      normalMap: undefined,
+      normalStrength: 1,
+      uvMapping: 'uv',
+      textureTransform: defaultTx,
+      alphaTransform: defaultTx,
+      bumpTransform: defaultTx,
+      normalTransform: defaultTx,
+    };
   }
-  const base = resolveColor(input(shader, shader.type === 'principled' ? 'baseColor' : 'color'));
+  const colorInputNode = input(shader, shader.type === 'principled' ? 'baseColor' : 'color');
+  const base = resolveColor(colorInputNode);
   const normalSource = input(shader, 'normal');
   const bumpNode = normalSource?.type === 'bump' ? normalSource : undefined;
-  const alphaNode = nodes.find((node) => node.type === 'imageTexture' && links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha'));
+  const alphaNode = nodes.find(
+    (node) =>
+      node.type === 'imageTexture' &&
+      links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha')
+  );
   const bumpSource = bumpNode ? input(bumpNode, 'height') : undefined;
   const normalMapNode = normalSource?.type === 'normalMap' ? normalSource : undefined;
   const normalMapSource = normalMapNode ? input(normalMapNode, 'color') : undefined;
   const alphaSource = alphaNode ?? input(shader, 'alpha');
   const bumpStrengthSource = bumpNode ? input(bumpNode, 'strength') : undefined;
   const strength = resolveNumber(bumpStrengthSource, bumpNode?.strength ?? object.bumpScale ?? 0.08);
+
+  const colorTransform = base.map
+    ? resolveTextureVector(colorInputNode, byId, links)
+    : defaultTx;
+  const alphaTransform = alphaSource?.type === 'imageTexture'
+    ? resolveTextureVector(alphaSource, byId, links)
+    : defaultTx;
+  const bumpTransform = bumpSource?.type === 'imageTexture'
+    ? resolveTextureVector(bumpSource, byId, links)
+    : defaultTx;
+  const normalTransform = normalMapSource?.type === 'imageTexture'
+    ? resolveTextureVector(normalMapSource, byId, links)
+    : defaultTx;
+
+  const uvMapping = base.map
+    ? colorTransform.projection
+    : bumpSource?.type === 'imageTexture'
+    ? bumpTransform.projection
+    : normalMapSource?.type === 'imageTexture'
+    ? normalTransform.projection
+    : alphaSource?.type === 'imageTexture'
+    ? alphaTransform.projection
+    : 'uv';
+
   return {
     color: base.color ?? object.color,
     map: base.map ?? (shader.type === 'diffuse' ? object.textureDataUrl : undefined),
@@ -104,6 +537,10 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     bumpStrength: strength * (bumpNode?.distance ?? 1),
     normalMap: resolveTexture(normalMapSource),
     normalStrength: normalMapNode?.strength ?? 1,
-    uvMapping: (base.map ? input(shader, shader.type === 'principled' ? 'baseColor' : 'color')?.uvMapping : undefined) ?? 'uv',
+    uvMapping,
+    textureTransform: colorTransform,
+    alphaTransform,
+    bumpTransform,
+    normalTransform,
   };
 }

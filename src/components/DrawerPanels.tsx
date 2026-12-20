@@ -39,10 +39,12 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
+import { AddonsPanel } from './AddonsPanel';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
+import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene';
+export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -126,6 +128,13 @@ interface DrawerPanelsProps {
   onDeleteAnimTrack: (trackId: string) => void;
   onDeleteAnimKeyframe: (trackId: string, keyframeId: string) => void;
   onClearAllAnimTracks: () => void;
+  addonsState: EditorAddonsState;
+  fallbackActiveObject: SceneObject | undefined;
+  onToggleAddon: (addonId: string, enabled: boolean) => void;
+  onUpdateAddonSettings: (addonId: string, settings: Record<string, unknown>) => void;
+  onAddonCreateOrUpdateObject: (payload: AddonObjectPayload) => string;
+  onAddonNotify: (message: string) => void;
+  onSetAddonGuidedStep: (step: AddonGuidedStep | null) => void;
 }
 
 const COLOR_SWATCHES = [
@@ -229,6 +238,13 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onDeleteAnimTrack,
   onDeleteAnimKeyframe,
   onClearAllAnimTracks,
+  addonsState,
+  fallbackActiveObject,
+  onToggleAddon,
+  onUpdateAddonSettings,
+  onAddonCreateOrUpdateObject,
+  onAddonNotify,
+  onSetAddonGuidedStep,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
@@ -1521,6 +1537,20 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onCommitTexture={onCommitTexture}
           onResetTexture={onResetTexture}
           onDownloadTexture={onDownloadTexture}
+        />
+      )}
+
+      {activeTab === 'addons' && (
+        <AddonsPanel
+          addonsState={addonsState}
+          onToggleAddon={onToggleAddon}
+          onUpdateAddonSettings={onUpdateAddonSettings}
+          objects={objects}
+          selectedObject={activeObject}
+          activeObject={fallbackActiveObject}
+          onCreateOrUpdateObject={onAddonCreateOrUpdateObject}
+          onNotify={onAddonNotify}
+          onSetGuidedStep={onSetAddonGuidedStep}
         />
       )}
     </div>

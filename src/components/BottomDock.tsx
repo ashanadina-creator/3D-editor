@@ -16,6 +16,7 @@ import {
   Move,
   MoveHorizontal,
   Plus,
+  Puzzle,
   RotateCw,
   Scissors,
   SquareDashedMousePointer,
@@ -68,6 +69,7 @@ interface BottomDockProps {
   activeModifierCount: number;
   armatureCount: number;
   animTrackCount: number;
+  enabledAddonCount: number;
   paintEnabled: boolean;
   refCount: number;
   hasSelection: boolean;
@@ -153,6 +155,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   activeModifierCount,
   armatureCount,
   animTrackCount,
+  enabledAddonCount,
   paintEnabled,
   refCount,
   hasSelection,
@@ -1336,6 +1339,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 },
                 { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
+                {
+                  id: 'addons',
+                  label: enabledAddonCount > 0 ? `Add-on · ${enabledAddonCount}` : 'Add-on',
+                  icon: <Puzzle className="w-3.5 h-3.5 shrink-0" />,
+                },
                 { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab | 'vertex'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {

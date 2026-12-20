@@ -1,8 +1,18 @@
 import React from 'react';
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ArrowDownUp, Box, Cable, ChevronDown, ChevronRight, CircleDot, ImagePlus, Layers3, Plus, Split, Trash2, X, Upload } from 'lucide-react';
-import { createDefaultMaterialGraph } from '../engine/materialGraph';
-import { MaterialLink, MaterialNode, MaterialNodeType, SceneObject } from '../engine/types';
+import { createDefaultMaterialGraph, createTerrainMaterialGraph, migrateLegacyMaterialGraph } from '../engine/materialGraph';
+import {
+  ColorRampStop,
+  MappingVectorType,
+  MaterialLink,
+  MaterialNode,
+  MaterialNodeType,
+  MixBlendMode,
+  SceneObject,
+  WaveDirection,
+} from '../engine/types';
 import { useImageDataBlocks } from '../engine/dataBlocks';
+import { AnimatableColor, AnimatableSlider } from './AnimatableValue';
 
 interface Props {
   object: SceneObject | undefined;
@@ -12,10 +22,44 @@ interface Props {
   onClose: () => void;
 }
 
-type Socket = { id: string; label: string; kind: 'color' | 'value' | 'shader' | 'normal' };
+type SocketKind = 'color' | 'value' | 'shader' | 'normal' | 'vector';
+type Socket = { id: string; label: string; kind: SocketKind };
+
+const socketDotClass: Record<SocketKind, string> = {
+  color: 'bg-amber-300',
+  value: 'bg-slate-300',
+  shader: 'bg-emerald-400',
+  normal: 'bg-indigo-300',
+  vector: 'bg-violet-400',
+};
+
 const outputs: Record<MaterialNodeType, Socket[]> = {
   solidColor: [{ id: 'color', label: 'Color', kind: 'color' }],
+  textureCoordinate: [
+    { id: 'uv', label: 'UV', kind: 'vector' },
+    { id: 'generated', label: 'Generated', kind: 'vector' },
+    { id: 'object', label: 'Object', kind: 'vector' },
+    { id: 'normal', label: 'Normal', kind: 'vector' },
+    { id: 'spherical', label: 'Spherical', kind: 'vector' },
+  ],
+  geometry: [
+    { id: 'slope', label: 'Slope (°)', kind: 'value' },
+    { id: 'slopeFactor', label: 'Slope (0–1)', kind: 'value' },
+    { id: 'height', label: 'Height (0–1)', kind: 'value' },
+    { id: 'worldY', label: 'World Y', kind: 'value' },
+    { id: 'cavity', label: 'Cavity', kind: 'value' },
+    { id: 'path', label: 'Path Mask', kind: 'value' },
+    { id: 'river', label: 'River Mask', kind: 'value' },
+    { id: 'normal', label: 'Normal', kind: 'normal' },
+    { id: 'position', label: 'Position', kind: 'vector' },
+  ],
+  mapping: [{ id: 'vector', label: 'Vector', kind: 'vector' }],
   imageTexture: [{ id: 'color', label: 'Color', kind: 'color' }, { id: 'alpha', label: 'Alpha', kind: 'value' }],
+  noiseTexture: [{ id: 'fac', label: 'Fac', kind: 'value' }, { id: 'color', label: 'Color', kind: 'color' }],
+  waveTexture: [{ id: 'fac', label: 'Fac', kind: 'value' }, { id: 'color', label: 'Color', kind: 'color' }],
+  mapRange: [{ id: 'result', label: 'Result', kind: 'value' }],
+  colorRamp: [{ id: 'color', label: 'Color', kind: 'color' }, { id: 'alpha', label: 'Alpha', kind: 'value' }],
+  mixColor: [{ id: 'color', label: 'Color', kind: 'color' }],
   value: [{ id: 'value', label: 'Value', kind: 'value' }],
   diffuse: [{ id: 'bsdf', label: 'BSDF', kind: 'shader' }],
   principled: [{ id: 'bsdf', label: 'BSDF', kind: 'shader' }],
@@ -25,6 +69,17 @@ const outputs: Record<MaterialNodeType, Socket[]> = {
   output: [],
 };
 const inputs: Partial<Record<MaterialNodeType, Socket[]>> = {
+  mapping: [{ id: 'vector', label: 'Vector', kind: 'vector' }],
+  imageTexture: [{ id: 'vector', label: 'Vector', kind: 'vector' }],
+  noiseTexture: [{ id: 'vector', label: 'Vector', kind: 'vector' }],
+  waveTexture: [{ id: 'vector', label: 'Vector', kind: 'vector' }],
+  mapRange: [{ id: 'value', label: 'Value', kind: 'value' }],
+  colorRamp: [{ id: 'fac', label: 'Fac', kind: 'value' }],
+  mixColor: [
+    { id: 'fac', label: 'Factor', kind: 'value' },
+    { id: 'colorA', label: 'A', kind: 'color' },
+    { id: 'colorB', label: 'B', kind: 'color' },
+  ],
   diffuse: [{ id: 'color', label: 'Color', kind: 'color' }, { id: 'roughness', label: 'Roughness', kind: 'value' }],
   principled: [{ id: 'baseColor', label: 'Base Color', kind: 'color' }, { id: 'metallic', label: 'Metallic', kind: 'value' }, { id: 'roughness', label: 'Roughness', kind: 'value' }, { id: 'specular', label: 'Specular', kind: 'value' }, { id: 'alpha', label: 'Alpha', kind: 'value' }, { id: 'normal', label: 'Normal', kind: 'normal' }],
   bump: [{ id: 'strength', label: 'Strength', kind: 'value' }, { id: 'distance', label: 'Distance', kind: 'value' }, { id: 'height', label: 'Height', kind: 'value' }, { id: 'normal', label: 'Normal', kind: 'normal' }],
@@ -33,20 +88,85 @@ const inputs: Partial<Record<MaterialNodeType, Socket[]>> = {
   output: [{ id: 'surface', label: 'Surface', kind: 'shader' }],
 };
 const groups: { title: string; items: { type: MaterialNodeType; label: string; description: string }[] }[] = [
-  { title: 'Input', items: [{ type: 'imageTexture', label: 'Image Texture', description: 'Image data block' }, { type: 'solidColor', label: 'RGB', description: 'Solid color input' }, { type: 'value', label: 'Value', description: 'Single numeric value' }] },
+  {
+    title: 'Input',
+    items: [
+      { type: 'geometry', label: 'Geometry', description: 'Slope°, Height, Cavity, Masks' },
+      { type: 'textureCoordinate', label: 'Texture Coordinate', description: 'UV, Generated, Object, Normal' },
+      { type: 'imageTexture', label: 'Image Texture', description: 'Image data block' },
+      { type: 'solidColor', label: 'RGB', description: 'Solid color input' },
+      { type: 'value', label: 'Value', description: 'Single numeric value' },
+    ],
+  },
+  {
+    title: 'Texture',
+    items: [
+      { type: 'noiseTexture', label: 'Noise Texture', description: 'Procedural 3D FBM noise' },
+      { type: 'waveTexture', label: 'Wave / Strata', description: 'Layered rock strata bands' },
+    ],
+  },
+  {
+    title: 'Color',
+    items: [
+      { type: 'mixColor', label: 'Mix Color', description: 'Blend A & B by factor/mask' },
+    ],
+  },
   { title: 'Shader', items: [{ type: 'principled', label: 'Principled BSDF', description: 'Metallic, roughness, specular' }, { type: 'diffuse', label: 'Diffuse BSDF', description: 'Simple diffuse surface' }] },
-  { title: 'Vector', items: [{ type: 'bump', label: 'Bump', description: 'Height to surface relief' }, { type: 'normalMap', label: 'Normal Map', description: 'Normal texture input' }] },
-  { title: 'Converter', items: [{ type: 'math', label: 'Math', description: 'Combine numeric values' }] },
+  {
+    title: 'Vector',
+    items: [
+      { type: 'mapping', label: 'Mapping', description: 'Location, Rotation, Scale' },
+      { type: 'bump', label: 'Bump', description: 'Height to surface relief' },
+      { type: 'normalMap', label: 'Normal Map', description: 'Normal texture input' },
+    ],
+  },
+  {
+    title: 'Converter',
+    items: [
+      { type: 'mapRange', label: 'Map Range', description: 'Threshold Slope° / Height' },
+      { type: 'colorRamp', label: 'Color Ramp', description: 'Gradient stops palette' },
+      { type: 'math', label: 'Math', description: 'Combine numeric values' },
+    ],
+  },
   { title: 'Output', items: [{ type: 'output', label: 'Material Output', description: 'Final surface output' }] },
 ];
 const nodeColor: Record<MaterialNodeType, string> = {
-  solidColor: 'border-amber-400/50', imageTexture: 'border-sky-400/50', value: 'border-amber-400/50',
-  diffuse: 'border-rose-400/50', principled: 'border-rose-400/50', bump: 'border-violet-400/50',
-  normalMap: 'border-violet-400/50', math: 'border-emerald-400/50', output: 'border-emerald-400/50',
+  solidColor: 'border-amber-400/50',
+  textureCoordinate: 'border-violet-400/50',
+  geometry: 'border-cyan-400/50',
+  mapping: 'border-violet-400/60',
+  imageTexture: 'border-sky-400/50',
+  noiseTexture: 'border-orange-400/50',
+  waveTexture: 'border-orange-400/60',
+  mapRange: 'border-teal-400/50',
+  colorRamp: 'border-emerald-400/50',
+  mixColor: 'border-amber-400/60',
+  value: 'border-amber-400/50',
+  diffuse: 'border-rose-400/50',
+  principled: 'border-rose-400/50',
+  bump: 'border-violet-400/50',
+  normalMap: 'border-violet-400/50',
+  math: 'border-emerald-400/50',
+  output: 'border-emerald-400/50',
 };
 const defaultName: Record<MaterialNodeType, string> = {
-  solidColor: 'RGB', imageTexture: 'Image Texture', value: 'Value', diffuse: 'Diffuse BSDF',
-  principled: 'Principled BSDF', bump: 'Bump', normalMap: 'Normal Map', math: 'Math', output: 'Material Output',
+  solidColor: 'RGB',
+  textureCoordinate: 'Texture Coordinate',
+  geometry: 'Geometry',
+  mapping: 'Mapping',
+  imageTexture: 'Image Texture',
+  noiseTexture: 'Noise Texture',
+  waveTexture: 'Wave / Strata',
+  mapRange: 'Map Range',
+  colorRamp: 'Color Ramp',
+  mixColor: 'Mix Color',
+  value: 'Value',
+  diffuse: 'Diffuse BSDF',
+  principled: 'Principled BSDF',
+  bump: 'Bump',
+  normalMap: 'Normal Map',
+  math: 'Math',
+  output: 'Material Output',
 };
 
 export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectObject, onUpdate, onClose }) => {
@@ -89,6 +209,25 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       type,
       name: defaultName[type],
       ...(type === 'solidColor' ? { color: '#cbd5e1' } : {}),
+      ...(type === 'mapping'
+        ? { mappingType: 'point' as const, location: [0, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], scale: [1, 1, 1] as [number, number, number] }
+        : {}),
+      ...(type === 'mapRange'
+        ? { fromMin: 28, fromMax: 48, toMin: 0, toMax: 1, interpolation: 'smooth' as const, clamp: true }
+        : {}),
+      ...(type === 'noiseTexture' ? { scaleValue: 4, detail: 3 } : {}),
+      ...(type === 'waveTexture' ? { waveDirection: 'y' as const, scaleValue: 10, distortion: 2.4 } : {}),
+      ...(type === 'colorRamp'
+        ? {
+            rampStops: [
+              { pos: 0.15, color: '#537e32' },
+              { pos: 0.85, color: '#c4a47b' },
+            ],
+          }
+        : {}),
+      ...(type === 'mixColor'
+        ? { blendMode: 'mix' as const, factor: 0.5, colorA: '#72ad44', colorB: '#c4a47b' }
+        : {}),
       ...(type === 'value' ? { value: 0.5 } : {}),
       ...(type === 'principled' ? { metallic: 0, roughness: 0.5, specular: 0.5 } : {}),
       ...(type === 'diffuse' ? { roughness: 0.5 } : {}),
@@ -169,6 +308,51 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
       : new Set([node.id]);
     update(nodes.map((item) => linkedIds.has(item.id) ? { ...item, ...patch, id: item.id } : item), links);
   };
+  const attachCoordAndMapping = (imageNode: MaterialNode) => {
+    if (!object) return;
+    const idx = nodes.findIndex((n) => n.id === imageNode.id);
+    if (idx < 0) return;
+    const stamp = Date.now();
+    const coordId = 'mat-textureCoordinate-' + stamp;
+    const mapId = 'mat-mapping-' + stamp;
+    const coordNode: MaterialNode = {
+      id: coordId,
+      type: 'textureCoordinate',
+      name: 'Texture Coordinate',
+    };
+    const mappingNode: MaterialNode = {
+      id: mapId,
+      type: 'mapping',
+      name: 'Mapping',
+      mappingType: 'point',
+      location: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+    const nextNodes = [...nodes];
+    nextNodes.splice(idx, 0, coordNode, mappingNode);
+    const cleanedLinks = links.filter(
+      (link) => !(link.toNodeId === imageNode.id && link.toSocket === 'vector')
+    );
+    const nextLinks: MaterialLink[] = [
+      ...cleanedLinks,
+      { id: 'link-' + coordId + '-' + mapId, fromNodeId: coordId, fromSocket: 'uv', toNodeId: mapId, toSocket: 'vector' },
+      { id: 'link-' + mapId + '-' + imageNode.id, fromNodeId: mapId, fromSocket: 'vector', toNodeId: imageNode.id, toSocket: 'vector' },
+    ];
+    update(nextNodes, nextLinks);
+    setSelectedNodeId(mapId);
+  };
+
+  // Automatically migrate legacy inline uvMapping on Image Texture nodes into standalone Texture Coordinate nodes.
+  React.useEffect(() => {
+    if (!object || !object.materialNodes?.length) return;
+    const result = migrateLegacyMaterialGraph(object.materialNodes, object.materialLinks ?? []);
+    if (result.migrated) {
+      onUpdate(object.id, { materialNodes: result.nodes, materialLinks: result.links });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [object?.id]);
+
   React.useEffect(() => {
     nodes.forEach((node) => {
       if (node.type !== 'imageTexture') return;
@@ -311,6 +495,9 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
   const getLink = (node: MaterialNode, socket: string) => links.find((link) => link.toNodeId === node.id && link.toSocket === socket);
   const renderDefault = (node: MaterialNode, socket: Socket) => {
     if (getLink(node, socket.id)) return null;
+    if (socket.kind === 'vector') {
+      return <span className="text-[9px] text-violet-300/70">Default: UV</span>;
+    }
     if (socket.id === 'baseColor' || socket.id === 'color') {
       if (node.type === 'solidColor') return null;
       if (node.type === 'principled' || node.type === 'diffuse' || node.type === 'normalMap') {
@@ -379,6 +566,25 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
               ))}
             </div>}
           </section>
+          <section className="mt-2.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 p-2 space-y-1.5">
+            <div className="text-[9px] uppercase tracking-wider text-emerald-200 font-bold">Preset Cepat</div>
+            <button
+              type="button"
+              disabled={!object}
+              onClick={() => {
+                if (!object) return;
+                const g = createTerrainMaterialGraph();
+                onUpdate(object.id, {
+                  materialNodes: g.materialNodes,
+                  materialLinks: g.materialLinks,
+                  textureDataUrl: undefined,
+                });
+              }}
+              className="w-full min-h-[36px] rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-100 text-[10px] font-semibold disabled:opacity-40"
+            >
+              Terrain Tebing (Slope / Strata)
+            </button>
+          </section>
         </aside>
 
         <main className="flex-1 min-h-0 overflow-auto p-3 sm:p-5">
@@ -431,7 +637,7 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                             const link = getLink(node, socket.id);
                             const selected = link ? link.fromNodeId + '::' + link.fromSocket : '';
                             return <div key={socket.id} className="space-y-1">
-                              <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-300 shrink-0" /><span className="text-[10px] text-slate-300">{socket.label}</span></div>
+                              <div className="flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full shrink-0 ${socketDotClass[socket.kind]}`} /><span className="text-[10px] text-slate-300">{socket.label}</span></div>
                               <div className="relative">
                                 <button type="button" aria-label={node.name + ' ' + socket.label + ' connection'} aria-expanded={openSourceKey === node.id + '::' + socket.id} onClick={() => setOpenSourceKey((current) => current === node.id + '::' + socket.id ? null : node.id + '::' + socket.id)} className="w-full min-h-[30px] bg-[#111720] border border-white/10 rounded-md px-2 text-[9px] text-slate-300 flex items-center justify-between gap-2 text-left">
                                   <span className="truncate">{selected ? (() => { const [sourceId, sourceSocket] = selected.split('::'); const sourceNode = nodes.find((item) => item.id === sourceId); return sourceNode ? sourceNode.name + ' · ' + (outputs[sourceNode.type].find((item) => item.id === sourceSocket)?.label ?? sourceSocket) : 'Missing source'; })() : 'Choose input source'}</span>
@@ -462,6 +668,397 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                           })}
                           {node.type === 'value' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Value<input aria-label="Value output" type="number" step="0.01" value={node.value ?? 0.5} onChange={(e) => setNode(node, { value: Number(e.target.value) })} className="w-[76px] bg-[#111720] border border-white/10 rounded-md px-2 py-1 text-[11px] text-slate-200" /></label>}
                           {node.type === 'solidColor' && <label className="flex items-center justify-between gap-2 text-[10px] text-slate-400">Color<input aria-label="RGB color" type="color" value={node.color ?? '#cbd5e1'} onChange={(e) => setNode(node, { color: e.target.value })} className="w-10 h-8 bg-transparent" /></label>}
+                          {node.type === 'geometry' && (
+                            <p className="text-[9px] text-cyan-200/80 leading-snug">
+                              Membaca <span className="font-semibold">Slope (°)</span>, <span className="font-semibold">Height</span>, <span className="font-semibold">Cavity</span>, <span className="font-semibold">Path</span> &amp; <span className="font-semibold">River Mask</span> langsung dari mesh tanpa membuat gambar baru.
+                            </p>
+                          )}
+                          {node.type === 'mapRange' && (() => {
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-2 gap-1">
+                                  {(['smooth', 'linear'] as const).map((interp) => (
+                                    <button
+                                      key={interp}
+                                      type="button"
+                                      onClick={() => setNode(node, { interpolation: interp })}
+                                      className={`min-h-[26px] rounded border text-[9px] font-semibold capitalize ${
+                                        (node.interpolation ?? 'smooth') === interp
+                                          ? 'bg-teal-500 text-slate-950 border-teal-400'
+                                          : 'bg-[#111720] border-white/10 text-slate-300'
+                                      }`}
+                                    >
+                                      {interp}
+                                    </button>
+                                  ))}
+                                </div>
+                                <AnimatableSlider
+                                  id={`${animPrefix}.fromMin`}
+                                  label="From"
+                                  value={node.fromMin ?? 0}
+                                  min={-10}
+                                  max={90}
+                                  step={0.5}
+                                  onChangeLive={(v) => setNode(node, { fromMin: v })}
+                                  labelWidthClass="w-10"
+                                  valueWidthClass="w-10"
+                                />
+                                <AnimatableSlider
+                                  id={`${animPrefix}.fromMax`}
+                                  label="To"
+                                  value={node.fromMax ?? 1}
+                                  min={-10}
+                                  max={90}
+                                  step={0.5}
+                                  onChangeLive={(v) => setNode(node, { fromMax: v })}
+                                  labelWidthClass="w-10"
+                                  valueWidthClass="w-10"
+                                />
+                                <AnimatableSlider
+                                  id={`${animPrefix}.toMin`}
+                                  label="Out 0"
+                                  value={node.toMin ?? 0}
+                                  min={0}
+                                  max={2}
+                                  step={0.02}
+                                  onChangeLive={(v) => setNode(node, { toMin: v })}
+                                  labelWidthClass="w-10"
+                                  valueWidthClass="w-10"
+                                />
+                                <AnimatableSlider
+                                  id={`${animPrefix}.toMax`}
+                                  label="Out 1"
+                                  value={node.toMax ?? 1}
+                                  min={0}
+                                  max={2}
+                                  step={0.02}
+                                  onChangeLive={(v) => setNode(node, { toMax: v })}
+                                  labelWidthClass="w-10"
+                                  valueWidthClass="w-10"
+                                />
+                              </div>
+                            );
+                          })()}
+                          {node.type === 'noiseTexture' && (() => {
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-1.5">
+                                <AnimatableSlider
+                                  id={`${animPrefix}.scale`}
+                                  label="Scale"
+                                  value={node.scaleValue ?? 4}
+                                  min={0.2}
+                                  max={25}
+                                  step={0.1}
+                                  onChangeLive={(v) => setNode(node, { scaleValue: v })}
+                                  labelWidthClass="w-11"
+                                  valueWidthClass="w-10"
+                                />
+                                <AnimatableSlider
+                                  id={`${animPrefix}.detail`}
+                                  label="Detail"
+                                  value={node.detail ?? 3}
+                                  min={1}
+                                  max={4}
+                                  step={1}
+                                  onChangeLive={(v) => setNode(node, { detail: Math.round(v) })}
+                                  formatValue={(v) => String(Math.round(v))}
+                                  labelWidthClass="w-11"
+                                  valueWidthClass="w-10"
+                                />
+                              </div>
+                            );
+                          })()}
+                          {node.type === 'waveTexture' && (() => {
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-4 gap-1">
+                                  {(['y', 'x', 'z', 'diagonal'] as WaveDirection[]).map((dir) => (
+                                    <button
+                                      key={dir}
+                                      type="button"
+                                      onClick={() => setNode(node, { waveDirection: dir })}
+                                      className={`min-h-[26px] rounded border text-[9px] font-semibold uppercase ${
+                                        (node.waveDirection ?? 'y') === dir
+                                          ? 'bg-orange-500 text-slate-950 border-orange-400'
+                                          : 'bg-[#111720] border-white/10 text-slate-300'
+                                      }`}
+                                    >
+                                      {dir === 'diagonal' ? 'Diag' : dir}
+                                    </button>
+                                  ))}
+                                </div>
+                                <AnimatableSlider
+                                  id={`${animPrefix}.scale`}
+                                  label="Scale"
+                                  value={node.scaleValue ?? 10}
+                                  min={1}
+                                  max={40}
+                                  step={0.5}
+                                  onChangeLive={(v) => setNode(node, { scaleValue: v })}
+                                  labelWidthClass="w-12"
+                                  valueWidthClass="w-10"
+                                />
+                                <AnimatableSlider
+                                  id={`${animPrefix}.dist`}
+                                  label="Distort"
+                                  value={node.distortion ?? 2.4}
+                                  min={0}
+                                  max={10}
+                                  step={0.1}
+                                  onChangeLive={(v) => setNode(node, { distortion: v })}
+                                  labelWidthClass="w-12"
+                                  valueWidthClass="w-10"
+                                />
+                              </div>
+                            );
+                          })()}
+                          {node.type === 'colorRamp' && (() => {
+                            const stops: ColorRampStop[] = node.rampStops?.length
+                              ? node.rampStops
+                              : [
+                                  { pos: 0, color: '#2d3748' },
+                                  { pos: 1, color: '#e2e8f0' },
+                                ];
+                            const updateStop = (idx: number, patch: Partial<ColorRampStop>) => {
+                              const next = stops.map((s, i) => (i === idx ? { ...s, ...patch } : s));
+                              setNode(node, { rampStops: next });
+                            };
+                            const gradient = stops
+                              .slice()
+                              .sort((a, b) => a.pos - b.pos)
+                              .map((s) => `${s.color} ${Math.round(s.pos * 100)}%`)
+                              .join(', ');
+                            return (
+                              <div className="space-y-1.5">
+                                <div
+                                  className="h-4 w-full rounded border border-white/15"
+                                  style={{ background: `linear-gradient(90deg, ${gradient})` }}
+                                />
+                                {stops.map((stop, idx) => (
+                                  <div key={idx} className="flex items-center gap-1">
+                                    <input
+                                      type="color"
+                                      value={stop.color}
+                                      onChange={(e) => updateStop(idx, { color: e.target.value })}
+                                      className="w-7 h-6 rounded border border-white/15 bg-transparent shrink-0"
+                                    />
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={1}
+                                      step={0.01}
+                                      value={stop.pos}
+                                      onChange={(e) => updateStop(idx, { pos: parseFloat(e.target.value) })}
+                                      className="touch-slider flex-1 min-w-0"
+                                    />
+                                    <span className="w-7 text-[9px] font-mono-num text-right text-slate-300">
+                                      {stop.pos.toFixed(2)}
+                                    </span>
+                                    {stops.length > 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setNode(node, { rampStops: stops.filter((_, i) => i !== idx) })}
+                                        className="w-5 h-5 rounded text-slate-400 hover:text-red-300 flex items-center justify-center"
+                                        aria-label="Hapus stop"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                                {stops.length < 5 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setNode(node, { rampStops: [...stops, { pos: 0.5, color: '#a3b18a' }] })}
+                                    className="w-full min-h-[26px] rounded bg-[#111720] hover:bg-white/10 border border-white/10 text-[9px] font-semibold text-slate-300"
+                                  >
+                                    + Stop Warna
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
+                          {node.type === 'mixColor' && (() => {
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="grid grid-cols-4 gap-1">
+                                  {(['mix', 'multiply', 'add', 'overlay'] as MixBlendMode[]).map((mode) => (
+                                    <button
+                                      key={mode}
+                                      type="button"
+                                      onClick={() => setNode(node, { blendMode: mode })}
+                                      className={`min-h-[26px] rounded border text-[9px] font-semibold capitalize ${
+                                        (node.blendMode ?? 'mix') === mode
+                                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                          : 'bg-[#111720] border-white/10 text-slate-300'
+                                      }`}
+                                    >
+                                      {mode === 'multiply' ? 'Mul' : mode === 'overlay' ? 'Ovr' : mode}
+                                    </button>
+                                  ))}
+                                </div>
+                                {!getLink(node, 'fac') && (
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.fac`}
+                                    label="Fac"
+                                    value={node.factor ?? 0.5}
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    onChangeLive={(v) => setNode(node, { factor: v })}
+                                    labelWidthClass="w-8"
+                                    valueWidthClass="w-9"
+                                  />
+                                )}
+                                {!getLink(node, 'colorA') && (
+                                  <AnimatableColor
+                                    id={`${animPrefix}.colA`}
+                                    label="A"
+                                    value={node.colorA ?? '#72ad44'}
+                                    onChange={(c) => setNode(node, { colorA: c })}
+                                    labelWidthClass="w-5"
+                                  />
+                                )}
+                                {!getLink(node, 'colorB') && (
+                                  <AnimatableColor
+                                    id={`${animPrefix}.colB`}
+                                    label="B"
+                                    value={node.colorB ?? '#c4a47b'}
+                                    onChange={(c) => setNode(node, { colorB: c })}
+                                    labelWidthClass="w-5"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })()}
+                          {node.type === 'textureCoordinate' && (
+                            <div className="space-y-2">
+                              <p className="text-[9px] text-slate-400 leading-snug">
+                                Hubungkan output <span className="text-violet-300 font-semibold">UV / Generated / Object / Normal / Spherical</span> ke input <span className="text-violet-300 font-semibold">Vector</span> pada Mapping atau Image Texture.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (object) {
+                                    window.dispatchEvent(new CustomEvent('forma3d-request-uv-unwrap', { detail: { objectId: object.id } }));
+                                  }
+                                }}
+                                className="w-full min-h-[34px] rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/30 text-violet-200 text-[10px] font-semibold"
+                              >
+                                Generate UV Wrap
+                              </button>
+                            </div>
+                          )}
+                          {node.type === 'mapping' && (() => {
+                            const loc = node.location ?? [0, 0, 0];
+                            const rot = node.rotation ?? [0, 0, 0];
+                            const scl = node.scale ?? [1, 1, 1];
+                            const mode = node.mappingType ?? 'point';
+                            const animPrefix = `mat:${object?.id ?? 'obj'}:${node.id}`;
+                            return (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-3 gap-1">
+                                  {(['point', 'texture', 'vector'] as MappingVectorType[]).map((m) => (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      onClick={() => setNode(node, { mappingType: m })}
+                                      className={`min-h-[28px] rounded-md border text-[9px] font-semibold capitalize ${
+                                        mode === m
+                                          ? 'bg-violet-500 text-slate-950 border-violet-400'
+                                          : 'bg-[#111720] border-white/10 text-slate-300'
+                                      }`}
+                                    >
+                                      {m}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="space-y-1.5">
+                                  <div className="text-[9px] uppercase tracking-wider text-slate-500">Location</div>
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.locX`}
+                                    label="X"
+                                    value={loc[0]}
+                                    min={-2}
+                                    max={2}
+                                    step={0.01}
+                                    onChangeLive={(v) => setNode(node, { location: [v, loc[1], loc[2]] })}
+                                    labelWidthClass="w-4"
+                                    valueWidthClass="w-10"
+                                  />
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.locY`}
+                                    label="Y"
+                                    value={loc[1]}
+                                    min={-2}
+                                    max={2}
+                                    step={0.01}
+                                    onChangeLive={(v) => setNode(node, { location: [loc[0], v, loc[2]] })}
+                                    labelWidthClass="w-4"
+                                    valueWidthClass="w-10"
+                                  />
+                                </div>
+                                <div className="space-y-1.5">
+                                  <div className="text-[9px] uppercase tracking-wider text-slate-500">Rotation (°)</div>
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.rotZ`}
+                                    label="Z"
+                                    value={rot[2]}
+                                    min={-180}
+                                    max={180}
+                                    step={1}
+                                    onChangeLive={(v) => setNode(node, { rotation: [rot[0], rot[1], v] })}
+                                    formatValue={(v) => `${Math.round(v)}°`}
+                                    labelWidthClass="w-4"
+                                    valueWidthClass="w-10"
+                                  />
+                                </div>
+                                <div className="space-y-1.5">
+                                  <div className="text-[9px] uppercase tracking-wider text-slate-500">Scale</div>
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.scaleX`}
+                                    label="X"
+                                    value={scl[0]}
+                                    min={0.1}
+                                    max={8}
+                                    step={0.05}
+                                    onChangeLive={(v) => setNode(node, { scale: [v, scl[1], scl[2]] })}
+                                    labelWidthClass="w-4"
+                                    valueWidthClass="w-10"
+                                  />
+                                  <AnimatableSlider
+                                    id={`${animPrefix}.scaleY`}
+                                    label="Y"
+                                    value={scl[1]}
+                                    min={0.1}
+                                    max={8}
+                                    step={0.05}
+                                    onChangeLive={(v) => setNode(node, { scale: [scl[0], v, scl[2]] })}
+                                    labelWidthClass="w-4"
+                                    valueWidthClass="w-10"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setNode(node, {
+                                      mappingType: 'point',
+                                      location: [0, 0, 0],
+                                      rotation: [0, 0, 0],
+                                      scale: [1, 1, 1],
+                                    })
+                                  }
+                                  className="w-full min-h-[28px] rounded-md bg-[#111720] hover:bg-white/10 border border-white/10 text-[9px] font-semibold text-slate-300"
+                                >
+                                  Reset Transform
+                                </button>
+                              </div>
+                            );
+                          })()}
                           {node.type === 'imageTexture' && <div className="col-span-2 space-y-2">
                             <div className="flex items-center gap-2">
                               {node.imageDataUrl ? <img src={node.imageDataUrl} alt={node.imageName ?? node.name} className="w-12 h-12 object-contain rounded-md bg-black/30 border border-white/10" /> : <div className="w-12 h-12 rounded-md bg-[#111720] border border-white/10 flex items-center justify-center"><ImagePlus className="w-6 h-6 text-sky-300" /></div>}
@@ -482,28 +1079,21 @@ export const MaterialNodeEditor: React.FC<Props> = ({ object, objects, onSelectO
                               <button type="button" onClick={() => createImageBlock(node)} className="min-h-[36px] rounded-md bg-emerald-500/10 border border-emerald-400/20 text-emerald-200 text-[10px] font-semibold flex items-center justify-center gap-1.5"><Plus className="w-3.5 h-3.5" /> New</button>
                             </div>
                             {imageBlocks.length === 0 && <div className="text-[9px] text-slate-500">No image data blocks yet.</div>}
-                            <label className="block space-y-1">
-                              <span className="text-[9px] uppercase tracking-wider text-slate-500">Texture Coordinates</span>
-                              <select aria-label="Texture coordinate mapping" value={node.uvMapping ?? 'uv'} onChange={(e) => {
-                                const mapping = e.target.value as MaterialNode['uvMapping'];
-                                setNode(node, { uvMapping: mapping });
-                                if (mapping === 'uv' && object) {
-                                  // Explicit UV Wrap selection is the only node-side unwrap trigger.
-                                  window.dispatchEvent(new CustomEvent('forma3d-request-uv-unwrap', { detail: { objectId: object.id } }));
-                                }
-                              }} className="w-full min-h-[36px] bg-[#111720] border border-white/10 rounded-md px-2 text-[10px] text-slate-200">
-                                <option value="uv">UV Wrap (Generate UV)</option>
-                                <option value="planar">Planar Projection</option>
-                                <option value="cubic">Cubic Projection</option>
-                                <option value="spherical">Spherical Projection</option>
-                              </select>
-                            </label>
+                            {!getLink(node, 'vector') && (
+                              <button
+                                type="button"
+                                onClick={() => attachCoordAndMapping(node)}
+                                className="w-full min-h-[32px] rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/30 text-violet-200 text-[9px] font-semibold"
+                              >
+                                + Pasang Texture Coord &amp; Mapping
+                              </button>
+                            )}
                           </div>}
                           {node.type === 'math' && <select aria-label="Math operation" value={node.operation ?? 'multiply'} onChange={(e) => setNode(node, { operation: e.target.value as MaterialNode['operation'] })} className="w-full bg-[#111720] rounded-md p-1.5 text-[10px]"><option value="add">Add</option><option value="subtract">Subtract</option><option value="multiply">Multiply</option><option value="divide">Divide</option></select>}
                         </div>
                         <div className="min-w-0 space-y-2 border-l border-white/5 pl-2">
                           <div className="text-[9px] uppercase tracking-wider text-slate-500 flex items-center gap-1"><Cable className="w-3 h-3" /> Outputs</div>
-                          {(outputs[node.type] ?? []).map((socket) => <div key={socket.id} className="flex items-center justify-end gap-1.5"><span className="text-[10px] text-slate-300 text-right">{socket.label}</span><span className="w-2 h-2 rounded-full bg-amber-300 shrink-0" /></div>)}
+                          {(outputs[node.type] ?? []).map((socket) => <div key={socket.id} className="flex items-center justify-end gap-1.5"><span className="text-[10px] text-slate-300 text-right">{socket.label}</span><span className={`w-2 h-2 rounded-full shrink-0 ${socketDotClass[socket.kind]}`} /></div>)}
                           {outputs[node.type].length === 0 && <span className="text-[10px] text-slate-600">No outputs</span>}
                           {node.type === 'imageTexture' && <span className="block text-[9px] text-slate-500">Color + Alpha</span>}
                         </div>

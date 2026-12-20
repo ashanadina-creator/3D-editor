@@ -1,4 +1,5 @@
-import { evaluateMaterialGraph } from '../engine/materialGraph';
+import { evaluateMaterialGraph, TextureVectorTransform } from '../engine/materialGraph';
+import { compileMaterialNodeShader } from '../engine/materialShader';
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -167,7 +168,7 @@ const _targetLook = new THREE.Vector3();
 
 function applyTextureProjection(
   geometry: THREE.BufferGeometry,
-  mapping: 'uv' | 'planar' | 'cubic' | 'spherical'
+  mapping: TextureVectorTransform['projection']
 ) {
   if (mapping === 'uv') return;
   const position = geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -188,7 +189,10 @@ function applyTextureProjection(
     const z = position.getZ(i);
     let u = 0;
     let v = 0;
-    if (mapping === 'spherical') {
+    if (mapping === 'normal' && normal) {
+      u = normal.getX(i) * 0.5 + 0.5;
+      v = normal.getY(i) * 0.5 + 0.5;
+    } else if (mapping === 'spherical') {
       const dx = x - center.x;
       const dy = y - center.y;
       const dz = z - center.z;
@@ -202,7 +206,7 @@ function applyTextureProjection(
       let minB = bounds.min.z;
       let sizeA = safe(size.x);
       let sizeB = safe(size.z);
-      if (mapping === 'cubic' && normal) {
+      if ((mapping === 'cubic' || mapping === 'object') && normal) {
         const nx = Math.abs(normal.getX(i));
         const ny = Math.abs(normal.getY(i));
         const nz = Math.abs(normal.getZ(i));
@@ -220,6 +224,40 @@ function applyTextureProjection(
     uv.push(u, v);
   }
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+}
+
+function applyTextureVectorTransform(
+  tex: THREE.Texture,
+  transform: TextureVectorTransform
+) {
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  const rawSx = transform.scale[0];
+  const rawSy = transform.scale[1];
+  const sx = Math.abs(rawSx) < 1e-4 ? (rawSx < 0 ? -1e-4 : 1e-4) : rawSx;
+  const sy = Math.abs(rawSy) < 1e-4 ? (rawSy < 0 ? -1e-4 : 1e-4) : rawSy;
+  const tx = transform.location[0];
+  const ty = transform.location[1];
+  const rad = THREE.MathUtils.degToRad(transform.rotation[2] ?? 0);
+
+  if (transform.mappingType === 'texture') {
+    tex.center.set(0.5, 0.5);
+    tex.repeat.set(1 / sx, 1 / sy);
+    tex.rotation = -rad;
+    tex.offset.set(-tx / sx, -ty / sy);
+  } else if (transform.mappingType === 'vector') {
+    tex.center.set(0, 0);
+    tex.repeat.set(sx, sy);
+    tex.rotation = rad;
+    tex.offset.set(0, 0);
+  } else {
+    // 'point' mode (default Blender Mapping behavior)
+    tex.center.set(0.5, 0.5);
+    tex.repeat.set(sx, sy);
+    tex.rotation = rad;
+    tex.offset.set(tx, ty);
+  }
+  tex.updateMatrix();
 }
 
 function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign {
@@ -3362,40 +3400,59 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const useMap = Boolean(obj.textureDataUrl) || (isActive && props.paintSettings.enabled);
         const materialGraph = evaluateMaterialGraph(obj);
-        if (materialGraph.map) applyTextureProjection(displayBuilt.solidGeo, materialGraph.uvMapping);
+        if (materialGraph.map || materialGraph.alpha || materialGraph.bump || materialGraph.normalMap) {
+          applyTextureProjection(displayBuilt.solidGeo, materialGraph.uvMapping);
+        }
         const textureLoader = new THREE.TextureLoader();
         const nodeColorTexture = materialGraph.map ? textureLoader.load(materialGraph.map) : null;
         if (nodeColorTexture) {
           nodeColorTexture.colorSpace = THREE.SRGBColorSpace;
-          nodeColorTexture.wrapS = THREE.RepeatWrapping;
-          nodeColorTexture.wrapT = THREE.RepeatWrapping;
+          applyTextureVectorTransform(nodeColorTexture, materialGraph.textureTransform);
         }
         const alphaMaskTexture = materialGraph.alpha ? textureLoader.load(materialGraph.alpha) : null;
         const bumpMapTexture = materialGraph.bump ? textureLoader.load(materialGraph.bump) : null;
         const normalMapTexture = materialGraph.normalMap ? textureLoader.load(materialGraph.normalMap) : null;
         if (normalMapTexture) {
           normalMapTexture.colorSpace = THREE.NoColorSpace;
-          normalMapTexture.wrapS = THREE.RepeatWrapping;
-          normalMapTexture.wrapT = THREE.RepeatWrapping;
+          applyTextureVectorTransform(normalMapTexture, materialGraph.normalTransform);
         }
         if (alphaMaskTexture) {
           alphaMaskTexture.colorSpace = THREE.NoColorSpace;
-          alphaMaskTexture.wrapS = THREE.RepeatWrapping;
-          alphaMaskTexture.wrapT = THREE.RepeatWrapping;
+          applyTextureVectorTransform(alphaMaskTexture, materialGraph.alphaTransform);
         }
         if (bumpMapTexture) {
           bumpMapTexture.colorSpace = THREE.NoColorSpace;
-          bumpMapTexture.wrapS = THREE.RepeatWrapping;
-          bumpMapTexture.wrapT = THREE.RepeatWrapping;
+          applyTextureVectorTransform(bumpMapTexture, materialGraph.bumpTransform);
+        }
+        const nodeShader = !weightColorsByVertId ? compileMaterialNodeShader(obj) : null;
+        const shaderActive = Boolean(nodeShader && nodeShader.active);
+        if (shaderActive && nodeShader) {
+          for (const slot of nodeShader.textureSlots) {
+            let cached = rt.texCache.get(`node:${slot.dataUrl}`);
+            if (!cached || cached.url !== slot.dataUrl) {
+              const t = textureLoader.load(slot.dataUrl, () => {
+                rt.requestRender();
+              });
+              t.colorSpace = THREE.SRGBColorSpace;
+              t.wrapS = THREE.RepeatWrapping;
+              t.wrapT = THREE.RepeatWrapping;
+              cached = { url: slot.dataUrl, tex: t };
+              rt.texCache.set(`node:${slot.dataUrl}`, cached);
+            }
+            nodeShader.uniforms[slot.uniformName] = { value: cached.tex };
+          }
         }
         const solidMat = new THREE.MeshPhysicalMaterial({
           color: new THREE.Color(
-            weightColorsByVertId || nodeColorTexture || (useMap && paintEntry)
+            weightColorsByVertId || shaderActive || nodeColorTexture || (useMap && paintEntry)
               ? '#ffffff'
               : materialGraph.color
           ),
           vertexColors: Boolean(weightColorsByVertId),
-          map: weightColorsByVertId ? null : nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
+          map:
+            weightColorsByVertId || shaderActive
+              ? null
+              : nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
           alphaMap: alphaMaskTexture,
           alphaTest: alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
@@ -3413,6 +3470,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
         });
+        if (shaderActive && nodeShader) {
+          solidMat.customProgramCacheKey = () => nodeShader.cacheKey;
+          solidMat.onBeforeCompile = (shader) => {
+            Object.assign(shader.uniforms, nodeShader.uniforms);
+            shader.vertexShader = shader.vertexShader
+              .replace('#include <common>', `#include <common>\n${nodeShader.vertexPars}`)
+              .replace('#include <begin_vertex>', `#include <begin_vertex>\n${nodeShader.vertexMain}`);
+            shader.fragmentShader = shader.fragmentShader
+              .replace('#include <common>', `#include <common>\n${nodeShader.fragmentPars}`)
+              .replace('#include <color_fragment>', `#include <color_fragment>\n${nodeShader.fragmentColorBody}`);
+          };
+        }
 
         let activeDisplayMesh: THREE.Mesh;
         if (props.shadingMode !== 'wireframe') {

@@ -122,10 +122,13 @@ import {
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
+import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
+import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
 
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
+const ADDONS_STORAGE_KEY = 'zeliya_addons_state_v1';
 
 const AUTOSAVE_DB_NAME = 'forma3d-project-autosave';
 const AUTOSAVE_STORE_NAME = 'projects';
@@ -586,6 +589,16 @@ export default function App() {
   const [loopCutPickMode, setLoopCutPickMode] = useState<boolean>(false);
   const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
   const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
+  const [addonsState, setAddonsState] = useState<EditorAddonsState>(() => {
+    try {
+      const raw = localStorage.getItem(ADDONS_STORAGE_KEY);
+      if (raw) return mergeAddonsState(JSON.parse(raw));
+    } catch {
+      // Ignore invalid addon cache
+    }
+    return createDefaultAddonsState();
+  });
+  const [addonGuidedStep, setAddonGuidedStep] = useState<AddonGuidedStep | null>(null);
 
   const [autoSaveReady, setAutoSaveReady] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -696,6 +709,9 @@ export default function App() {
       if (state.sceneAnimation && Array.isArray(state.sceneAnimation.tracks)) {
         setSceneAnimation({ ...createDefaultSceneAnimation(), ...state.sceneAnimation });
       }
+      if (state.addonsState) {
+        setAddonsState(mergeAddonsState(state.addonsState));
+      }
       if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
       if (state.camera) {
         // Let the viewport finish mounting before applying the persisted camera.
@@ -734,7 +750,7 @@ export default function App() {
           drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-          armatures, activeArmatureId, sceneAnimation,
+          armatures, activeArmatureId, sceneAnimation, addonsState,
           history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
         },
       };
@@ -758,7 +774,7 @@ export default function App() {
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer, materialWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
-    loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, history, historyIndex, dataBlocks]);
+    loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, dataBlocks]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
@@ -797,6 +813,14 @@ export default function App() {
     }
   }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(ADDONS_STORAGE_KEY, JSON.stringify(addonsState));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [addonsState]);
+
   const projectFingerprint = useMemo(() => JSON.stringify({
     objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
@@ -804,13 +828,13 @@ export default function App() {
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
-    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, dataBlocks,
+    openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
-    loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, dataBlocks]);
+    loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks]);
   useEffect(() => {
     if (!dataBlocksReady) return;
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
@@ -3500,6 +3524,7 @@ export default function App() {
         } else {
           setSceneAnimation(createDefaultSceneAnimation());
         }
+        setAddonsState(mergeAddonsState(state.addonsState));
         const loadedHistory = Array.isArray(state.history) && state.history.length ? state.history : [cloneSceneObjects(loaded)];
         setHistory(loadedHistory); setHistoryIndex(typeof state.historyIndex === 'number' ? Math.min(state.historyIndex, loadedHistory.length - 1) : loadedHistory.length - 1);
         if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
@@ -3527,7 +3552,7 @@ export default function App() {
         materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-        armatures, activeArmatureId, sceneAnimation,
+        armatures, activeArmatureId, sceneAnimation, addonsState,
         history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
       },
     };
@@ -3550,7 +3575,93 @@ export default function App() {
     drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-    armatures, activeArmatureId, sceneAnimation, history, historyIndex, projectFingerprint, showToast]);
+    armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, projectFingerprint, showToast]);
+
+  const handleToggleAddon = useCallback((addonId: string, enabled: boolean) => {
+    setAddonsState((prev) => ({
+      ...prev,
+      [addonId]: {
+        ...(prev[addonId] ?? {}),
+        enabled,
+      },
+    }));
+    showToast(enabled ? 'Add-on diaktifkan' : 'Add-on dinonaktifkan');
+  }, [showToast]);
+
+  const handleUpdateAddonSettings = useCallback((addonId: string, settings: Record<string, unknown>) => {
+    setAddonsState((prev) => ({
+      ...prev,
+      [addonId]: {
+        enabled: prev[addonId]?.enabled ?? true,
+        settings,
+      },
+    }));
+  }, []);
+
+  const handleAddonCreateOrUpdateObject = useCallback((payload: AddonObjectPayload): string => {
+    const existing = payload.targetObjectId
+      ? objects.find((o) => o.id === payload.targetObjectId)
+      : undefined;
+    const baseColor = payload.color ?? existing?.color ?? '#ffffff';
+
+    if (existing) {
+      const updated: SceneObject = {
+        ...existing,
+        name: payload.name,
+        mesh: payload.mesh,
+        origin: computeMeshOrigin(payload.mesh),
+        color: baseColor,
+        roughness: payload.roughness ?? existing.roughness,
+        metalness: payload.metalness ?? existing.metalness,
+        smoothShading: payload.smoothShading ?? existing.smoothShading,
+        textureDataUrl: 'textureDataUrl' in payload ? payload.textureDataUrl : existing.textureDataUrl,
+        ...(payload.materialNodes ? { materialNodes: payload.materialNodes } : {}),
+        ...(payload.materialLinks ? { materialLinks: payload.materialLinks } : {}),
+      };
+      pushHistory(objects.map((o) => (o.id === existing.id ? updated : o)));
+      if (payload.selectAfter !== false) {
+        setActiveObjectId(existing.id);
+        setSelectionMode('object');
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+      }
+      if (payload.toastMessage) showToast(payload.toastMessage);
+      return existing.id;
+    }
+
+    const newId = `obj-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const defaultMat = createDefaultMaterialGraph(baseColor);
+    const newObj: SceneObject = {
+      id: newId,
+      name: payload.name,
+      mesh: payload.mesh,
+      origin: computeMeshOrigin(payload.mesh),
+      color: baseColor,
+      roughness: payload.roughness ?? 0.85,
+      metalness: payload.metalness ?? 0.02,
+      materialNodes: payload.materialNodes ?? defaultMat.materialNodes,
+      materialLinks: payload.materialLinks ?? defaultMat.materialLinks,
+      opacity: 1,
+      mirror: createDefaultMirror(),
+      subdivide: createDefaultSubdivide(),
+      smoothMod: createDefaultSmoothModifier(),
+      shrinkwrap: createDefaultShrinkwrap(),
+      smoothShading: payload.smoothShading ?? false,
+      visible: true,
+      textureDataUrl: payload.textureDataUrl,
+    };
+    pushHistory([...objects, newObj]);
+    if (payload.selectAfter !== false) {
+      setActiveObjectId(newId);
+      setSelectionMode('object');
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+    }
+    if (payload.toastMessage) showToast(payload.toastMessage);
+    return newId;
+  }, [objects, pushHistory, showToast]);
 
   const handleExportObj = useCallback((fileName: string) => {
     const exportList = objects
@@ -3693,6 +3804,7 @@ export default function App() {
         />
 
         <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
+        <SequenceStepEdit active={Boolean(addonGuidedStep)} variant="viewport" step={addonGuidedStep?.step ?? 1} steps={addonGuidedStep?.steps ?? 2} title={addonGuidedStep?.title ?? ''} instruction={addonGuidedStep?.instruction ?? ''} />
 
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
@@ -3860,6 +3972,7 @@ export default function App() {
         activeModifierCount={activeModifierCount}
         armatureCount={armatures.length}
         animTrackCount={sceneAnimation.tracks.length}
+        enabledAddonCount={countEnabledAddons(addonsState)}
         paintEnabled={paintSettings.enabled}
         refCount={referenceImages.length}
         hasSelection={hasSelection}
@@ -4102,6 +4215,13 @@ export default function App() {
             onDeleteAnimTrack={handleDeleteAnimTrack}
             onDeleteAnimKeyframe={handleDeleteAnimKeyframe}
             onClearAllAnimTracks={handleClearAllAnimTracks}
+            addonsState={addonsState}
+            fallbackActiveObject={activeObject}
+            onToggleAddon={handleToggleAddon}
+            onUpdateAddonSettings={handleUpdateAddonSettings}
+            onAddonCreateOrUpdateObject={handleAddonCreateOrUpdateObject}
+            onAddonNotify={showToast}
+            onSetAddonGuidedStep={setAddonGuidedStep}
           />
         )}
       </BottomDock>

@@ -24,6 +24,7 @@ export function buildThreeGeometries(
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const attrs: number[] = [];
   const vertColors: number[] = [];
   const cornerVertIds: number[] = [];
   const triToFaceId: number[] = [];
@@ -76,6 +77,17 @@ export function buildThreeGeometries(
         v2.pos[2]
       );
       cornerVertIds.push(v0Id, v1Id, v2Id);
+      attrs.push(
+        v0.attrs?.path ?? 0,
+        v0.attrs?.river ?? 0,
+        v0.attrs?.cavity ?? 0.5,
+        v1.attrs?.path ?? 0,
+        v1.attrs?.river ?? 0,
+        v1.attrs?.cavity ?? 0.5,
+        v2.attrs?.path ?? 0,
+        v2.attrs?.river ?? 0,
+        v2.attrs?.cavity ?? 0.5
+      );
 
       if (weightColorsByVertId) {
         const c0 = weightColorsByVertId.get(v0Id) ?? [0.1, 0.2, 0.9];
@@ -135,6 +147,7 @@ export function buildThreeGeometries(
   solidGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   solidGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   solidGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  solidGeo.setAttribute('aAttr', new THREE.Float32BufferAttribute(attrs, 3));
   if (weightColorsByVertId) {
     solidGeo.setAttribute('color', new THREE.Float32BufferAttribute(vertColors, 3));
   }
