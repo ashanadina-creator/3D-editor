@@ -997,7 +997,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
 
           // Update bone/IK visuals in place
-          const nextArmList = p.armatures.map((a) => (a.id === armature.id ? armature : a));          const evalCache = new Map(rt.rigEvaluatedById);
+          const nextArmList = p.armatures.map((a) => (a.id === armature.id ? armature : a));
+          const evalCache = new Map(rt.rigEvaluatedById);
           evalCache.set(armature.id, evalArm);
           const rigRes = syncRigGroupVisuals(
             rt.rigGroup,
@@ -1996,7 +1997,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 minY <= bounds.bottom;
             }
             if (
-              projectedVerts.some((point) => isInside(point.x, point.y)) ||              intersectsBounds
+              projectedVerts.some((point) => isInside(point.x, point.y)) ||
+              intersectsBounds
             ) {
               result.objectIds.add(obj.id);
             }
@@ -2995,7 +2997,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             _vec3B.set(vB.pos[0], vB.pos[1], vB.pos[2]).project(curCam);
             if (_vec3A.z > 1 && _vec3B.z > 1) continue;
 
-            const ax = ((_vec3A.x + 1) / 2) * rect.width;            const ay = ((-_vec3A.y + 1) / 2) * rect.height;
+            const ax = ((_vec3A.x + 1) / 2) * rect.width;
+            const ay = ((-_vec3A.y + 1) / 2) * rect.height;
             const bx = ((_vec3B.x + 1) / 2) * rect.width;
             const by = ((-_vec3B.y + 1) / 2) * rect.height;
 
@@ -3995,3 +3998,131 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         planeMesh.scale.set(refImg.flipX ? -1 : 1, 1, 1);
 
         // Subtle border frame so user sees reference boundary clearly
+        const borderGeo = new THREE.EdgesGeometry(geo);
+        const border = new THREE.LineSegments(
+          borderGeo,
+          new THREE.LineBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: Math.min(0.6, refImg.opacity + 0.15),
+            depthTest:
+              displayMode !== 'overlay' || (refImg.overlayLayer ?? 'behind') === 'behind',
+          })
+        );
+        planeMesh.add(border);
+        rt.refGroup.add(planeMesh);
+      }
+
+      rt.syncReferenceVisibility();
+      rt.requestRender();
+    }, [props.referenceImages]);
+
+    // 4. Sync Camera Projection (Perspective <-> Orthographic)
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+
+      const wantOrtho = props.cameraProjection === 'orthographic';
+      const isOrtho = rt.activeCamera === rt.orthoCamera;
+      if (wantOrtho === isOrtho) return;
+
+      rt.cameraAnim.active = false;
+
+      if (wantOrtho) {
+        const dist = Math.max(0.5, rt.perspCamera.position.distanceTo(rt.orbit.target));
+        const w = rt.renderer.domElement.clientWidth || 1;
+        const h = rt.renderer.domElement.clientHeight || 1;
+        const aspect = w / h;
+        const frustumH =
+          2 * dist * Math.tan(THREE.MathUtils.degToRad(rt.perspCamera.fov / 2));
+
+        rt.orthoCamera.left = (-frustumH * aspect) / 2;
+        rt.orthoCamera.right = (frustumH * aspect) / 2;
+        rt.orthoCamera.top = frustumH / 2;
+        rt.orthoCamera.bottom = -frustumH / 2;
+        rt.orthoCamera.zoom = 1;
+        rt.orthoCamera.position.copy(rt.perspCamera.position);
+        rt.orthoCamera.quaternion.copy(rt.perspCamera.quaternion);
+        rt.orthoCamera.updateProjectionMatrix();
+        rt.activeCamera = rt.orthoCamera;
+      } else {
+        const frustumH =
+          (rt.orthoCamera.top - rt.orthoCamera.bottom) /
+          Math.max(0.05, rt.orthoCamera.zoom);
+        const dist = THREE.MathUtils.clamp(
+          frustumH / 2 / Math.tan(THREE.MathUtils.degToRad(rt.perspCamera.fov / 2)),
+          0.8,
+          32
+        );
+        const dir = rt.orthoCamera.position.clone().sub(rt.orbit.target);
+        if (dir.lengthSq() < 1e-6) dir.set(0.6, 0.45, 0.65);
+        dir.normalize();
+        rt.perspCamera.position.copy(rt.orbit.target).addScaledVector(dir, dist);
+        rt.perspCamera.updateProjectionMatrix();
+        rt.activeCamera = rt.perspCamera;
+      }
+
+      rt.orbit.object = rt.activeCamera;
+      rt.orbit.update();
+      rt.transform.camera = rt.activeCamera;
+      rt.requestRender();
+    }, [props.cameraProjection]);
+
+    // 5. Disable 1-finger camera orbit when Smear brush is active (2-finger pinch/pan still works)
+    useEffect(() => {
+      const rt = runtimeRef.current;
+      if (!rt) return;
+      const smearActive =
+        !props.navigationOnly &&
+        props.transformMode === 'smear' &&
+        !props.paintSettings.enabled &&
+        !props.editMirrorPlane &&
+        !props.loopCutPickMode;
+      rt.orbit.enableRotate =
+        !props.orbitLocked && (props.navigationOnly || !smearActive);
+      if (!smearActive && smearRingRef.current) {
+        smearRingRef.current.style.opacity = '0';
+      }
+    }, [
+      props.transformMode,
+      props.orbitLocked,
+      props.paintSettings.enabled,
+      props.editMirrorPlane,
+      props.loopCutPickMode,
+      props.navigationOnly,
+    ]);
+
+    // 6. Lightweight redraw when vertex display settings (size / constant screen size) change
+    useEffect(() => {
+      runtimeRef.current?.requestRender();
+    }, [props.vertexDisplay]);
+
+    return (
+      <div className="relative w-full h-full bg-[#111318] overflow-hidden">
+        <div ref={containerRef} className="absolute inset-0 z-10 w-full h-full" />
+        <div
+          ref={selectionRectRef}
+          className="pointer-events-none absolute z-30 border border-sky-300 bg-sky-400/15 opacity-0"
+        />
+        <div
+          ref={brushSelectRingRef}
+          className={`pointer-events-none absolute z-30 w-14 h-14 rounded-full border-2 opacity-0 ${props.deleteBrushMode ? 'border-red-400 bg-red-400/15' : 'border-sky-300 bg-sky-400/10'}`}
+        />
+        <div
+          ref={smearRingRef}
+          className="pointer-events-none absolute top-0 left-0 z-30 rounded-full border-2 border-cyan-400/80 bg-cyan-400/10 opacity-0 transition-opacity duration-75"
+        />
+        {contextLost && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#111318]/95 z-50 px-6 text-center">
+            <p className="text-base font-semibold text-slate-100">
+              WebGL context paused
+            </p>
+            <p className="text-sm text-slate-400 mt-1">
+              Reload or tap the viewport to resume 3D rendering.
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
