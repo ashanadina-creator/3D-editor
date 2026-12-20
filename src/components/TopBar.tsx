@@ -214,7 +214,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              const safeName = saveFileName.trim().replace(/[\\/:*?"<>|]/g, '-').replace(/\\.(zeliya|obj)$/i, '');
+              const safeName = saveFileName.trim().replace(/[\\/:*?"<>|]/g, '-').replace(/\.(zeliya|obj)$/i, '');
               if (!safeName) return;
               if (saveDialogFormat === 'zeliya') onSaveZeliya(safeName);
               else onExportObj(safeName);
