@@ -25,8 +25,8 @@ interface TopBarProps {
   onCycleShading: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onExportObj: () => void;
-  onSaveZeliya: () => void;
+  onExportObj: (fileName: string) => void;
+  onSaveZeliya: (fileName: string) => void;
   onLoadFile: (file: File) => void;
 }
 
@@ -55,6 +55,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const holdFiredRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
   const [saveMenuOpen, setSaveMenuOpen] = React.useState(false);
+  const [saveDialogFormat, setSaveDialogFormat] = React.useState<'zeliya' | 'obj' | null>(null);
+  const [saveFileName, setSaveFileName] = React.useState('untitled');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const clearHold = () => {
@@ -199,14 +201,47 @@ export const TopBar: React.FC<TopBarProps> = ({
           {saveMenuOpen && <>
             <button type="button" aria-label="Close save menu" className="fixed inset-0 z-40 cursor-default" onClick={() => setSaveMenuOpen(false)} />
             <div className="fixed right-2 top-[3.75rem] z-50 min-w-44 rounded-xl border border-white/10 bg-[#202530] p-1.5 shadow-2xl">
-              <button type="button" onClick={() => { setSaveMenuOpen(false); onSaveZeliya(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Save className="w-4 h-4 text-amber-400" />Save Zeliya (.zeliya)</button>
-              <button type="button" onClick={() => { setSaveMenuOpen(false); onExportObj(); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Download className="w-4 h-4 text-sky-400" />Export OBJ (.obj)</button>
+              <button type="button" onClick={() => { setSaveMenuOpen(false); setSaveFileName('untitled'); setSaveDialogFormat('zeliya'); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Save className="w-4 h-4 text-amber-400" />Save Zeliya (.zeliya)</button>
+              <button type="button" onClick={() => { setSaveMenuOpen(false); setSaveFileName('forma3d-model'); setSaveDialogFormat('obj'); }} className="w-full min-h-10 rounded-lg px-3 flex items-center gap-2 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"><Download className="w-4 h-4 text-sky-400" />Export OBJ (.obj)</button>
             </div>
           </>}
         </div>
       </div>
         </div>
       </div>
+      {saveDialogFormat && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setSaveDialogFormat(null); }}>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const safeName = saveFileName.trim().replace(/[\\/:*?"<>|]/g, '-').replace(/\\.(zeliya|obj)$/i, '');
+              if (!safeName) return;
+              if (saveDialogFormat === 'zeliya') onSaveZeliya(safeName);
+              else onExportObj(safeName);
+              setSaveDialogFormat(null);
+            }}
+            className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#202530] p-4 shadow-2xl"
+          >
+            <h2 className="mb-1 text-sm font-bold text-slate-100">Nama file</h2>
+            <p className="mb-3 text-xs text-slate-400">Masukkan nama file yang ingin disimpan.</p>
+            <div className="flex items-center gap-2 rounded-lg border border-white/15 bg-[#111318] px-3 focus-within:border-amber-400">
+              <input
+                autoFocus
+                value={saveFileName}
+                onChange={(event) => setSaveFileName(event.target.value)}
+                placeholder="Nama file"
+                className="min-w-0 flex-1 bg-transparent py-3 text-sm text-white outline-none"
+                aria-label="Nama file"
+              />
+              <span className="shrink-0 text-xs text-slate-400">.{saveDialogFormat}</span>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={() => setSaveDialogFormat(null)} className="min-h-11 flex-1 rounded-lg border border-white/10 px-3 text-xs font-semibold text-slate-300 hover:bg-white/5">Batal</button>
+              <button type="submit" disabled={!saveFileName.trim()} className="min-h-11 flex-1 rounded-lg bg-amber-500 px-3 text-xs font-bold text-slate-950 disabled:opacity-40">Simpan</button>
+            </div>
+          </form>
+        </div>
+      )}
     </header>
   );
 };
