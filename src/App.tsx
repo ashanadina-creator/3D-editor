@@ -3849,6 +3849,7 @@ export default function App() {
           onCommitArmatureChange={handleCommitArmatureChange}
         />
 
+        <SequenceStepEdit active={drawMode && drawModeType === 'sequence'} variant="viewport" step={drawSequenceStep} steps={2} title="Draw" instruction={drawSequenceStep === 1 ? "Seret untuk menentukan lebar dan panjang alas objek." : "Seret ke atas atau bawah untuk menentukan tinggi objek."} />
         <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
         <SequenceStepEdit active={Boolean(addonGuidedStep)} variant="viewport" step={addonGuidedStep?.step ?? 1} steps={addonGuidedStep?.steps ?? 2} title={addonGuidedStep?.title ?? ''} instruction={addonGuidedStep?.instruction ?? ''} />
 
