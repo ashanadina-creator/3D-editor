@@ -454,6 +454,7 @@ export default function App() {
   const [loopSelect, setLoopSelect] = useState<boolean>(false);
   const [addIntoActiveMesh, setAddIntoActiveMesh] = useState<boolean>(false);
   const [drawMode, setDrawMode] = useState(false);
+  const [drawPrimitiveType, setDrawPrimitiveType] = useState<PrimitiveType>('cube');
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
@@ -2030,41 +2031,72 @@ export default function App() {
         (start[1] + end[1]) / 2 + normal[1] * height / 2,
         (start[2] + end[2]) / 2 + normal[2] * height / 2,
       ];
-      const mesh = createBoxMesh(
-        width,
-        height,
-        depth,
-        center,
-        axisX,
-        normal,
-        axisZ
+      const primitiveMesh = createPrimitiveMesh(drawPrimitiveType);
+      const bounds = primitiveMesh.vertices.reduce(
+        (acc, vertex) => ({
+          min: acc.min.map((value, i) => Math.min(value, vertex.pos[i])) as Vec3,
+          max: acc.max.map((value, i) => Math.max(value, vertex.pos[i])) as Vec3,
+        }),
+        { min: [Infinity, Infinity, Infinity] as Vec3, max: [-Infinity, -Infinity, -Infinity] as Vec3 }
       );
-      const id = `obj-${Date.now().toString(36)}`;
-      const newObj: SceneObject = {
-        id,
-        name: `Objek Gambar ${objects.length + 1}`,
-        mesh,
-        origin: computeMeshOrigin(mesh),
-        color: '#cbd5e1',
-        roughness: 0.45,
-        metalness: 0.1,
-        ...createDefaultMaterialGraph('#cbd5e1'),
-        mirror: createDefaultMirror(),
-        subdivide: createDefaultSubdivide(),
-        smoothMod: createDefaultSmoothModifier(),
-        shrinkwrap: createDefaultShrinkwrap(),
-        smoothShading: false,
-        visible: true,
+      const spans = bounds.max.map((value, i) => Math.max(1e-6, value - bounds.min[i])) as Vec3;
+      const mesh: MeshData = {
+        ...primitiveMesh,
+        vertices: primitiveMesh.vertices.map((vertex) => {
+          const local: Vec3 = [
+            (vertex.pos[0] - (bounds.min[0] + bounds.max[0]) / 2) / spans[0] * width,
+            (vertex.pos[1] - (bounds.min[1] + bounds.max[1]) / 2) / spans[1] * height,
+            (vertex.pos[2] - (bounds.min[2] + bounds.max[2]) / 2) / spans[2] * depth,
+          ];
+          return {
+            id: vertex.id,
+            pos: [
+              center[0] + axisX[0] * local[0] + normal[0] * local[1] + axisZ[0] * local[2],
+              center[1] + axisX[1] * local[0] + normal[1] * local[1] + axisZ[1] * local[2],
+              center[2] + axisX[2] * local[0] + normal[2] * local[1] + axisZ[2] * local[2],
+            ],
+          };
+        }),
       };
-      pushHistory([...objects, newObj]);
-      setActiveObjectId(id);
+      if (activeObject) {
+        const merged = mergeMeshesIntoOne(activeObject.mesh, mesh);
+        pushHistory(objects.map((object) => object.id === activeObject.id
+          ? { ...object, mesh: merged }
+          : object));
+        setActiveObjectId(activeObject.id);
+        showToast(`${drawPrimitiveType} digambar ke ${activeObject.name}`);
+      } else {
+        const id = `obj-${Date.now().toString(36)}`;
+        const labels: Record<PrimitiveType, string> = {
+          cube: 'Cube', cylinder: 'Cylinder', sphere: 'Sphere',
+          torus: 'Torus', plane: 'Plane', archDemo: 'Twin Tubes',
+        };
+        const newObj: SceneObject = {
+          id,
+          name: `${labels[drawPrimitiveType]} ${objects.length + 1}`,
+          mesh,
+          origin: computeMeshOrigin(mesh),
+          color: '#cbd5e1',
+          roughness: 0.45,
+          metalness: 0.1,
+          ...createDefaultMaterialGraph('#cbd5e1'),
+          mirror: createDefaultMirror(),
+          subdivide: createDefaultSubdivide(),
+          smoothMod: createDefaultSmoothModifier(),
+          shrinkwrap: createDefaultShrinkwrap(),
+          smoothShading: drawPrimitiveType === 'sphere' || drawPrimitiveType === 'torus',
+          visible: true,
+        };
+        pushHistory([...objects, newObj]);
+        setActiveObjectId(id);
+        showToast(`${labels[drawPrimitiveType]} hasil gambar ditambahkan`);
+      }
       setSelectedVerts([]);
       setSelectedEdges([]);
       setSelectedFaces([]);
       setDrawMode(false);
-      showToast('Objek hasil gambar ditambahkan');
     },
-    [objects, pushHistory, showToast]
+    [activeObject, drawPrimitiveType, objects, pushHistory, showToast]
   );
 
   // Mirror Modifier
@@ -4120,6 +4152,8 @@ export default function App() {
             editMirrorPlane={editMirrorPlane}
             onToggleAddIntoActiveMesh={() => setAddIntoActiveMesh((v) => !v)}
             onAddPrimitive={handleAddPrimitive}
+            drawPrimitiveType={drawPrimitiveType}
+            onChangeDrawPrimitive={setDrawPrimitiveType}
             onStartDraw={() => {
               setDrawMode(true);
               setActiveDrawer(null);
