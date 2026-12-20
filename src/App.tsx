@@ -999,10 +999,78 @@ export default function App() {
       ) {
         setTransformMode('select');
       }
+      // Convert the current component selection into the destination mode instead
+      // of clearing it. This mirrors Blender's selection-mode conversion behavior.
+      if (mode === 'object' || selectionMode === 'object') {
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+      } else if (mode === selectionMode) {
+        // Keep the current selection unchanged.
+      } else {
+        const mesh = activeObject?.mesh;
+        if (!mesh) {
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        } else {
+          const edgeKey = (a: number, b: number): EdgeKey =>
+            a < b ? `${a}:${b}` : `${b}:${a}`;
+          const selectedVertSet = new Set(selectedVerts);
+          const selectedEdgeSet = new Set(selectedEdges);
+          const selectedFaceSet = new Set(selectedFaces);
+
+          let nextVerts: number[] = [];
+          let nextEdges: EdgeKey[] = [];
+          let nextFaces: number[] = [];
+
+          if (selectionMode === 'face') {
+            const faces = mesh.faces.filter((face) => selectedFaceSet.has(face.id));
+            if (mode === 'vertex') {
+              nextVerts = [...new Set(faces.flatMap((face) => face.vertIds))];
+            } else if (mode === 'edge') {
+              nextEdges = [...new Set(faces.flatMap((face) =>
+                face.vertIds.map((id, index) =>
+                  edgeKey(id, face.vertIds[(index + 1) % face.vertIds.length])
+                )
+              ))];
+            }
+          } else if (selectionMode === 'edge') {
+            const edges = selectedEdges.map((key) => key.split(':').map(Number) as [number, number]);
+            if (mode === 'vertex') {
+              nextVerts = [...new Set(edges.flatMap(([a, b]) => [a, b]))];
+            } else if (mode === 'face') {
+              nextFaces = mesh.faces
+                .filter((face) => face.vertIds.length >= 3)
+                .filter((face) => face.vertIds.every((id, index) =>
+                  selectedEdgeSet.has(edgeKey(id, face.vertIds[(index + 1) % face.vertIds.length]))
+                ))
+                .map((face) => face.id);
+            }
+          } else if (selectionMode === 'vertex') {
+            if (mode === 'edge') {
+              nextEdges = [...new Set(mesh.faces.flatMap((face) =>
+                face.vertIds.flatMap((id, index) => {
+                  const nextId = face.vertIds[(index + 1) % face.vertIds.length];
+                  return selectedVertSet.has(id) && selectedVertSet.has(nextId)
+                    ? [edgeKey(id, nextId)]
+                    : [];
+                })
+              ))];
+            } else if (mode === 'face') {
+              nextFaces = mesh.faces
+                .filter((face) => face.vertIds.length >= 3)
+                .filter((face) => face.vertIds.every((id) => selectedVertSet.has(id)))
+                .map((face) => face.id);
+            }
+          }
+
+          setSelectedVerts(nextVerts);
+          setSelectedEdges(nextEdges);
+          setSelectedFaces(nextFaces);
+        }
+      }
       setSelectionMode(mode);
-      setSelectedVerts([]);
-      setSelectedEdges([]);
-      setSelectedFaces([]);
     },
     [autoSelectBeforeTransform, transformMode, deleteBrushMode, restoreSelectionToolModeAfterDeleteBrush]
   );
