@@ -33,7 +33,7 @@ export function SequenceStepEdit({
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute top-12 left-1/2 z-30 w-[min( calc(100%-1.5rem), 24rem)] -translate-x-1/2 rounded-xl border border-orange-400/50 bg-[#171b24]/95 px-3.5 py-3 text-center shadow-xl backdrop-blur-sm"
+      className="pointer-events-none absolute top-12 left-1/2 z-30 w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 rounded-xl border border-orange-400/50 bg-[#171b24]/95 px-3.5 py-3 text-center shadow-xl backdrop-blur-sm"
     >
       <div className="mb-1 flex items-center justify-center gap-2">
         <span className="h-1.5 w-1.5 rounded-full bg-orange-300 motion-safe:animate-ping" />
