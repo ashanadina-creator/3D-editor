@@ -2025,10 +2025,11 @@ export default function App() {
         Math.abs(delta[0] * axisZ[0] + delta[1] * axisZ[1] + delta[2] * axisZ[2])
       );
       const height = Math.max(0.2, Math.max(width, depth) * 0.6);
+      const normalOffset = drawPrimitiveType === 'plane' ? 0 : height / 2;
       const center: Vec3 = [
-        (start[0] + end[0]) / 2 + normal[0] * height / 2,
-        (start[1] + end[1]) / 2 + normal[1] * height / 2,
-        (start[2] + end[2]) / 2 + normal[2] * height / 2,
+        (start[0] + end[0]) / 2 + normal[0] * normalOffset,
+        (start[1] + end[1]) / 2 + normal[1] * normalOffset,
+        (start[2] + end[2]) / 2 + normal[2] * normalOffset,
       ];
       const primitiveMesh = createPrimitiveMesh(drawPrimitiveType);
       const bounds = primitiveMesh.vertices.reduce(
