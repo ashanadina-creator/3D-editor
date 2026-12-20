@@ -1201,13 +1201,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab; label: string; icon: React.ReactNode }[]
+                { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
+                { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
+              ] as { id: DrawerTab | 'vertex'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
-              const isOpen = activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
+              const isOpen = tab.id === 'vertex'
+                ? openToolSettings === 'vertex'
+                : activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => tab.id === 'material' ? onOpenMaterialWorkspace() : onToggleDrawer(tab.id)}
+                  onClick={() => {
+                    if (tab.id === 'vertex') {
+                      onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
+                      onCloseDrawer();
+                    } else if (tab.id === 'material') {
+                      onOpenMaterialWorkspace();
+                    } else {
+                      onToggleDrawer(tab.id);
+                    }
+                  }}
+                  aria-pressed={isOpen}
                   className={`shrink-0 sm:flex-1 min-h-[40px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                     isOpen
                       ? 'bg-[#2a303d] text-amber-300'
@@ -1231,19 +1246,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <ChevronDown className="w-4 h-4" />
             </button>
           )}
-          <button
-            type="button"
-            title="Buka Vertex Groups"
-            aria-label="Buka Vertex Groups"
-            aria-pressed={openToolSettings === 'vertex'}
-            onClick={() => {
-              onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
-              onCloseDrawer();
-            }}
-            className={`min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${openToolSettings === 'vertex' ? 'bg-amber-500 text-slate-950' : 'bg-[#222630] text-amber-200'}`}
-          >
-            <Users className="w-4 h-4" />
-          </button>
           {!activeDrawer && (
             <button
               type="button"
