@@ -112,6 +112,8 @@ interface Viewport3DProps {
   paintSettings: PaintSettings;
   drawMode: boolean;
   drawOrientation: 'camera' | 'world';
+  drawModeType: 'free' | 'uniform' | 'sequence';
+  onDrawSequenceStepChange: (step: number) => void;
   bevelGesturePhase: 'idle' | 'width' | 'segments';
   onBevelPinchUpdate: (deltaPixels: number) => void;
   onBevelGestureStepComplete: () => void;
@@ -143,7 +145,8 @@ interface Viewport3DProps {
     end: Vec3,
     normal: Vec3,
     axisX: Vec3,
-    axisZ: Vec3
+    axisZ: Vec3,
+    heightOverride?: number
   ) => void;
   armatures: ArmatureData[];
   activeArmatureId: string | null;
@@ -1863,20 +1866,26 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const drawPlane = new THREE.Plane();
       let drawStart: THREE.Vector3 | null = null;
       let drawPointerId: number | null = null;
+      let drawSequenceStage: 0 | 1 = 0;
+      let drawFootprintEnd: THREE.Vector3 | null = null;
+      let drawHeightStart: THREE.Vector3 | null = null;
       const drawNormal = new THREE.Vector3();
       const drawAxisX = new THREE.Vector3();
       const drawAxisZ = new THREE.Vector3();
       const updateDrawPreview = (point: THREE.Vector3) => {
         if (!drawStart) return;
         const delta = point.clone().sub(drawStart);
-        const width = Math.abs(delta.dot(drawAxisX));
-        const depth = Math.abs(delta.dot(drawAxisZ));
-        const height = Math.max(0.2, Math.max(width, depth) * 0.6);
-        drawPreview.position
-          .copy(drawStart)
-          .add(point)
-          .multiplyScalar(0.5)
-          .addScaledVector(drawNormal, height / 2);
+        const footprint = propsRef.current.drawModeType === 'sequence' && drawFootprintEnd
+          ? drawFootprintEnd.clone().sub(drawStart)
+          : delta;
+        let width = Math.abs(footprint.dot(drawAxisX));
+        let depth = Math.abs(footprint.dot(drawAxisZ));
+        if (propsRef.current.drawModeType === 'uniform') width = depth = Math.max(width, depth);
+        const height = propsRef.current.drawModeType === 'sequence' && drawHeightStart
+          ? Math.max(0.2, Math.abs(delta.dot(drawNormal)))
+          : Math.max(0.2, propsRef.current.drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6);
+        const previewEnd = propsRef.current.drawModeType === 'sequence' && drawFootprintEnd ? drawFootprintEnd : point;
+        drawPreview.position.copy(drawStart).add(previewEnd).multiplyScalar(0.5).addScaledVector(drawNormal, height / 2);
         drawPreview.scale.set(Math.max(width, 0.12), height, Math.max(depth, 0.12));
         drawPreview.quaternion.setFromRotationMatrix(
           new THREE.Matrix4().makeBasis(drawAxisX, drawNormal, drawAxisZ)
@@ -2239,6 +2248,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (p.drawMode) {
             if (e.button !== 0) return;
             const rect = renderer.domElement.getBoundingClientRect();
+            if (p.drawModeType === 'sequence' && drawSequenceStage === 1 && drawStart && drawFootprintEnd) {
+              pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+              pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+              raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+              drawHeightStart = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3()) ?? drawStart.clone();
+              drawPointerId = e.pointerId;
+              renderer.domElement.setPointerCapture(e.pointerId);
+              return;
+            }
             pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
             pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
             raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
@@ -2780,11 +2798,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
           raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
           const point = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3());
-          if (point) {
+          if (propsRef.current.drawModeType === 'sequence' && drawSequenceStage === 0 && point) {
             const delta = point.clone().sub(drawStart);
-            if (
-              Math.hypot(delta.dot(drawAxisX), delta.dot(drawAxisZ)) >= 0.12
-            ) {
+            if (Math.hypot(delta.dot(drawAxisX), delta.dot(drawAxisZ)) >= 0.12) {
+              drawFootprintEnd = point.clone();
+              drawSequenceStage = 1;
+              drawPlane.setFromNormalAndCoplanarPoint(drawAxisZ, drawStart);
+              propsRef.current.onDrawSequenceStepChange(2);
+              drawPointerId = null;
+              updateDrawPreview(point);
+              requestRender();
+              return;
+            }
+          } else if (propsRef.current.drawModeType === 'sequence' && drawSequenceStage === 1 && point && drawFootprintEnd && drawHeightStart) {
+            const height = Math.max(0.2, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)));
+            const footprint = drawFootprintEnd.clone().sub(drawStart);
+            propsRef.current.onDrawObject(
+              [drawStart.x, drawStart.y, drawStart.z],
+              [drawStart.x + footprint.x, drawStart.y + footprint.y, drawStart.z + footprint.z],
+              [drawNormal.x, drawNormal.y, drawNormal.z],
+              [drawAxisX.x, drawAxisX.y, drawAxisX.z],
+              [drawAxisZ.x, drawAxisZ.y, drawAxisZ.z],
+              height
+            );
+          } else if (point) {
+            const delta = point.clone().sub(drawStart);
+            if (Math.hypot(delta.dot(drawAxisX), delta.dot(drawAxisZ)) >= 0.12) {
               propsRef.current.onDrawObject(
                 [drawStart.x, drawStart.y, drawStart.z],
                 [point.x, point.y, point.z],
@@ -2794,11 +2833,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               );
             }
           }
-          drawStart = null;
-          drawPointerId = null;
-          drawPreview.visible = false;
-          requestRender();
-          return;
+          drawStart = null; drawFootprintEnd = null; drawHeightStart = null; drawSequenceStage = 0;
+          propsRef.current.onDrawSequenceStepChange(1);
+          drawPointerId = null; drawPreview.visible = false; requestRender(); return;
         }
         if (selectionGesture?.pointerId === e.pointerId) {
           const gesture = selectionGesture;
