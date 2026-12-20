@@ -4155,7 +4155,8 @@ export default function App() {
             onAddPrimitive={handleAddPrimitive}
             drawPrimitiveType={drawPrimitiveType}
             onChangeDrawPrimitive={setDrawPrimitiveType}
-            onStartDraw={() => {
+            onStartDraw={(type) => {
+              setDrawPrimitiveType(type);
               setDrawMode(true);
               setActiveDrawer(null);
               setPaintSettings((settings) =>
