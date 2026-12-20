@@ -117,6 +117,7 @@ interface Viewport3DProps {
   onSlideDragDelta?: (deltaFactor: number) => void;
   referenceImages: ReferenceImage[];
   onSelectObject: (id: string) => void;
+  onDeselectObject: () => void;
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
   onBrushDelete: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
   onPickLoopCutEdge: (edgeKey: EdgeKey) => void;
@@ -2836,6 +2837,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (hits.length > 0) {
             const hitId = meshToId.get(hits[0].object);
             if (hitId) p.onSelectObject(hitId);
+          } else {
+            // Empty-space taps clear Object Mode selection; keep other modes untouched.
+            p.onDeselectObject();
           }
           return;
         }
