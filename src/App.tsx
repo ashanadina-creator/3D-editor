@@ -108,6 +108,7 @@ import {
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
+import { SequenceStepEdit } from './components/SequenceStepEdit';
 import {
   applySlideSession,
   SlideSession,
@@ -1409,6 +1410,7 @@ export default function App() {
       setSelectedEdges([]);
       setSelectedFaces([]);
       setOpenToolSettings(null);
+      setTransformMode('select');
       showToast(`Bevel diterapkan (Width ${bevelAmountRef.current.toFixed(3)}, Seg ${bevelSegmentsRef.current})`);
       return;
     }
@@ -1422,6 +1424,7 @@ export default function App() {
     setSelectedEdges([]);
     setSelectedFaces([]);
     setOpenToolSettings(null);
+    setTransformMode('select');
     showToast('Bevel diterapkan');
   }, [activeObject, selectionMode, selectedEdges, objects, pushHistory, showToast]);
 
@@ -3535,6 +3538,8 @@ export default function App() {
           onLiveArmatureChange={handleLiveArmatureChange}
           onCommitArmatureChange={handleCommitArmatureChange}
         />
+
+        <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
 
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
