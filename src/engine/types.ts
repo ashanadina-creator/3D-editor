@@ -180,7 +180,21 @@ export type AnimationEasing =
   | 'bounce'
   | 'step';
 
-export type AnimationTrackKind = 'object' | 'material' | 'modifier' | 'camera' | 'armature';
+export type AnimationTrackKind =
+  | 'object'
+  | 'material'
+  | 'modifier'
+  | 'camera'
+  | 'armature'
+  | 'property';
+
+export type AnimatableValue = number | string | boolean;
+export type AnimatableValueType = 'number' | 'color' | 'text' | 'boolean';
+
+export interface AnimationPropertyValue {
+  value: AnimatableValue;
+  valueType: AnimatableValueType;
+}
 
 export interface AnimationObjectValue {
   posOffset?: Vec3;
@@ -214,18 +228,21 @@ export interface AnimationTrackKeyframe {
   material?: AnimationMaterialValue;
   modifier?: AnimationModifierValue;
   camera?: AnimationCameraValue;
+  property?: AnimationPropertyValue;
 }
 
 export interface AnimationTrack {
   id: string;
   name: string;
   kind: AnimationTrackKind;
-  targetId: string; // objectId, armatureId, or 'active-camera'
+  targetId: string; // objectId, armatureId, 'active-camera', or unique propertyId
   muted: boolean;
   color: string;
   // Optional skeletal clip playback settings when kind === 'armature'
   clipId?: string | null;
   speed?: number;
+  // Optional metadata for generic property tracks when kind === 'property'
+  propertyType?: AnimatableValueType;
   keyframes: AnimationTrackKeyframe[];
 }
 
@@ -259,6 +276,7 @@ export interface AnimationFramePreview {
   armatures?: ArmatureData[];
   objects?: Record<string, AnimatedObjectPreviewState>;
   camera?: AnimatedCameraPreviewState | null;
+  properties?: Record<string, AnimatableValue>;
 }
 
 export type ReferencePlaneType = 'front' | 'side' | 'top';

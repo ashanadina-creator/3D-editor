@@ -187,6 +187,7 @@ export function useImageDataBlocks(): [ImageDataBlock[], (update: ImageDataBlock
       height: Number((block.data as { height?: number }).height || 1024),
     }));
     const nextImages = typeof update === 'function' ? update(current) : update;
+    if (nextImages === current) return;
     const now = Date.now();
     const retained = blocks.filter((block) => block.type !== 'image');
     const next = nextImages.map((item) => {

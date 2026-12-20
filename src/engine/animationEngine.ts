@@ -1,4 +1,6 @@
 import {
+  AnimatableValue,
+  AnimatableValueType,
   AnimatedCameraPreviewState,
   AnimatedObjectPreviewState,
   AnimationEasing,
@@ -30,6 +32,7 @@ export const TRACK_COLORS: Record<AnimationTrackKind, string> = {
   material: '#c084fc',
   modifier: '#34d399',
   camera: '#fb7185',
+  property: '#22d3ee',
 };
 
 export function createDefaultSceneAnimation(): SceneAnimationState {
@@ -146,9 +149,30 @@ function findBracketKeyframes(
   return { k0: kfs[0], k1: kfs[0], alpha: 0 };
 }
 
+function interpolatePropertyValue(
+  v0: AnimatableValue,
+  v1: AnimatableValue,
+  valueType: AnimatableValueType,
+  alpha: number
+): AnimatableValue {
+  if (valueType === 'number') {
+    const n0 = typeof v0 === 'number' ? v0 : Number(v0) || 0;
+    const n1 = typeof v1 === 'number' ? v1 : Number(v1) || n0;
+    return lerp(n0, n1, alpha);
+  }
+  if (valueType === 'color') {
+    const c0 = typeof v0 === 'string' ? v0 : '#cbd5e1';
+    const c1 = typeof v1 === 'string' ? v1 : c0;
+    return lerpHexColor(c0, c1, alpha);
+  }
+  // Boolean and text values step cleanly when reaching the next keyframe
+  return alpha >= 1 ? v1 : v0;
+}
+
 export interface EvaluatedSceneAnimation {
   preview: AnimationFramePreview;
   modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number }>;
+  properties: Record<string, AnimatableValue>;
   sampledArmatures: ArmatureData[];
 }
 
@@ -165,6 +189,7 @@ export function evaluateSceneAnimation(
 
   const objectStates: Record<string, AnimatedObjectPreviewState> = {};
   const modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number }> = {};
+  const properties: Record<string, AnimatableValue> = {};
   let cameraState: AnimatedCameraPreviewState | null = null;
   const armMap = new Map<string, ArmatureData>();
 
@@ -276,6 +301,18 @@ export function evaluateSceneAnimation(
           target: lerpVec3(v0.target, v1?.target ?? v0.target, alpha),
         };
       }
+    } else if (track.kind === 'property') {
+      const p0 = k0.property;
+      const p1 = k1.property;
+      if (p0) {
+        const valueType = p0.valueType ?? track.propertyType ?? 'number';
+        properties[track.targetId] = interpolatePropertyValue(
+          p0.value,
+          p1?.value ?? p0.value,
+          valueType,
+          alpha
+        );
+      }
     }
   }
 
@@ -290,14 +327,128 @@ export function evaluateSceneAnimation(
   }
 
   const sampledArmatures = Array.from(armMap.values());
+  const hasProps = Object.keys(properties).length > 0;
   return {
     preview: {
       armatures: sampledArmatures,
       objects: Object.keys(objectStates).length > 0 ? objectStates : undefined,
       camera: cameraState,
+      properties: hasProps ? properties : undefined,
     },
     modifierOverrides,
+    properties,
     sampledArmatures,
+  };
+}
+
+export function getPropertyTrack(
+  state: SceneAnimationState,
+  propertyId: string
+): AnimationTrack | undefined {
+  return state.tracks.find((tr) => tr.kind === 'property' && tr.targetId === propertyId);
+}
+
+export function hasPropertyKeyframeNear(
+  state: SceneAnimationState,
+  propertyId: string,
+  timeSec: number,
+  tolerance = 0.05
+): boolean {
+  const track = getPropertyTrack(state, propertyId);
+  if (!track) return false;
+  return track.keyframes.some((kf) => Math.abs(kf.time - timeSec) <= tolerance);
+}
+
+export function sampleAllPropertyTracks(
+  state: SceneAnimationState,
+  timeSec: number
+): Record<string, AnimatableValue> {
+  const duration = Math.max(0.1, state.duration);
+  const tNorm = state.loop
+    ? ((timeSec % duration) + duration) % duration
+    : Math.max(0, Math.min(duration, timeSec));
+  const out: Record<string, AnimatableValue> = {};
+  for (const track of state.tracks) {
+    if (track.kind !== 'property' || track.muted) continue;
+    const bracket = findBracketKeyframes(track.keyframes, tNorm, state.defaultEasing);
+    if (!bracket) continue;
+    const p0 = bracket.k0.property;
+    const p1 = bracket.k1.property;
+    if (!p0) continue;
+    const valueType = p0.valueType ?? track.propertyType ?? 'number';
+    out[track.targetId] = interpolatePropertyValue(
+      p0.value,
+      p1?.value ?? p0.value,
+      valueType,
+      bracket.alpha
+    );
+  }
+  return out;
+}
+
+export function samplePropertyValue(
+  state: SceneAnimationState,
+  propertyId: string,
+  timeSec: number
+): AnimatableValue | undefined {
+  const track = getPropertyTrack(state, propertyId);
+  if (!track || track.muted) return undefined;
+  const duration = Math.max(0.1, state.duration);
+  const tNorm = state.loop
+    ? ((timeSec % duration) + duration) % duration
+    : Math.max(0, Math.min(duration, timeSec));
+  const bracket = findBracketKeyframes(track.keyframes, tNorm, state.defaultEasing);
+  if (!bracket || !bracket.k0.property) return undefined;
+  const p0 = bracket.k0.property;
+  const p1 = bracket.k1.property;
+  const valueType = p0.valueType ?? track.propertyType ?? 'number';
+  return interpolatePropertyValue(p0.value, p1?.value ?? p0.value, valueType, bracket.alpha);
+}
+
+export function upsertPropertyKeyframe(
+  state: SceneAnimationState,
+  propertyId: string,
+  label: string,
+  value: AnimatableValue,
+  valueType: AnimatableValueType,
+  timeSec: number,
+  easing?: AnimationEasing
+): SceneAnimationState {
+  const next = upsertTrackKeyframe(state, 'property', propertyId, label, {
+    time: timeSec,
+    easing,
+    property: { value, valueType },
+  });
+  return {
+    ...next,
+    tracks: next.tracks.map((tr) =>
+      tr.kind === 'property' && tr.targetId === propertyId
+        ? { ...tr, name: label, propertyType: valueType }
+        : tr
+    ),
+  };
+}
+
+export function togglePropertyKeyframe(
+  state: SceneAnimationState,
+  propertyId: string,
+  label: string,
+  value: AnimatableValue,
+  valueType: AnimatableValueType,
+  timeSec: number,
+  tolerance = 0.05
+): { state: SceneAnimationState; action: 'added' | 'removed' } {
+  const track = getPropertyTrack(state, propertyId);
+  const existing = track?.keyframes.find((kf) => Math.abs(kf.time - timeSec) <= tolerance);
+  if (track && existing) {
+    return {
+      state: deleteTrackKeyframe(state, track.id, existing.id),
+      action: 'removed',
+    };
+  }
+  return {
+    state: upsertPropertyKeyframe(state, propertyId, label, value, valueType, timeSec),
+    action: 'added',
   };
 }
 

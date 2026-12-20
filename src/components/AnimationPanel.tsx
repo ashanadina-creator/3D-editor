@@ -4,6 +4,7 @@ import {
   Bone,
   Camera,
   Film,
+  Hash,
   KeyRound,
   Palette,
   Pause,
@@ -19,6 +20,11 @@ import {
   VolumeX,
   Box,
 } from 'lucide-react';
+import {
+  AnimatableColor,
+  AnimatableTextBox,
+  AnimatableToggle,
+} from './AnimatableValue';
 import {
   ANIMATION_EASINGS,
   buildEasingSvgPath,
@@ -87,6 +93,13 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<AnimSubTab>('timeline');
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [showCustomProp, setShowCustomProp] = useState(false);
+  const [customPropName, setCustomPropName] = useState('Nilai Kustom');
+  const [customPropType, setCustomPropType] = useState<'number' | 'text' | 'color' | 'boolean'>('number');
+  const [customPropNum, setCustomPropNum] = useState<number>(0);
+  const [customPropText, setCustomPropText] = useState<string>('Halo');
+  const [customPropColor, setCustomPropColor] = useState<string>('#22d3ee');
+  const [customPropBool, setCustomPropBool] = useState<boolean>(false);
 
   const duration = Math.max(0.2, animation.duration);
   const currentFrame = Math.round(time * animation.fps);
@@ -165,6 +178,8 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
         return <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />;
       case 'camera':
         return <Camera className="w-3.5 h-3.5 shrink-0" />;
+      case 'property':
+        return <Hash className="w-3.5 h-3.5 shrink-0" />;
     }
   };
 
@@ -377,7 +392,91 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
               <KeyRound className="w-3 h-3" />
               <span>+ Key Kamera</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowCustomProp((v) => !v)}
+              className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 ${
+                showCustomProp
+                  ? 'bg-cyan-500/25 border-cyan-300 text-cyan-100'
+                  : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+              }`}
+            >
+              <Hash className="w-3 h-3" />
+              <span>Nilai Kustom</span>
+            </button>
           </div>
+
+          {showCustomProp && (
+            <div className="p-2.5 rounded-xl bg-[#181c24] border border-cyan-400/30 space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="text"
+                  value={customPropName}
+                  onChange={(e) => setCustomPropName(e.target.value)}
+                  placeholder="Nama properti"
+                  className="flex-1 min-w-[120px] h-8 px-2.5 rounded-lg bg-[#111318] border border-white/10 text-xs text-slate-100 outline-none focus:border-cyan-400"
+                />
+                <select
+                  value={customPropType}
+                  onChange={(e) =>
+                    setCustomPropType(e.target.value as 'number' | 'text' | 'color' | 'boolean')
+                  }
+                  className="h-8 px-2 rounded-lg bg-[#111318] border border-white/10 text-xs text-slate-200"
+                >
+                  <option value="number">Angka</option>
+                  <option value="text">Teks</option>
+                  <option value="color">Warna</option>
+                  <option value="boolean">Toggle</option>
+                </select>
+              </div>
+              {(() => {
+                const safeName = customPropName.trim() || 'Nilai Kustom';
+                const propId = `custom:${safeName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+                if (customPropType === 'number') {
+                  return (
+                    <AnimatableTextBox
+                      id={propId}
+                      label={safeName}
+                      value={customPropNum}
+                      valueType="number"
+                      step={0.1}
+                      precision={2}
+                      onChange={(v) => setCustomPropNum(Number(v) || 0)}
+                    />
+                  );
+                }
+                if (customPropType === 'text') {
+                  return (
+                    <AnimatableTextBox
+                      id={propId}
+                      label={safeName}
+                      value={customPropText}
+                      valueType="text"
+                      onChange={(v) => setCustomPropText(String(v))}
+                    />
+                  );
+                }
+                if (customPropType === 'color') {
+                  return (
+                    <AnimatableColor
+                      id={propId}
+                      label={safeName}
+                      value={customPropColor}
+                      onChange={setCustomPropColor}
+                    />
+                  );
+                }
+                return (
+                  <AnimatableToggle
+                    id={propId}
+                    label={safeName}
+                    value={customPropBool}
+                    onChange={setCustomPropBool}
+                  />
+                );
+              })()}
+            </div>
+          )}
 
           {/* Dope Sheet Tracks */}
           {animation.tracks.length === 0 ? (
@@ -455,7 +554,15 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
                             <button
                               key={kf.id}
                               type="button"
-                              title={`${track.name} @ ${kf.time.toFixed(2)}s (${kf.easing ?? animation.defaultEasing})`}
+                              title={`${track.name} @ ${kf.time.toFixed(2)}s${
+                                kf.property
+                                  ? ` · ${
+                                      typeof kf.property.value === 'number'
+                                        ? kf.property.value.toFixed(2)
+                                        : String(kf.property.value)
+                                    }`
+                                  : ''
+                              } (${kf.easing ?? animation.defaultEasing})`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSelectedTrackId(track.id);
@@ -509,7 +616,17 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
               {selectedTrack && nearestKfOnSelected && (
                 <div className="pt-1.5 border-t border-white/10 flex items-center justify-between gap-2 flex-wrap text-[11px]">
                   <span className="text-slate-300">
-                    Key @ <strong className="font-mono-num">{nearestKfOnSelected.time.toFixed(2)}s</strong>{' '}
+                    Key @ <strong className="font-mono-num">{nearestKfOnSelected.time.toFixed(2)}s</strong>
+                    {nearestKfOnSelected.property && (
+                      <>
+                        {' '}· Nilai:{' '}
+                        <strong className="text-cyan-300 font-mono-num">
+                          {typeof nearestKfOnSelected.property.value === 'number'
+                            ? nearestKfOnSelected.property.value.toFixed(2)
+                            : String(nearestKfOnSelected.property.value)}
+                        </strong>
+                      </>
+                    )}{' '}
                     · Easing: <strong className="text-amber-300 capitalize">{nearestKfOnSelected.easing ?? animation.defaultEasing}</strong>
                   </span>
                   <button

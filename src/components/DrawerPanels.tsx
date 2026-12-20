@@ -18,6 +18,7 @@ import {
   getSubdivideConfig,
 } from '../engine/meshModifiers';
 import { getArmatureModifierConfig } from '../engine/rigging';
+import { AnimatableSlider } from './AnimatableValue';
 import {
   ArmatureData,
   ArmatureModifierConfig,
@@ -675,55 +676,35 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 {smoothCfg.enabled && (
                   <div className="space-y-2 pt-1">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
-                      <label className="flex items-center gap-2 text-xs text-slate-200">
-                        <span className="w-16 shrink-0 text-slate-300">Faktor</span>
-                        <input
-                          type="range"
-                          min={0.05}
-                          max={1}
-                          step={0.05}
-                          value={smoothCfg.factor}
-                          onChange={(e) =>
-                            onUpdateSmoothModLive({
-                              factor: parseFloat(e.target.value),
-                            })
-                          }
-                          onPointerUp={(e) =>
-                            onUpdateSmoothMod({
-                              factor: parseFloat((e.target as HTMLInputElement).value),
-                            })
-                          }
-                          className="touch-slider flex-1"
-                        />
-                        <span className="w-10 text-right font-mono-num">
-                          {smoothCfg.factor.toFixed(2)}
-                        </span>
-                      </label>
+                      <AnimatableSlider
+                        id={`obj:${activeObject.id}:smooth.factor`}
+                        label="Faktor"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={smoothCfg.factor}
+                        onChangeLive={(v) => onUpdateSmoothModLive({ factor: v })}
+                        onCommit={(v) => onUpdateSmoothMod({ factor: v })}
+                        formatValue={(v) => v.toFixed(2)}
+                        valueWidthClass="w-10"
+                      />
 
-                      <label className="flex items-center gap-2 text-xs text-slate-200">
-                        <span className="w-16 shrink-0 text-slate-300">Iterasi</span>
-                        <input
-                          type="range"
-                          min={1}
-                          max={12}
-                          step={1}
-                          value={smoothCfg.iterations}
-                          onChange={(e) =>
-                            onUpdateSmoothModLive({
-                              iterations: parseInt(e.target.value, 10),
-                            })
-                          }
-                          onPointerUp={(e) =>
-                            onUpdateSmoothMod({
-                              iterations: parseInt((e.target as HTMLInputElement).value, 10),
-                            })
-                          }
-                          className="touch-slider flex-1"
-                        />
-                        <span className="w-10 text-right font-mono-num">
-                          {smoothCfg.iterations}x
-                        </span>
-                      </label>
+                      <AnimatableSlider
+                        id={`obj:${activeObject.id}:smooth.iterations`}
+                        label="Iterasi"
+                        min={1}
+                        max={12}
+                        step={1}
+                        value={smoothCfg.iterations}
+                        onChangeLive={(v) =>
+                          onUpdateSmoothModLive({ iterations: Math.round(v) })
+                        }
+                        onCommit={(v) =>
+                          onUpdateSmoothMod({ iterations: Math.round(v) })
+                        }
+                        formatValue={(v) => `${Math.round(v)}x`}
+                        valueWidthClass="w-10"
+                      />
                     </div>
 
                     <button
@@ -869,30 +850,18 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     </div>
 
                     {/* Offset Slider */}
-                    <label className="flex items-center gap-3 text-xs text-slate-200 px-1">
-                      <span className="w-16 shrink-0 text-slate-300">Offset</span>
-                      <input
-                        type="range"
-                        min={shrinkCfg.mode === 'onSurface' ? -0.5 : 0}
-                        max={1}
-                        step={0.01}
-                        value={shrinkCfg.offset}
-                        onChange={(e) =>
-                          onUpdateShrinkwrapLive({
-                            offset: parseFloat(e.target.value),
-                          })
-                        }
-                        onPointerUp={(e) =>
-                          onUpdateShrinkwrap({
-                            offset: parseFloat((e.target as HTMLInputElement).value),
-                          })
-                        }
-                        className="touch-slider flex-1"
-                      />
-                      <span className="w-12 text-right font-mono-num">
-                        {shrinkCfg.offset.toFixed(2)}
-                      </span>
-                    </label>
+                    <AnimatableSlider
+                      id={`obj:${activeObject.id}:shrinkwrap.offset`}
+                      label="Offset"
+                      min={shrinkCfg.mode === 'onSurface' ? -0.5 : 0}
+                      max={1}
+                      step={0.01}
+                      value={shrinkCfg.offset}
+                      onChangeLive={(v) => onUpdateShrinkwrapLive({ offset: v })}
+                      onCommit={(v) => onUpdateShrinkwrap({ offset: v })}
+                      formatValue={(v) => v.toFixed(2)}
+                      className="px-1"
+                    />
                   </div>
                 )}
               </div>
@@ -1526,23 +1495,18 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 </button>
               </div>
             </div>
-            <label className="flex items-center gap-2.5 text-xs text-slate-300">
-              <span className="w-24 shrink-0">Ukuran Vertex</span>
-              <input
-                type="range"
-                min={0.2}
-                max={1.8}
-                step={0.05}
-                value={vertexDisplay.size}
-                onChange={(e) =>
-                  onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
-                }
-                className="touch-slider flex-1"
-              />
-              <span className="w-11 text-right font-mono-num">
-                {Math.round(vertexDisplay.size * 100)}%
-              </span>
-            </label>
+            <AnimatableSlider
+              id="ui:vertex.size"
+              label="Ukuran Vertex"
+              min={0.2}
+              max={1.8}
+              step={0.05}
+              value={vertexDisplay.size}
+              onChangeLive={(v) => onUpdateVertexDisplay({ size: v })}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              labelWidthClass="w-24"
+              valueWidthClass="w-11"
+            />
           </div>
         </div>
       )}

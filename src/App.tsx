@@ -70,11 +70,15 @@ import {
   deleteTrackKeyframe,
   evaluateSceneAnimation,
   replaceTrackByKindAndTarget,
+  togglePropertyKeyframe,
+  upsertPropertyKeyframe,
   upsertTrackKeyframe,
 } from './engine/animationEngine';
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  AnimatableValue,
+  AnimatableValueType,
   ArmatureData,
   ArmatureModifierConfig,
   BoneData,
@@ -109,6 +113,7 @@ import {
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { SequenceStepEdit } from './components/SequenceStepEdit';
+import { AnimationPropertyProvider } from './components/AnimatableValue';
 import {
   applySlideSession,
   SlideSession,
@@ -487,6 +492,10 @@ export default function App() {
   useEffect(() => {
     armaturesRef.current = armatures;
   }, [armatures]);
+  const objectsRef = useRef<SceneObject[]>(objects);
+  useEffect(() => {
+    objectsRef.current = objects;
+  }, [objects]);
   const rigPlaybackBaseRef = useRef<ArmatureData | null>(null);
   const rigLastSampledRef = useRef<ArmatureData | null>(null);
   const [sceneAnimation, setSceneAnimation] = useState<SceneAnimationState>(() => {
@@ -2909,7 +2918,7 @@ export default function App() {
         ? ((rawT % curDuration) + curDuration) % curDuration
         : Math.min(curDuration, rawT);
 
-      const evaluated = evaluateSceneAnimation(curAnim, t, baseArms, objects);
+      const evaluated = evaluateSceneAnimation(curAnim, t, baseArms, objectsRef.current);
       viewportRef.current?.previewAnimationFrame(evaluated.preview);
 
       if (now - lastUiUpdate > 65) {
@@ -2930,7 +2939,7 @@ export default function App() {
       stopped = true;
       cancelAnimationFrame(rafId);
     };
-  }, [sceneAnimPlaying, objects]);
+  }, [sceneAnimPlaying]);
 
   const handleToggleSceneAnimPlay = useCallback(() => {
     setRigPlaying(false);
@@ -3247,6 +3256,55 @@ export default function App() {
     showToast('Semua track timeline dihapus');
   }, [showToast]);
 
+  const handleSetPropertyKeyframe = useCallback(
+    (
+      propertyId: string,
+      label: string,
+      value: AnimatableValue,
+      valueType: AnimatableValueType
+    ) => {
+      setSceneAnimPlaying(false);
+      const t = sceneAnimTimeRef.current;
+      setSceneAnimation((prev) =>
+        upsertPropertyKeyframe(prev, propertyId, label, value, valueType, t)
+      );
+    },
+    []
+  );
+
+  const handleTogglePropertyKeyframe = useCallback(
+    (
+      propertyId: string,
+      label: string,
+      value: AnimatableValue,
+      valueType: AnimatableValueType
+    ) => {
+      setSceneAnimPlaying(false);
+      const t = sceneAnimTimeRef.current;
+      const res = togglePropertyKeyframe(sceneAnimRef.current, propertyId, label, value, valueType, t);
+      sceneAnimRef.current = res.state;
+      setSceneAnimation(res.state);
+      showToast(
+        res.action === 'added'
+          ? `Keyframe "${label}" disimpan @ ${t.toFixed(2)}s`
+          : `Keyframe "${label}" dihapus @ ${t.toFixed(2)}s`
+      );
+    },
+    [showToast]
+  );
+
+  const handleClearPropertyTrack = useCallback(
+    (propertyId: string) => {
+      setSceneAnimation((prev) => ({
+        ...prev,
+        tracks: prev.tracks.filter(
+          (tr) => !(tr.kind === 'property' && tr.targetId === propertyId)
+        ),
+      }));
+    },
+    []
+  );
+
   const handleToggleDrawer = useCallback(
     (tab: DrawerTab) => {
       const nextTab = activeDrawer === tab ? null : tab;
@@ -3466,7 +3524,15 @@ export default function App() {
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-[#111318] text-slate-100 overflow-hidden">
+    <AnimationPropertyProvider
+      animation={sceneAnimation}
+      time={sceneAnimTime}
+      playing={sceneAnimPlaying}
+      onSetKeyframe={handleSetPropertyKeyframe}
+      onToggleKeyframe={handleTogglePropertyKeyframe}
+      onClearTrack={handleClearPropertyTrack}
+    >
+      <div className="w-full h-full flex flex-col bg-[#111318] text-slate-100 overflow-hidden">
       <TopBar
         selectionMode={selectionMode}
         shadingMode={shadingMode}
@@ -3966,6 +4032,7 @@ export default function App() {
           onClose={() => setMaterialWorkspaceOpen(false)}
         />
       )}
-    </div>
+      </div>
+    </AnimationPropertyProvider>
   );
 }
