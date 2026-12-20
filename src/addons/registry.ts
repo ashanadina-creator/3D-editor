@@ -1,6 +1,7 @@
 import { EditorAddonManifest, EditorAddonsState } from './types';
 
 export const TERRAIN_ADDON_ID = 'terrain-editor';
+export const TREE_ADDON_ID = 'tree-generator';
 
 export const BUILTIN_ADDONS: EditorAddonManifest[] = [
   {
@@ -11,6 +12,16 @@ export const BUILTIN_ADDONS: EditorAddonManifest[] = [
     category: 'environment',
     description:
       'Generator & sculpt heightmap untuk membuat tebing batu berlapis, plateau rumput, jalan tanah, dan jurang sungai bergaya fantasi.',
+    accent: 'emerald',
+  },
+  {
+    id: TREE_ADDON_ID,
+    name: 'Tree Generator',
+    version: '1.0.0',
+    author: 'Zeliya Sample Add-on',
+    category: 'environment',
+    description:
+      'Generator pohon prosedural (Oak, Pinus, Sakura, Birch, Willow) dengan akar, cabang bercabang, kanopi cluster/kartu daun, dan material node otomatis.',
     accent: 'emerald',
   },
 ];

@@ -268,6 +268,83 @@ export function createTerrainMaterialGraph(colors?: {
   return { materialNodes: nodes, materialLinks: links };
 }
 
+/**
+ * Builds a pure procedural Blender-style tree material graph with ZERO baked images.
+ * Uses mesh vertex attributes:
+ * - Path Mask (0 = wood/bark, 1 = foliage/leaves)
+ * - River Mask (0 = shaded inner leaves, 1 = sunlit outer canopy tips)
+ * - Cavity (ambient crevice darkening at root flares, branch forks, and leaf undersides)
+ */
+export function createTreeMaterialGraph(colors?: {
+  barkDark?: string;
+  barkLight?: string;
+  leafDark?: string;
+  leafMid?: string;
+  leafTip?: string;
+  roughness?: number;
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  const barkDark = colors?.barkDark ?? '#4a3525';
+  const barkLight = colors?.barkLight ?? '#7e5c3e';
+  const leafDark = colors?.leafDark ?? '#2d5c28';
+  const leafMid = colors?.leafMid ?? '#5fa33c';
+  const leafTip = colors?.leafTip ?? '#a6d95b';
+
+  const nodes: MaterialNode[] = [
+    { id: 'tr-geo', type: 'geometry', name: 'Geometry (Tree Data)' },
+    { id: 'tr-bark-wave', type: 'waveTexture', name: 'Bark Grain (Wave X)', waveDirection: 'x', scaleValue: 18, distortion: 3.4 },
+    {
+      id: 'tr-bark-ramp',
+      type: 'colorRamp',
+      name: 'Bark Palette',
+      rampStops: [
+        { pos: 0.15, color: barkDark },
+        { pos: 0.85, color: barkLight },
+      ],
+    },
+    { id: 'tr-leaf-noise', type: 'noiseTexture', name: 'Leaf Variation', scaleValue: 3.2, detail: 3 },
+    {
+      id: 'tr-leaf-ramp',
+      type: 'colorRamp',
+      name: 'Foliage Palette',
+      rampStops: [
+        { pos: 0.2, color: leafDark },
+        { pos: 0.6, color: leafMid },
+        { pos: 0.92, color: leafTip },
+      ],
+    },
+    { id: 'tr-mix-sun', type: 'mixColor', name: 'Canopy Sun Highlight', blendMode: 'mix', factor: 0.35, colorA: leafMid, colorB: leafTip },
+    { id: 'tr-sun-range', type: 'mapRange', name: 'Tip Sunlight', fromMin: 0.25, fromMax: 0.95, toMin: 0, toMax: 0.62, interpolation: 'smooth', clamp: true },
+    { id: 'tr-mix-mask', type: 'mixColor', name: 'Mix Bark / Foliage', blendMode: 'mix', factor: 0, colorA: barkLight, colorB: leafMid },
+    { id: 'tr-cavity-range', type: 'mapRange', name: 'Cavity Shadow', fromMin: 0, fromMax: 1, toMin: 0.68, toMax: 1, interpolation: 'smooth', clamp: true },
+    { id: 'tr-mix-ao', type: 'mixColor', name: 'Apply Cavity AO', blendMode: 'multiply', factor: 0.72, colorA: '#ffffff', colorB: '#cbd5e1' },
+    { id: 'tr-bsdf', type: 'principled', name: 'Principled BSDF', roughness: colors?.roughness ?? 0.84, metallic: 0, specular: 0.28 },
+    { id: 'tr-out', type: 'output', name: 'Material Output' },
+  ];
+
+  const links: MaterialLink[] = [
+    { id: 'trl-1', fromNodeId: 'tr-geo', fromSocket: 'position', toNodeId: 'tr-bark-wave', toSocket: 'vector' },
+    { id: 'trl-2', fromNodeId: 'tr-bark-wave', fromSocket: 'fac', toNodeId: 'tr-bark-ramp', toSocket: 'fac' },
+    { id: 'trl-3', fromNodeId: 'tr-geo', fromSocket: 'position', toNodeId: 'tr-leaf-noise', toSocket: 'vector' },
+    { id: 'trl-4', fromNodeId: 'tr-leaf-noise', fromSocket: 'fac', toNodeId: 'tr-leaf-ramp', toSocket: 'fac' },
+    { id: 'trl-5', fromNodeId: 'tr-geo', fromSocket: 'river', toNodeId: 'tr-sun-range', toSocket: 'value' },
+    { id: 'trl-6', fromNodeId: 'tr-sun-range', fromSocket: 'result', toNodeId: 'tr-mix-sun', toSocket: 'fac' },
+    { id: 'trl-7', fromNodeId: 'tr-leaf-ramp', fromSocket: 'color', toNodeId: 'tr-mix-sun', toSocket: 'colorA' },
+    { id: 'trl-8', fromNodeId: 'tr-geo', fromSocket: 'path', toNodeId: 'tr-mix-mask', toSocket: 'fac' },
+    { id: 'trl-9', fromNodeId: 'tr-bark-ramp', fromSocket: 'color', toNodeId: 'tr-mix-mask', toSocket: 'colorA' },
+    { id: 'trl-10', fromNodeId: 'tr-mix-sun', fromSocket: 'color', toNodeId: 'tr-mix-mask', toSocket: 'colorB' },
+    { id: 'trl-11', fromNodeId: 'tr-geo', fromSocket: 'cavity', toNodeId: 'tr-cavity-range', toSocket: 'value' },
+    { id: 'trl-12', fromNodeId: 'tr-mix-mask', fromSocket: 'color', toNodeId: 'tr-mix-ao', toSocket: 'colorA' },
+    { id: 'trl-13', fromNodeId: 'tr-cavity-range', fromSocket: 'result', toNodeId: 'tr-mix-ao', toSocket: 'colorB' },
+    { id: 'trl-14', fromNodeId: 'tr-mix-ao', fromSocket: 'color', toNodeId: 'tr-bsdf', toSocket: 'baseColor' },
+    { id: 'trl-15', fromNodeId: 'tr-bsdf', fromSocket: 'bsdf', toNodeId: 'tr-out', toSocket: 'surface' },
+  ];
+
+  return { materialNodes: nodes, materialLinks: links };
+}
+
 function legacyUvMappingToSocket(
   mapping: MaterialNode['uvMapping']
 ): 'uv' | 'generated' | 'object' | 'spherical' {
