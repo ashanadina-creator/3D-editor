@@ -55,11 +55,13 @@ interface DrawerPanelsProps {
   addIntoActiveMesh: boolean;
   drawPrimitiveType: PrimitiveType;
   drawOrientation: 'camera' | 'world';
+  drawModeType: 'free' | 'uniform' | 'sequence';
   editMirrorPlane: boolean;
   onToggleAddIntoActiveMesh: () => void;
   onAddPrimitive: (type: PrimitiveType) => void;
   onChangeDrawPrimitive: (type: PrimitiveType) => void;
   onChangeDrawOrientation: (orientation: 'camera' | 'world') => void;
+  onChangeDrawModeType: (mode: 'free' | 'uniform' | 'sequence') => void;
   onStartDraw: (type: PrimitiveType) => void;
   onUpdateMirror: (patch: Partial<MirrorConfig>) => void;
   onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
@@ -310,6 +312,18 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               >
                 By World Axis
               </button>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Mode Draw</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([['free', 'Free', 'Bebas'], ['uniform', 'Uniform', 'Semua sisi sama'], ['sequence', 'Sequence', 'Lebar lalu tinggi']] as const).map(([mode, label, description]) => (
+                <button key={mode} type="button" aria-pressed={drawModeType === mode} onClick={() => onChangeDrawModeType(mode)}
+                  className={drawModeType === mode ? 'min-h-[48px] rounded-xl border px-1.5 py-2 text-center bg-amber-500/15 border-amber-400/50 text-amber-100' : 'min-h-[48px] rounded-xl border px-1.5 py-2 text-center bg-[#222630] border-white/10 text-slate-300'}>
+                  <div className="text-xs font-semibold">{label}</div>
+                  <div className="text-[9px] leading-tight text-slate-400">{description}</div>
+                </button>
+              ))}
             </div>
           </div>
           <button
