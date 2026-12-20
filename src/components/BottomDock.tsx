@@ -45,6 +45,7 @@ import {
   VertexGroup,
 } from '../engine/types';
 import { SlideSession } from '../engine/slideTool';
+import { SequenceStepEdit } from './SequenceStepEdit';
 import { DrawerTab } from './DrawerPanels';
 
 export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete';
@@ -1270,7 +1271,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span className="text-[10px] leading-tight whitespace-nowrap">Slide</span>
               </button>
 
-              <button type="button" title="Bevel · Pinch untuk Width dan Segments" onClick={() => onOpenToolSettings('bevel')} disabled={selectionMode !== 'edge' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'bevel' ? 'bg-orange-500 text-slate-950' : 'bg-[#222630] text-orange-200'}`}><Scissors className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span></button>
+              <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="tool-button" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction=""><button type="button" title="Bevel · Pinch untuk Width dan Segments" onClick={() => onOpenToolSettings('bevel')} disabled={selectionMode !== 'edge' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'bevel' ? 'bg-orange-500 text-slate-950' : 'bg-[#222630] text-orange-200'}`}><Scissors className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span></button></SequenceStepEdit>
               <button type="button" title="Ketuk untuk Inset · Tahan untuk mengatur jumlah" {...makeHoldHandlers(onInset, () => onOpenToolSettings('inset'))} disabled={selectionMode !== 'face' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'inset' ? 'bg-violet-500 text-white' : 'bg-[#222630] text-violet-200'}`}><SplitSquareVertical className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Inset</span></button>
 
               {/* Tap to delete · long-press for dissolve/brush tools */}
