@@ -3553,7 +3553,7 @@ export default function App() {
         <Viewport3D
           ref={viewportRef}
           objects={objects}
-          activeObjectId={activeObject?.id ?? ''}
+          activeObjectId={activeObjectId}
           selectionMode={selectionMode}
           selectionToolMode={selectionToolMode}
           selectionOnlyVisible={selectionOnlyVisible}
@@ -3583,6 +3583,12 @@ export default function App() {
           referenceImages={referenceImages}
           onSelectObject={(id) => {
             setActiveObjectId(id);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+          }}
+          onDeselectObject={() => {
+            setActiveObjectId('');
             setSelectedVerts([]);
             setSelectedEdges([]);
             setSelectedFaces([]);
