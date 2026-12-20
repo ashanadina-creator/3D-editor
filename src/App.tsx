@@ -683,6 +683,7 @@ export default function App() {
       setLoopSelect(Boolean(state.loopSelect));
       setAddIntoActiveMesh(Boolean(state.addIntoActiveMesh));
       setDrawMode(Boolean(state.drawMode));
+      if (state.drawPrimitiveType) setDrawPrimitiveType(state.drawPrimitiveType);
       setActiveDrawer(state.activeDrawer || null);
       setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
       if (Array.isArray(state.referenceImages)) setReferenceImages(state.referenceImages);
@@ -747,7 +748,7 @@ export default function App() {
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-          drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+          drawMode, drawPrimitiveType, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
           armatures, activeArmatureId, sceneAnimation, addonsState,
@@ -771,7 +772,7 @@ export default function App() {
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
-    multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer, materialWorkspaceOpen,
+    multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, activeDrawer, materialWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
     loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, dataBlocks]);
@@ -826,13 +827,13 @@ export default function App() {
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+    drawMode, drawPrimitiveType, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
+    drawMode, drawPrimitiveType, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
     loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks]);
   useEffect(() => {
@@ -3580,7 +3581,7 @@ export default function App() {
         camera: viewportRef.current?.getCameraState() ?? null,
         orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
         selectedVerts, selectedEdges, selectedFaces,
-        multiSelect, loopSelect, addIntoActiveMesh, drawMode, activeDrawer,
+        multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, activeDrawer,
         materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
@@ -3604,7 +3605,7 @@ export default function App() {
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
     deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    drawMode, drawPrimitiveType, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
     armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, projectFingerprint, showToast]);
