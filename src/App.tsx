@@ -3534,7 +3534,10 @@ export default function App() {
         if (state.pendingTransformMode !== undefined) setPendingTransformMode(state.pendingTransformMode);
         setSelectedVerts(state.selectedVerts || []); setSelectedEdges(state.selectedEdges || []); setSelectedFaces(state.selectedFaces || []);
         setMultiSelect(Boolean(state.multiSelect)); setLoopSelect(Boolean(state.loopSelect)); setAddIntoActiveMesh(Boolean(state.addIntoActiveMesh));
-        setDrawMode(Boolean(state.drawMode)); setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
+        setDrawMode(Boolean(state.drawMode));
+         if (state.drawOrientation === 'camera' || state.drawOrientation === 'world') setDrawOrientation(state.drawOrientation);
+         if (state.drawPrimitiveType) setDrawPrimitiveType(state.drawPrimitiveType);
+         setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
         setReferenceImages(state.referenceImages || []);
         if (state.paintSettings) setPaintSettings(state.paintSettings); if (state.smearSettings) setSmearSettings(state.smearSettings);
         if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings); if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
@@ -3845,7 +3848,7 @@ export default function App() {
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
             <span className="text-xs font-medium text-amber-100">
-              Seret untuk menggambar {drawPrimitiveType} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
+              Seret untuk menggambar {drawPrimitiveType} · {drawOrientation === 'world' ? 'World Axis' : 'Camera'} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
             </span>
             <button
               type="button"
