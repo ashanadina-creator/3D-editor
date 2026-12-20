@@ -54,10 +54,12 @@ interface DrawerPanelsProps {
   paintSettings: PaintSettings;
   addIntoActiveMesh: boolean;
   drawPrimitiveType: PrimitiveType;
+  drawOrientation: 'camera' | 'world';
   editMirrorPlane: boolean;
   onToggleAddIntoActiveMesh: () => void;
   onAddPrimitive: (type: PrimitiveType) => void;
   onChangeDrawPrimitive: (type: PrimitiveType) => void;
+  onChangeDrawOrientation: (orientation: 'camera' | 'world') => void;
   onStartDraw: (type: PrimitiveType) => void;
   onUpdateMirror: (patch: Partial<MirrorConfig>) => void;
   onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
@@ -166,10 +168,12 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   paintSettings,
   addIntoActiveMesh,
   drawPrimitiveType,
+  drawOrientation,
   editMirrorPlane,
   onToggleAddIntoActiveMesh,
   onAddPrimitive,
   onChangeDrawPrimitive,
+  onChangeDrawOrientation,
   onStartDraw,
   onUpdateMirror,
   onUpdateMirrorLive,
@@ -286,6 +290,27 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             >
               {addIntoActiveMesh ? 'Gabung ke Objek Aktif' : 'Sebagai Objek Baru'}
             </button>
+          </div>
+          <div className="space-y-1.5">
+            <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orientasi gambar</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={drawOrientation === 'camera'}
+                onClick={() => onChangeDrawOrientation('camera')}
+                className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${drawOrientation === 'camera' ? 'bg-amber-500/15 border-amber-400/50 text-amber-100' : 'bg-[#222630] border-white/10 text-slate-300'}`}
+              >
+                By Camera
+              </button>
+              <button
+                type="button"
+                aria-pressed={drawOrientation === 'world'}
+                onClick={() => onChangeDrawOrientation('world')}
+                className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${drawOrientation === 'world' ? 'bg-amber-500/15 border-amber-400/50 text-amber-100' : 'bg-[#222630] border-white/10 text-slate-300'}`}
+              >
+                By World Axis
+              </button>
+            </div>
           </div>
           <button
             type="button"
