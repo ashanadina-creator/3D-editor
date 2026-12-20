@@ -86,7 +86,6 @@ async function initialize() {
 }
 void initialize();
 
-
 export interface DataBlockActions {
   upsert: <T>(input: { id: string; name: string; type: DataBlockType; data: T }) => Promise<DataBlock<T>>;
   remove: (id: string) => Promise<void>;
@@ -159,7 +158,7 @@ export function DataBlockImage({
       },
     }),
     remove: value.remove,
-  })}</>;
+  }));
 }
 
 export function subscribeDataBlocks(listener: Listener) {
