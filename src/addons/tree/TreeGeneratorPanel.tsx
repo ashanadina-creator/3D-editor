@@ -406,6 +406,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         geometryLinks: geoGraph.links,
         geometryNodeBlockId: geoBlockId,
         geometryOutputRole: 'secondary',
+        parentIndex: 0,
         sourceAddonId: TREE_ADDON_ID,
         selectAfter: true,
         toastMessage:

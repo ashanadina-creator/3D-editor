@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
+  Folder,
   GitBranch,
   GitCompareArrows,
   Image,
@@ -38,6 +39,8 @@ import {
   ActiveLoopCutSession,
   BridgeSettings,
   LoopCutSettings,
+  SceneCollection,
+  SceneObject,
   SelectionMode,
   SelectionToolMode,
   SmearSettings,
@@ -47,8 +50,10 @@ import {
   VertexDisplaySettings,
   VertexGroup,
 } from '../engine/types';
+import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
+import { CollectionTreeView } from './CollectionTreeView';
 import { DrawerTab } from './DrawerPanels';
 
 export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete';
@@ -100,6 +105,19 @@ interface BottomDockProps {
   onToggleVertexGroupVisibility: (groupId: string) => void;
   onToggleVertexGroupLock: (groupId: string) => void;
   onAssignSelectedToGroup: (groupId: string) => void;
+  objects: SceneObject[];
+  collections: SceneCollection[];
+  activeObjectId: string | undefined;
+  addonsState: EditorAddonsState;
+  onSelectObject: (id: string) => void;
+  onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
+  onDeleteObjectById: (id: string) => void;
+  onSetObjectParent: (childId: string, parentId: string | undefined) => void;
+  onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
+  onCreateCollection: (name: string, parentCollectionId?: string) => void;
+  onToggleCollectionVisibility: (collectionId: string) => void;
+  onToggleCollectionCollapsed: (collectionId: string) => void;
+  onDeleteCollection: (collectionId: string) => void;
   onChangeTransformMode: (m: TransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
   onToggleAutoSelectBeforeTransform: () => void;
@@ -198,6 +216,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleVertexGroupVisibility,
   onToggleVertexGroupLock,
   onAssignSelectedToGroup,
+  objects,
+  collections,
+  activeObjectId,
+  addonsState,
+  onSelectObject,
+  onUpdateObject,
+  onDeleteObjectById,
+  onSetObjectParent,
+  onMoveObjectToCollection,
+  onCreateCollection,
+  onToggleCollectionVisibility,
+  onToggleCollectionCollapsed,
+  onDeleteCollection,
   onChangeTransformMode,
   onChangeSelectionToolMode,
   onToggleAutoSelectBeforeTransform,
@@ -231,9 +262,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onCancelLoopCut,
   children,
 }) => {
+  const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups'>('collections');
   const [newGroupName, setNewGroupName] = useState('Group');
   const [assignGroupId, setAssignGroupId] = useState('default');
   const [parentGroupId, setParentGroupId] = useState('');
+  const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode === 'vertex';
+  const effectiveCollectionSubTab =
+    canShowVertexGroupSubTab && collectionSubTab === 'vertexGroups'
+      ? 'vertexGroups'
+      : 'collections';
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
   const holdMovedRef = useRef<boolean>(false);
@@ -1039,87 +1076,144 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div></div>
       )}
 
-      {/* Vertex Display Settings Panel (shown on long-press hold on Vert tab) */}
+      {/* Collection & Contextual Vertex Groups Panel */}
       {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-amber-300">
-                Vertex Groups & Tampilan
-              </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    onUpdateVertexDisplay({
-                      constantScreenSize: !vertexDisplay.constantScreenSize,
-                    })
-                  }
-                  className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
-                    vertexDisplay.constantScreenSize
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                      : 'bg-[#262b38] border-white/10 text-slate-300'
+                  onClick={() => setCollectionSubTab('collections')}
+                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
+                    effectiveCollectionSubTab === 'collections'
+                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                      : 'bg-[#262b38] border-white/10 text-slate-300 hover:text-slate-100'
                   }`}
                 >
-                  Ukuran Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                  <Folder className="w-3.5 h-3.5" />
+                  <span>Collection</span>
+                  <span className="text-[10px] opacity-75 font-mono-num">
+                    {collections.length}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
-                  }
-                  className="min-h-[34px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
-                >
-                  Reset
-                </button>
+                {canShowVertexGroupSubTab && (
+                  <button
+                    type="button"
+                    onClick={() => setCollectionSubTab('vertexGroups')}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
+                      effectiveCollectionSubTab === 'vertexGroups'
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                        : 'bg-[#262b38] border-white/10 text-slate-300 hover:text-slate-100'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Vertex Groups</span>
+                    <span className="text-[10px] opacity-75 font-mono-num">
+                      {selectedVertexCount}v
+                    </span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {effectiveCollectionSubTab === 'vertexGroups' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateVertexDisplay({
+                          constantScreenSize: !vertexDisplay.constantScreenSize,
+                        })
+                      }
+                      className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                        vertexDisplay.constantScreenSize
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-[#262b38] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                      }
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
+                    >
+                      Reset
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => onOpenToolSettings(null)}
-                  aria-label="Tutup pengaturan Vertex"
-                  className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                  aria-label="Tutup panel Collection"
+                  className="min-w-[32px] min-h-[32px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-xs text-slate-200">
-              <span className="w-24 shrink-0">Ukuran Vertex</span>
-              <input
-                type="range"
-                min={0.2}
-                max={1.8}
-                step={0.05}
-                value={vertexDisplay.size}
-                onChange={(e) =>
-                  onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
-                }
-                className="touch-slider flex-1"
+
+            {effectiveCollectionSubTab === 'collections' ? (
+              <CollectionTreeView
+                objects={objects}
+                collections={collections}
+                activeObjectId={activeObjectId}
+                addonsState={addonsState}
+                compact
+                onSelectObject={onSelectObject}
+                onUpdateObject={onUpdateObject}
+                onDeleteObject={onDeleteObjectById}
+                onSetObjectParent={onSetObjectParent}
+                onMoveObjectToCollection={onMoveObjectToCollection}
+                onCreateCollection={onCreateCollection}
+                onToggleCollectionVisibility={onToggleCollectionVisibility}
+                onToggleCollectionCollapsed={onToggleCollectionCollapsed}
+                onDeleteCollection={onDeleteCollection}
               />
-              <span className="w-12 text-right font-mono-num">
-                {Math.round(vertexDisplay.size * 100)}%
-              </span>
-            </label>
-            <div className="border-t border-white/10 pt-2 space-y-2">
-              <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-200">Vertex Groups</span><span className="text-[10px] text-slate-400">{selectedVertexCount} vertex dipilih</span></div>
-              <div className="flex gap-2">
-                <input value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} placeholder="Nama group" className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-100" />
-                <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), parentGroupId); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
+            ) : (
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs text-slate-200">
+                  <span className="w-24 shrink-0">Ukuran Vertex</span>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={1.8}
+                    step={0.05}
+                    value={vertexDisplay.size}
+                    onChange={(e) =>
+                      onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
+                    }
+                    className="touch-slider flex-1"
+                  />
+                  <span className="w-12 text-right font-mono-num">
+                    {Math.round(vertexDisplay.size * 100)}%
+                  </span>
+                </label>
+                <div className="border-t border-white/10 pt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-200">Vertex Groups</span><span className="text-[10px] text-slate-400">{selectedVertexCount} vertex dipilih</span></div>
+                  <div className="flex gap-2">
+                    <input value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} placeholder="Nama group" className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-100" />
+                    <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), parentGroupId); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={parentGroupId} onChange={(e) => setParentGroupId(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+                  <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain">
+                    {vertexGroups.map((group) => <div key={group.id} className="flex items-center gap-2 rounded-lg bg-[#11151d] px-2 py-1.5">
+                      <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
+                      <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.parentGroupId ? '↳ ' : ''}{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
+                      {!group.isDefault && <span className="text-[10px] text-slate-500">{group.vertexIds.length} vtx</span>}
+                      <button type="button" onClick={() => onToggleVertexGroupLock(group.id)} aria-label={group.locked ? 'Buka kunci ' + group.name : 'Kunci ' + group.name} aria-pressed={Boolean(group.locked)} title={group.locked ? 'Buka kunci group' : 'Kunci group agar anggotanya tidak berubah'} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.locked ? 'bg-orange-500/20 text-orange-300' : 'bg-white/5 text-slate-500'}`}>{group.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}</button>
+                    </div>)}
+                  </div>
+                  <div className="flex gap-2">
+                    <select value={assignGroupId} onChange={(e) => setAssignGroupId(e.target.value)} className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200">{vertexGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
+                    <button type="button" disabled={selectedVertexCount === 0 || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
+                  </div>
+                  <p className="text-[10px] text-slate-500">Vertex yang belum dimasukkan ke group lain otomatis menjadi anggota Default.</p>
+                </div>
               </div>
-              <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={parentGroupId} onChange={(e) => setParentGroupId(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
-              <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain">
-                {vertexGroups.map((group) => <div key={group.id} className="flex items-center gap-2 rounded-lg bg-[#11151d] px-2 py-1.5">
-                  <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
-                  <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.parentGroupId ? '↳ ' : ''}{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
-                  {!group.isDefault && <span className="text-[10px] text-slate-500">{group.vertexIds.length} vtx</span>}
-                  <button type="button" onClick={() => onToggleVertexGroupLock(group.id)} aria-label={group.locked ? 'Buka kunci ' + group.name : 'Kunci ' + group.name} aria-pressed={Boolean(group.locked)} title={group.locked ? 'Buka kunci group' : 'Kunci group agar anggotanya tidak berubah'} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.locked ? 'bg-orange-500/20 text-orange-300' : 'bg-white/5 text-slate-500'}`}>{group.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}</button>
-                </div>)}
-              </div>
-              <div className="flex gap-2">
-                <select value={assignGroupId} onChange={(e) => setAssignGroupId(e.target.value)} className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200">{vertexGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
-                <button type="button" disabled={selectedVertexCount === 0 || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
-              </div>
-              <p className="text-[10px] text-slate-500">Vertex yang belum dimasukkan ke group lain otomatis menjadi anggota Default.</p>
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -1351,7 +1445,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   label: enabledAddonCount > 0 ? `Add-on · ${enabledAddonCount}` : 'Add-on',
                   icon: <Puzzle className="w-3.5 h-3.5 shrink-0" />,
                 },
-                { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
+                {
+                  id: 'vertex',
+                  label: collections.length > 0 ? `Collection · ${collections.length}` : 'Collection',
+                  icon: <Folder className="w-3.5 h-3.5 shrink-0" />,
+                },
                 { id: 'settings', label: 'Setting', icon: <Settings className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab | 'vertex' | 'geonodes'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {

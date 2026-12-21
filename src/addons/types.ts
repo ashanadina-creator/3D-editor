@@ -45,6 +45,12 @@ export interface AddonObjectPayload {
   geometryLinks?: SceneObject['geometryLinks'];
   geometryNodeBlockId?: SceneObject['geometryNodeBlockId'];
   geometryOutputRole?: SceneObject['geometryOutputRole'];
+  /** Optional explicit parent object ID. */
+  parentId?: string;
+  /** Optional index in the same batchCreateOrUpdateObjects call to use as parent. */
+  parentIndex?: number;
+  /** Optional SceneCollection folder ID. */
+  collectionId?: string;
   /** Optional owning add-on ID persisted on the created/updated SceneObject. */
   sourceAddonId?: string;
   selectAfter?: boolean;

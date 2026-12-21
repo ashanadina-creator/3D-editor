@@ -32,6 +32,7 @@ export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 
 export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
 export type SelectionToolMode = 'single' | 'rectangle' | 'brush';
+export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
 export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'smear';
 export type ShadingMode = 'solid' | 'wireframe' | 'xray';
 export type CameraProjection = 'perspective' | 'orthographic';
@@ -647,6 +648,15 @@ export interface GeometryNodeGraphData {
   label?: string;
 }
 
+export interface SceneCollection {
+  id: string;
+  name: string;
+  visible: boolean;
+  collapsed?: boolean;
+  parentCollectionId?: string;
+  color?: string;
+}
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -676,6 +686,10 @@ export interface SceneObject {
   visible: boolean;
   textureDataUrl?: string;
   vertexGroups?: VertexGroup[];
+  /** Optional parent object ID for scene tree transform & visibility hierarchy. */
+  parentId?: string;
+  /** Optional SceneCollection folder ID organizing this object. */
+  collectionId?: string;
   /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
   sourceAddonId?: string;
 }

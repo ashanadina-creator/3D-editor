@@ -95,7 +95,9 @@ import {
   ReferencePlaneType,
   RigSelection,
   SceneAnimationState,
+  SceneCollection,
   SceneObject,
+  SelectionHighlightMode,
   SelectionMode,
   SelectionToolMode,
   ShadingMode,
@@ -124,6 +126,7 @@ import {
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
 import { evaluateGeometryNodeGraph } from './engine/geometryNodes';
+import { autoHealTreeParentLinks, wouldCreateObjectCycle } from './engine/sceneTree';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
@@ -372,13 +375,15 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as { objects?: SceneObject[] };
-        if (parsed.objects && parsed.objects.length > 0) {
-          return parsed.objects.map((o) => ({
-            ...o,
-            opacity: typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : 1,
-            bumpScale: typeof o.bumpScale === 'number' ? Math.max(0, Math.min(1, o.bumpScale)) : 0.08,
-            origin: o.origin ?? computeMeshOrigin(o.mesh),
-          }));
+        if (Array.isArray(parsed.objects)) {
+          return autoHealTreeParentLinks(
+            parsed.objects.map((o) => ({
+              ...o,
+              opacity: typeof o.opacity === 'number' ? Math.max(0, Math.min(1, o.opacity)) : 1,
+              bumpScale: typeof o.bumpScale === 'number' ? Math.max(0, Math.min(1, o.bumpScale)) : 0.08,
+              origin: o.origin ?? computeMeshOrigin(o.mesh),
+            }))
+          );
         }
       }
     } catch {
@@ -387,7 +392,20 @@ export default function App() {
     return createInitialObjects();
   });
 
-  const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? 'obj-1');
+  const [collections, setCollections] = useState<SceneCollection[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { collections?: SceneCollection[] };
+        if (Array.isArray(parsed.collections)) return parsed.collections;
+      }
+    } catch {
+      // Ignore invalid saved state
+    }
+    return [];
+  });
+
+  const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [pendingTransformMode, setPendingTransformMode] = useState<
@@ -436,6 +454,24 @@ export default function App() {
       // Ignore invalid selection settings
     }
     return true;
+  });
+  const [selectionHighlightMode, setSelectionHighlightMode] = useState<SelectionHighlightMode>(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { selectionHighlightMode?: SelectionHighlightMode };
+        if (
+          parsed.selectionHighlightMode === 'edges' ||
+          parsed.selectionHighlightMode === 'outline' ||
+          parsed.selectionHighlightMode === 'screenOutline'
+        ) {
+          return parsed.selectionHighlightMode;
+        }
+      }
+    } catch {
+      // Ignore invalid selection settings
+    }
+    return 'edges';
   });
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
@@ -666,16 +702,17 @@ export default function App() {
     readAutoSavedProject().then(async (project) => {
       if (cancelled || !project || project.format !== 'zeliya' || !project.state) return;
       const state = project.state;
-      if (Array.isArray(state.objects) && state.objects.length) {
-        setObjects(state.objects);
-        setActiveObjectId(state.activeObjectId || state.objects[0].id);
+      if (Array.isArray(state.objects)) {
+        const healed = autoHealTreeParentLinks(state.objects);
+        setObjects(healed);
+        setActiveObjectId(state.activeObjectId || healed[0]?.id || '');
         if (Array.isArray(state.history) && state.history.length) {
           setHistory(state.history);
           setHistoryIndex(typeof state.historyIndex === 'number'
             ? Math.max(0, Math.min(state.historyIndex, state.history.length - 1))
             : state.history.length - 1);
         } else {
-          setHistory([cloneSceneObjects(state.objects)]);
+          setHistory([cloneSceneObjects(healed)]);
           setHistoryIndex(0);
         }
       }
@@ -814,14 +851,14 @@ export default function App() {
       try {
         localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ objects, armatures, activeArmatureId, sceneAnimation })
+          JSON.stringify({ objects, collections, armatures, activeArmatureId, sceneAnimation })
         );
       } catch {
         // Ignore quota exceeded
       }
     }, 450);
     return () => window.clearTimeout(t);
-  }, [objects, armatures, activeArmatureId, sceneAnimation]);
+  }, [objects, collections, armatures, activeArmatureId, sceneAnimation]);
 
   useEffect(() => {
     try {
@@ -838,12 +875,17 @@ export default function App() {
     try {
       localStorage.setItem(
         SELECTION_SETTINGS_STORAGE_KEY,
-        JSON.stringify({ selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible })
+        JSON.stringify({
+          selectionToolMode,
+          autoSelectBeforeTransform,
+          selectionOnlyVisible,
+          selectionHighlightMode,
+        })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible]);
+  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible, selectionHighlightMode]);
 
   useEffect(() => {
     try {
@@ -1204,17 +1246,34 @@ export default function App() {
   );
 
   const handleLiveMeshChange = useCallback(
-    (objectId: string, newMesh: MeshData, newOrigin?: Vec3) => {
+    (
+      objectId: string,
+      newMesh: MeshData,
+      newOrigin?: Vec3,
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+    ) => {
+      const childMap = childUpdates?.length
+        ? new Map(childUpdates.map((u) => [u.id, u]))
+        : null;
       setObjects((prev) =>
-        prev.map((o) =>
-          o.id === objectId
-            ? {
-                ...o,
-                mesh: newMesh,
-                origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
-              }
-            : o
-        )
+        prev.map((o) => {
+          if (o.id === objectId) {
+            return {
+              ...o,
+              mesh: newMesh,
+              origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
+            };
+          }
+          const cu = childMap?.get(o.id);
+          if (cu) {
+            return {
+              ...o,
+              mesh: cu.mesh,
+              origin: [...cu.origin] as Vec3,
+            };
+          }
+          return o;
+        })
       );
     },
     []
@@ -1226,18 +1285,31 @@ export default function App() {
       _beforeMesh: MeshData,
       afterMesh: MeshData,
       _beforeOrigin?: Vec3,
-      afterOrigin?: Vec3
+      afterOrigin?: Vec3,
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
     ) => {
       if (bridgeSession) setBridgeSession(null);
-      const next = objects.map((o) =>
-        o.id === objectId
-          ? {
-              ...o,
-              mesh: cloneMeshData(afterMesh),
-              origin: afterOrigin ? ([...afterOrigin] as Vec3) : getObjectOrigin(o),
-            }
-          : o
-      );
+      const childMap = childUpdates?.length
+        ? new Map(childUpdates.map((u) => [u.id, u]))
+        : null;
+      const next = objects.map((o) => {
+        if (o.id === objectId) {
+          return {
+            ...o,
+            mesh: cloneMeshData(afterMesh),
+            origin: afterOrigin ? ([...afterOrigin] as Vec3) : getObjectOrigin(o),
+          };
+        }
+        const cu = childMap?.get(o.id);
+        if (cu) {
+          return {
+            ...o,
+            mesh: cloneMeshData(cu.mesh),
+            origin: [...cu.origin] as Vec3,
+          };
+        }
+        return o;
+      });
       pushHistory(next);
     },
     [objects, pushHistory, bridgeSession]
@@ -2523,25 +2595,112 @@ export default function App() {
 
   const handleDeleteObject = useCallback(
     (id: string) => {
-      if (objects.length <= 1) return;
+      const target = objects.find((o) => o.id === id);
+      const fallbackParentId = target?.parentId;
       const next = objects
         .filter((o) => o.id !== id)
         .map((o) => {
-          const sw = getShrinkwrapConfig(o);
-          if (sw.targetObjectId === id) {
-            return { ...o, shrinkwrap: { ...sw, targetObjectId: null } };
+          let updated = o;
+          if (updated.parentId === id) {
+            updated = {
+              ...updated,
+              parentId:
+                fallbackParentId && fallbackParentId !== updated.id
+                  ? fallbackParentId
+                  : undefined,
+            };
           }
-          return o;
+          const sw = getShrinkwrapConfig(updated);
+          if (sw.targetObjectId === id) {
+            updated = { ...updated, shrinkwrap: { ...sw, targetObjectId: null } };
+          }
+          return updated;
         });
       pushHistory(next);
       if (activeObjectId === id) {
-        setActiveObjectId(next[0].id);
+        setActiveObjectId(next[0]?.id ?? '');
         setSelectedVerts([]);
         setSelectedEdges([]);
         setSelectedFaces([]);
       }
+      if (target) {
+        showToast(next.length === 0 ? `"${target.name}" dihapus (scene kosong)` : `"${target.name}" dihapus`);
+      }
     },
-    [objects, activeObjectId, pushHistory]
+    [objects, activeObjectId, pushHistory, showToast]
+  );
+
+  const handleSetObjectParent = useCallback(
+    (childId: string, parentId: string | undefined) => {
+      if (wouldCreateObjectCycle(objects, childId, parentId)) {
+        showToast('Tidak bisa menjadikan child sebagai parent (mencegah loop)');
+        return;
+      }
+      const next = objects.map((o) =>
+        o.id === childId ? { ...o, parentId } : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleMoveObjectToCollection = useCallback(
+    (objectId: string, collectionId: string | undefined) => {
+      const next = objects.map((o) =>
+        o.id === objectId ? { ...o, collectionId } : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleCreateCollection = useCallback(
+    (name: string, parentCollectionId?: string) => {
+      const col: SceneCollection = {
+        id: `col-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name,
+        visible: true,
+        collapsed: false,
+        parentCollectionId: parentCollectionId || undefined,
+      };
+      setCollections((prev) => [...prev, col]);
+      showToast(`Collection "${name}" dibuat`);
+    },
+    [showToast]
+  );
+
+  const handleToggleCollectionVisibility = useCallback((collectionId: string) => {
+    setCollections((prev) =>
+      prev.map((c) => (c.id === collectionId ? { ...c, visible: !c.visible } : c))
+    );
+  }, []);
+
+  const handleToggleCollectionCollapsed = useCallback((collectionId: string) => {
+    setCollections((prev) =>
+      prev.map((c) => (c.id === collectionId ? { ...c, collapsed: !c.collapsed } : c))
+    );
+  }, []);
+
+  const handleDeleteCollection = useCallback(
+    (collectionId: string) => {
+      const target = collections.find((c) => c.id === collectionId);
+      setCollections((prev) =>
+        prev
+          .filter((c) => c.id !== collectionId)
+          .map((c) =>
+            c.parentCollectionId === collectionId
+              ? { ...c, parentCollectionId: target?.parentCollectionId }
+              : c
+          )
+      );
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.collectionId === collectionId ? { ...o, collectionId: undefined } : o
+        )
+      );
+      if (target) showToast(`Collection "${target.name}" dihapus (objek dipindah ke Root)`);
+    },
+    [collections, showToast]
   );
 
   const handleAutoUnwrap = useCallback(() => {
@@ -3524,6 +3683,7 @@ export default function App() {
     setLoopCutPickMode(false);
     setEditMirrorPlane(false);
     setPaintSettings((ps) => ({ ...ps, enabled: false }));
+    setCollections([]);
     pushHistory(init);
     setActiveObjectId(init[0].id);
     setSelectedVerts([]);
@@ -3761,6 +3921,13 @@ export default function App() {
       const existing = existingIdx >= 0 ? nextObjects[existingIdx] : undefined;
       const baseColor = payload.color ?? existing?.color ?? '#ffffff';
 
+      const resolvedParentId =
+        payload.parentId !== undefined
+          ? payload.parentId
+          : payload.parentIndex !== undefined && payload.parentIndex >= 0 && payload.parentIndex < resultIds.length
+          ? resultIds[payload.parentIndex]
+          : undefined;
+
       if (existing) {
         const updated: SceneObject = {
           ...existing,
@@ -3778,6 +3945,8 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(resolvedParentId && resolvedParentId !== existing.id ? { parentId: resolvedParentId } : {}),
+          ...(payload.collectionId !== undefined ? { collectionId: payload.collectionId } : {}),
           ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
         };
         nextObjects = nextObjects.map((o, i) => (i === existingIdx ? updated : o));
@@ -3800,6 +3969,8 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(resolvedParentId && resolvedParentId !== newId ? { parentId: resolvedParentId } : {}),
+          ...(payload.collectionId !== undefined ? { collectionId: payload.collectionId } : {}),
           ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
           opacity: 1,
           mirror: createDefaultMirror(),
@@ -3986,6 +4157,8 @@ export default function App() {
           drawModeType={drawModeType}
           drawPrimitiveType={drawPrimitiveType}
           fpsVisible={fpsVisible}
+          collections={collections}
+          selectionHighlightMode={selectionHighlightMode}
           onDrawSequenceStepChange={setDrawSequenceStep}
           bevelGesturePhase={bevelGesturePhase}
           onBevelPinchUpdate={handleBevelPinchUpdate}
@@ -4206,7 +4379,7 @@ export default function App() {
         refCount={referenceImages.length}
         hasSelection={hasSelection}
         deleteBrushMode={deleteBrushMode}
-        canDeleteObject={objects.length > 1 && Boolean(activeObject)}
+        canDeleteObject={Boolean(activeObject)}
         openToolSettings={openToolSettings}
         bridgeSession={bridgeSession}
         bridgeSettings={bridgeSettings}
@@ -4277,6 +4450,24 @@ export default function App() {
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
           showToast(assignableIds.length === selectedVerts.length ? 'Vertex dipindahkan ke group' : 'Sebagian vertex dilewati karena group terkunci');
         }}
+        objects={objects}
+        collections={collections}
+        activeObjectId={activeObject?.id}
+        addonsState={addonsState}
+        onSelectObject={(id) => {
+          setActiveObjectId(id);
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        }}
+        onUpdateObject={handleUpdateObject}
+        onDeleteObjectById={handleDeleteObject}
+        onSetObjectParent={handleSetObjectParent}
+        onMoveObjectToCollection={handleMoveObjectToCollection}
+        onCreateCollection={handleCreateCollection}
+        onToggleCollectionVisibility={handleToggleCollectionVisibility}
+        onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
+        onDeleteCollection={handleDeleteCollection}
         onChangeTransformMode={handleChangeTransformMode}
         onChangeSelectionToolMode={(mode) => {
           const nextMode = mode === selectionToolMode && mode !== 'single' ? 'single' : mode;
@@ -4399,6 +4590,13 @@ export default function App() {
             onUpdateObject={handleUpdateObject}
             onDeleteObject={handleDeleteObject}
             onResetScene={handleResetScene}
+            collections={collections}
+            onSetObjectParent={handleSetObjectParent}
+            onMoveObjectToCollection={handleMoveObjectToCollection}
+            onCreateCollection={handleCreateCollection}
+            onToggleCollectionVisibility={handleToggleCollectionVisibility}
+            onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
+            onDeleteCollection={handleDeleteCollection}
             vertexDisplay={vertexDisplay}
             onUpdateVertexDisplay={(patch) =>
               setVertexDisplay((prev) => ({ ...prev, ...patch }))
@@ -4463,6 +4661,8 @@ export default function App() {
             onSetAddonGuidedStep={setAddonGuidedStep}
             fpsVisible={fpsVisible}
             onToggleFps={() => setFpsVisible((visible) => !visible)}
+            selectionHighlightMode={selectionHighlightMode}
+            onChangeSelectionHighlightMode={setSelectionHighlightMode}
           />
         )}
       </BottomDock>

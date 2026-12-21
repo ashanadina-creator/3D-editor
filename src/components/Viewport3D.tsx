@@ -64,7 +64,9 @@ import {
   ReferenceDisplayMode,
   ReferenceView,
   RigSelection,
+  SceneCollection,
   SceneObject,
+  SelectionHighlightMode,
   SelectionMode,
   SelectionToolMode,
   ShadingMode,
@@ -73,6 +75,99 @@ import {
   Vec3,
   VertexDisplaySettings,
 } from '../engine/types';
+import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
+
+interface SilhouetteEdgeEntry {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  mx: number; my: number; mz: number;
+  n1x: number; n1y: number; n1z: number;
+  hasN2: boolean;
+  n2x: number; n2y: number; n2z: number;
+}
+
+/**
+ * Extracts unique welded edges (by quantized 3D position) with adjacent face normals
+ * so flat-shaded meshes like cubes share edges properly and yield exact camera silhouettes.
+ */
+function buildSilhouetteEdgeData(geo: THREE.BufferGeometry): SilhouetteEdgeEntry[] {
+  const posAttr = geo.getAttribute('position');
+  if (!posAttr || posAttr.count < 3) return [];
+  const index = geo.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(posAttr.count / 3);
+  if (triCount <= 0) return [];
+
+  const q = (n: number) => Math.round(n * 10000);
+  const posKeyToId = new Map<string, number>();
+  const uniquePos: [number, number, number][] = [];
+  const vertToUnique = (vi: number): number => {
+    const x = posAttr.getX(vi);
+    const y = posAttr.getY(vi);
+    const z = posAttr.getZ(vi);
+    const k = `${q(x)},${q(y)},${q(z)}`;
+    let id = posKeyToId.get(k);
+    if (id === undefined) {
+      id = uniquePos.length;
+      posKeyToId.set(k, id);
+      uniquePos.push([x, y, z]);
+    }
+    return id;
+  };
+
+  const edges = new Map<string, SilhouetteEdgeEntry>();
+  const addEdge = (uA: number, uB: number, nx: number, ny: number, nz: number) => {
+    if (uA === uB) return;
+    const min = uA < uB ? uA : uB;
+    const max = uA < uB ? uB : uA;
+    const key = `${min}:${max}`;
+    const existing = edges.get(key);
+    if (!existing) {
+      const a = uniquePos[min];
+      const b = uniquePos[max];
+      edges.set(key, {
+        ax: a[0], ay: a[1], az: a[2],
+        bx: b[0], by: b[1], bz: b[2],
+        mx: (a[0] + b[0]) * 0.5,
+        my: (a[1] + b[1]) * 0.5,
+        mz: (a[2] + b[2]) * 0.5,
+        n1x: nx, n1y: ny, n1z: nz,
+        hasN2: false,
+        n2x: 0, n2y: 0, n2z: 0,
+      });
+    } else if (!existing.hasN2) {
+      existing.hasN2 = true;
+      existing.n2x = nx;
+      existing.n2y = ny;
+      existing.n2z = nz;
+    }
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+    const u0 = vertToUnique(i0);
+    const u1 = vertToUnique(i1);
+    const u2 = vertToUnique(i2);
+    if (u0 === u1 || u1 === u2 || u2 === u0) continue;
+    const a = uniquePos[u0];
+    const b = uniquePos[u1];
+    const c = uniquePos[u2];
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+    const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-9) continue;
+    const unx = nx / len, uny = ny / len, unz = nz / len;
+    addEdge(u0, u1, unx, uny, unz);
+    addEdge(u1, u2, unx, uny, unz);
+    addEdge(u2, u0, unx, uny, unz);
+  }
+
+  return Array.from(edges.values());
+}
 
 export type CameraPreset = 'persp' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 
@@ -89,9 +184,11 @@ export interface Viewport3DHandle {
 
 interface Viewport3DProps {
   objects: SceneObject[];
+  collections?: SceneCollection[];
   activeObjectId: string;
   selectionMode: SelectionMode;
   selectionToolMode: SelectionToolMode;
+  selectionHighlightMode?: SelectionHighlightMode;
   selectionOnlyVisible: boolean;
   deleteBrushMode: boolean;
   transformMode: TransformMode;
@@ -127,13 +224,19 @@ interface Viewport3DProps {
   onUpdateSelection: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
   onBrushDelete: (verts: number[], edges: EdgeKey[], faces: number[]) => void;
   onPickLoopCutEdge: (edgeKey: EdgeKey) => void;
-  onLiveMeshChange: (objectId: string, newMesh: MeshData, newOrigin?: Vec3) => void;
+  onLiveMeshChange: (
+    objectId: string,
+    newMesh: MeshData,
+    newOrigin?: Vec3,
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+  ) => void;
   onCommitMeshTransform: (
     objectId: string,
     beforeMesh: MeshData,
     afterMesh: MeshData,
     beforeOrigin?: Vec3,
-    afterOrigin?: Vec3
+    afterOrigin?: Vec3,
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
   ) => void;
   onLiveMirrorOffset: (objectId: string, offset: [number, number, number]) => void;
   onCommitMirrorOffset: (
@@ -408,6 +511,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       updateVertexInstances: (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
       ) => void;
+      updateSelectionOutline: (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => void;
+      silhouetteState: {
+        line: LineSegments2;
+        edges: SilhouetteEdgeEntry[];
+        lastCamKey: string;
+      } | null;
+      screenOutlineTargetMesh: THREE.Mesh | null;
       isSoftwareGl: boolean;
       cameraAnim: { active: boolean; pos: THREE.Vector3; target: THREE.Vector3 };
       activeHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
@@ -485,6 +597,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rigIkId?: string | null;
         startPrePoseWorldQuatInv?: THREE.Quaternion;
         startBonePosePos?: Vec3;
+        descendantStarts?: { id: string; startMesh: MeshData; startOrigin: Vec3 }[];
+        latestChildUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[];
       };
     } | null>(null);
 
@@ -876,7 +990,66 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
           runtimeRef.current?.syncReferenceVisibility();
           runtime.updateVertexInstances(cam);
+          runtime.updateSelectionOutline(cam);
           renderer.render(scene, cam);
+          if (
+            runtime.screenOutlineTargetMesh &&
+            propsRef.current.selectionHighlightMode === 'screenOutline' &&
+            propsRef.current.selectionMode === 'object' &&
+            propsRef.current.transformMode !== 'smear'
+          ) {
+            const srcMesh = runtime.screenOutlineTargetMesh;
+            renderer.getDrawingBufferSize(_drawBufSize);
+            const dw = Math.max(1, Math.floor(_drawBufSize.x));
+            const dh = Math.max(1, Math.floor(_drawBufSize.y));
+            if (outlineMaskTarget.width !== dw || outlineMaskTarget.height !== dh) {
+              outlineMaskTarget.setSize(dw, dh);
+            }
+            outlineQuadMat.uniforms.uTexelSize.value.set(1 / dw, 1 / dh);
+
+            // Mirror world matrix & geometry (supports animated objects without cloning geometry)
+            srcMesh.updateWorldMatrix(true, false);
+            outlineMaskMesh.geometry = srcMesh.geometry;
+            outlineMaskMesh.matrixAutoUpdate = false;
+            outlineMaskMesh.matrix.copy(srcMesh.matrixWorld);
+            outlineMaskMesh.matrixWorld.copy(srcMesh.matrixWorld);
+            outlineMaskMesh.matrixWorldNeedsUpdate = false;
+
+            // Respect alpha cutout textures (e.g. PNG leaf cards) when present
+            const srcMat = srcMesh.material as THREE.MeshStandardMaterial | undefined;
+            const useAlphaCutout = Boolean(
+              srcMat && !Array.isArray(srcMat) && srcMat.alphaTest > 0 && (srcMat.map || srcMat.alphaMap)
+            );
+            const nextMap = useAlphaCutout && srcMat ? (srcMat.map ?? null) : null;
+            const nextAlphaMap = useAlphaCutout && srcMat ? (srcMat.alphaMap ?? null) : null;
+            const nextAlphaTest = useAlphaCutout && srcMat ? srcMat.alphaTest : 0;
+            if (
+              outlineMaskMat.map !== nextMap ||
+              outlineMaskMat.alphaMap !== nextAlphaMap ||
+              outlineMaskMat.alphaTest !== nextAlphaTest
+            ) {
+              outlineMaskMat.map = nextMap;
+              outlineMaskMat.alphaMap = nextAlphaMap;
+              outlineMaskMat.alphaTest = nextAlphaTest;
+              outlineMaskMat.needsUpdate = true;
+            }
+
+            const prevTarget = renderer.getRenderTarget();
+            const prevAutoClear = renderer.autoClear;
+            const prevClearColor = renderer.getClearColor(_tmpClearColor);
+            const prevClearAlpha = renderer.getClearAlpha();
+
+            renderer.setRenderTarget(outlineMaskTarget);
+            renderer.setClearColor(0x000000, 0);
+            renderer.clear(true, true, false);
+            renderer.render(outlineMaskScene, cam);
+
+            renderer.setRenderTarget(prevTarget);
+            renderer.setClearColor(prevClearColor, prevClearAlpha);
+            renderer.autoClear = false;
+            renderer.render(outlineQuadScene, outlineQuadCam);
+            renderer.autoClear = prevAutoClear;
+          }
           fpsFrameCount += 1;
           const fpsNow = performance.now();
           if (fpsNow - fpsWindowStart >= 500) {
@@ -949,6 +1122,138 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
         inst.instanceMatrix.needsUpdate = true;
       };
+
+      const updateSelectionOutline = (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => {
+        const rt = runtimeRef.current;
+        const st = rt?.silhouetteState;
+        if (!st || st.edges.length === 0) return;
+        const isOrtho = cam instanceof THREE.OrthographicCamera;
+        const cp = cam.position;
+        const cq = cam.quaternion;
+        const key = `${isOrtho ? 'O' : 'P'}|${cp.x.toFixed(3)},${cp.y.toFixed(3)},${cp.z.toFixed(3)}|${cq.x.toFixed(3)},${cq.y.toFixed(3)},${cq.z.toFixed(3)},${cq.w.toFixed(3)}`;
+        if (st.lastCamKey === key) return;
+        st.lastCamKey = key;
+
+        cam.getWorldDirection(_vec3B); // points INTO scene
+        const orthoVx = -_vec3B.x;
+        const orthoVy = -_vec3B.y;
+        const orthoVz = -_vec3B.z;
+
+        const positions: number[] = [];
+        for (let i = 0; i < st.edges.length; i++) {
+          const e = st.edges[i];
+          let vx: number, vy: number, vz: number, bias: number;
+          if (isOrtho) {
+            vx = orthoVx; vy = orthoVy; vz = orthoVz;
+            bias = 0.004;
+          } else {
+            const dx = cp.x - e.mx;
+            const dy = cp.y - e.my;
+            const dz = cp.z - e.mz;
+            const dist = Math.hypot(dx, dy, dz) || 1;
+            vx = dx / dist; vy = dy / dist; vz = dz / dist;
+            bias = Math.min(0.014, Math.max(0.002, dist * 0.0018));
+          }
+          let include = !e.hasN2; // Always include open border edges (e.g. leaf cards/planes)
+          if (!include) {
+            const d1 = e.n1x * vx + e.n1y * vy + e.n1z * vz;
+            const d2 = e.n2x * vx + e.n2y * vy + e.n2z * vz;
+            // Include silhouette edges where one adjacent face points toward camera & the other away
+            include = d1 * d2 <= 0;
+          }
+          if (include) {
+            const bx = vx * bias, by = vy * bias, bz = vz * bias;
+            positions.push(
+              e.ax + bx, e.ay + by, e.az + bz,
+              e.bx + bx, e.by + by, e.bz + bz
+            );
+          }
+        }
+        const geo = st.line.geometry as LineSegmentsGeometry;
+        if (positions.length === 0) {
+          st.line.visible = false;
+        } else {
+          geo.setPositions(positions);
+          st.line.computeLineDistances();
+          st.line.visible = true;
+        }
+      };
+
+      // Offscreen silhouette mask & fullscreen anti-aliased outline pass (Blender-style Screen-Space Outline)
+      const _drawBufSize = new THREE.Vector2(1, 1);
+      const _tmpClearColor = new THREE.Color();
+      const outlineMaskTarget = new THREE.WebGLRenderTarget(1, 1, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      const outlineMaskScene = new THREE.Scene();
+      const outlineMaskMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+      });
+      const outlineMaskMesh = new THREE.Mesh(new THREE.BufferGeometry(), outlineMaskMat);
+      outlineMaskMesh.frustumCulled = false;
+      outlineMaskScene.add(outlineMaskMesh);
+
+      const outlineQuadScene = new THREE.Scene();
+      const outlineQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const outlineQuadGeo = new THREE.PlaneGeometry(2, 2);
+      const outlineQuadMat = new THREE.ShaderMaterial({
+        uniforms: {
+          tMask: { value: outlineMaskTarget.texture },
+          uTexelSize: { value: new THREE.Vector2(1, 1) },
+          uColor: { value: new THREE.Color(0xffa21a) },
+          uThickness: { value: 2.2 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tMask;
+          uniform vec2 uTexelSize;
+          uniform vec3 uColor;
+          uniform float uThickness;
+          varying vec2 vUv;
+
+          void main() {
+            float center = texture2D(tMask, vUv).a;
+            if (center > 0.45) discard;
+
+            float maxHit = 0.0;
+            // 12 radial directions at outer radius + 8 at half radius for crisp, gap-free corners
+            for (int i = 0; i < 12; i++) {
+              float angle = float(i) * 0.5235987756; // 2*PI / 12
+              vec2 dir = vec2(cos(angle), sin(angle));
+              float sOuter = texture2D(tMask, vUv + dir * uTexelSize * uThickness).a;
+              maxHit = max(maxHit, sOuter);
+              if (i < 8) {
+                float aInner = float(i) * 0.7853981634; // 2*PI / 8
+                vec2 dirInner = vec2(cos(aInner), sin(aInner));
+                float sInner = texture2D(tMask, vUv + dirInner * uTexelSize * (uThickness * 0.5)).a;
+                maxHit = max(maxHit, sInner);
+              }
+            }
+            float alpha = smoothstep(0.08, 0.5, maxHit);
+            if (alpha <= 0.01) discard;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const outlineQuad = new THREE.Mesh(outlineQuadGeo, outlineQuadMat);
+      outlineQuad.frustumCulled = false;
+      outlineQuadScene.add(outlineQuad);
 
       const runtime = {
         renderer,
@@ -1296,6 +1601,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         vertIdByInstance: [] as number[],
         vertRenderMeta: [] as { x: number; y: number; z: number; baseMul: number }[],
         lastVertDisplayKey: '',
+        updateSelectionOutline,
+        silhouetteState: null as {
+          line: LineSegments2;
+          edges: SilhouetteEdgeEntry[];
+          lastCamKey: string;
+        } | null,
+        screenOutlineTargetMesh: null as THREE.Mesh | null,
         texCache: new Map(),
         paintCanvases: new Map(),
         paintState: {
@@ -1351,6 +1663,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rigIkId: null as string | null,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
+          descendantStarts: undefined as
+            | { id: string; startMesh: MeshData; startOrigin: Vec3 }[]
+            | undefined,
+          latestChildUpdates: undefined as
+            | { id: string; mesh: MeshData; origin: Vec3 }[]
+            | undefined,
         },
         resetDrawState: () => {},
       };
@@ -1484,6 +1802,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigIkId: null,
                     startPrePoseWorldQuatInv: prePoseWorldQuat.invert(),
                     startBonePosePos: [...bone.posePosition] as Vec3,
+                    descendantStarts: undefined,
+                    latestChildUpdates: undefined,
                   };
                   return;
                 }
@@ -1520,6 +1840,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigIkId: ik.id,
                     startPrePoseWorldQuatInv: new THREE.Quaternion(),
                     startBonePosePos: [0, 0, 0],
+                    descendantStarts: undefined,
+                    latestChildUpdates: undefined,
                   };
                   return;
                 }
@@ -1565,6 +1887,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigIkId: null,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
+              descendantStarts: undefined,
+              latestChildUpdates: undefined,
             };
             return;
           }
@@ -1635,6 +1959,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigIkId: null,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
+              descendantStarts: undefined,
+              latestChildUpdates: undefined,
             };
           } else {
             const affected = getSelectedVertexIds(
@@ -1645,6 +1971,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               p.selectedFaces
             );
             if (affected.length === 0) return;
+
+            const descendantStarts = isObjectTransform
+              ? Array.from(getDescendantObjectIds(p.objects, obj.id))
+                  .map((descId) => p.objects.find((o) => o.id === descId))
+                  .filter((o): o is SceneObject => Boolean(o))
+                  .map((desc) => ({
+                    id: desc.id,
+                    startMesh: cloneMeshData(desc.mesh),
+                    startOrigin: [...getObjectOrigin(desc)] as Vec3,
+                  }))
+              : [];
 
             anchor.updateMatrixWorld();
             const snap = cloneMeshData(obj.mesh);
@@ -1701,6 +2038,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigIkId: null,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
+              descendantStarts,
+              latestChildUpdates: undefined,
             };
           }
         } else {
@@ -1747,7 +2086,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 ds.beforeDragMesh,
                 ds.latestMesh,
                 ds.beforeOrigin ?? undefined,
-                ds.latestOrigin ?? undefined
+                ds.latestOrigin ?? undefined,
+                ds.latestChildUpdates
               );
             }
           }
@@ -1758,6 +2098,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.moved = false;
           runtime.dragState.beforeDragMesh = null;
           runtime.dragState.startMesh = null;
+          runtime.dragState.descendantStarts = undefined;
+          runtime.dragState.latestChildUpdates = undefined;
           runtime.dragState.beforeOrigin = null;
           runtime.dragState.latestOrigin = null;
           runtime.dragState.latestMesh = null;
@@ -1903,11 +2245,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.latestOrigin = [_vec3A.x, _vec3A.y, _vec3A.z];
         }
 
+        let childUpdates: { id: string; mesh: MeshData; origin: Vec3 }[] | undefined;
+        if (ds.isObjectTransform && ds.descendantStarts && ds.descendantStarts.length > 0) {
+          childUpdates = ds.descendantStarts.map((desc) => {
+            const cMesh = cloneMeshData(desc.startMesh);
+            for (const cv of cMesh.vertices) {
+              _vec3A.set(cv.pos[0], cv.pos[1], cv.pos[2]).applyMatrix4(_mat4A);
+              cv.pos = [_vec3A.x, _vec3A.y, _vec3A.z];
+            }
+            _vec3A
+              .set(desc.startOrigin[0], desc.startOrigin[1], desc.startOrigin[2])
+              .applyMatrix4(_mat4A);
+            return {
+              id: desc.id,
+              mesh: cMesh,
+              origin: [_vec3A.x, _vec3A.y, _vec3A.z] as Vec3,
+            };
+          });
+          ds.latestChildUpdates = childUpdates;
+        }
+
         ds.latestMesh = nextMesh;
         propsRef.current.onLiveMeshChange(
           ds.objectId,
           nextMesh,
-          ds.latestOrigin ?? undefined
+          ds.latestOrigin ?? undefined,
+          childUpdates
         );
         requestRender();
       });
@@ -2161,8 +2524,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const rectHeight = canvasRect.height;
 
         if (p.selectionMode === 'object') {
+          const objById = new Map(p.objects.map((o) => [o.id, o]));
+          const colById = new Map((p.collections ?? []).map((c) => [c.id, c]));
           for (const obj of p.objects) {
-            if (!obj.visible) continue;
+            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
             const projectedVerts = obj.mesh.vertices
               .map((vertex) => project(vertex.pos))
               .filter((point): point is { x: number; y: number } => point !== null);
@@ -3440,6 +3805,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         circleOutlineGeom.dispose();
         baseFillMat.dispose();
         baseLineMat.dispose();
+        outlineMaskTarget.dispose();
+        outlineMaskMat.dispose();
+        outlineQuadGeo.dispose();
+        outlineQuadMat.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
@@ -3493,9 +3862,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.vertInstanced = null;
       rt.vertRenderMeta = [];
       rt.lastVertDisplayKey = '';
+      rt.silhouetteState = null;
+      rt.screenOutlineTargetMesh = null;
+
+      const objectsById = new Map(props.objects.map((o) => [o.id, o]));
+      const collectionsById = new Map((props.collections ?? []).map((c) => [c.id, c]));
 
       for (const obj of props.objects) {
-        if (!obj.visible) continue;
+        if (!isObjectEffectivelyVisible(obj, objectsById, collectionsById)) continue;
         const isActive = obj.id === props.activeObjectId;
 
         const namedGroups = (obj.vertexGroups ?? []).filter((group) => !group.isDefault);
@@ -3945,35 +4319,62 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
-        // Object Mode selection outline: keep selection unmistakable without changing
-        // the object's material or interfering with edit-mode component overlays.
+        // Object Mode selection highlight: full EdgesGeometry, camera silhouette edges, or full screen-space post-process outline.
         if (
           isActive &&
           props.selectionMode === 'object' &&
           obj.visible &&
           props.transformMode !== 'smear'
         ) {
-          const outlineGeometry = new THREE.EdgesGeometry(displayBuilt.solidGeo, 1);
-          const outlinePositions = outlineGeometry.getAttribute('position');
-          if (outlinePositions && outlinePositions.count > 0) {
-            const wideGeometry = new LineSegmentsGeometry();
-            wideGeometry.setPositions(Array.from(outlinePositions.array as ArrayLike<number>));
+          if (props.selectionHighlightMode === 'screenOutline') {
+            rt.screenOutlineTargetMesh = activeDisplayMesh;
+          } else {
             const viewportSize = rt.renderer.getSize(new THREE.Vector2());
             const outlineMaterial = new LineMaterial({
               color: 0xffa21a,
-              linewidth: 2.5,
+              linewidth: props.selectionHighlightMode === 'outline' ? 3 : 2.5,
               transparent: true,
               opacity: 1,
               depthTest: props.shadingMode !== 'xray',
               depthWrite: false,
             });
             outlineMaterial.resolution.set(viewportSize.x, viewportSize.y);
-            const outline = new LineSegments2(wideGeometry, outlineMaterial);
-            outline.computeLineDistances();
-            outline.renderOrder = 7;
-            rt.overlayGroup.add(outline);
+
+            if (props.selectionHighlightMode === 'outline') {
+              const silEdges = buildSilhouetteEdgeData(displayBuilt.solidGeo);
+              if (silEdges.length > 0) {
+                const wideGeometry = new LineSegmentsGeometry();
+                wideGeometry.setPositions([0, 0, 0, 0, 0, 0]);
+                const outline = new LineSegments2(wideGeometry, outlineMaterial);
+                outline.visible = false;
+                outline.frustumCulled = false;
+                outline.renderOrder = 7;
+                rt.overlayGroup.add(outline);
+                rt.silhouetteState = {
+                  line: outline,
+                  edges: silEdges,
+                  lastCamKey: '',
+                };
+                rt.updateSelectionOutline(rt.activeCamera);
+              } else {
+                outlineMaterial.dispose();
+              }
+            } else {
+              const outlineGeometry = new THREE.EdgesGeometry(displayBuilt.solidGeo, 1);
+              const outlinePositions = outlineGeometry.getAttribute('position');
+              if (outlinePositions && outlinePositions.count > 0) {
+                const wideGeometry = new LineSegmentsGeometry();
+                wideGeometry.setPositions(Array.from(outlinePositions.array as ArrayLike<number>));
+                const outline = new LineSegments2(wideGeometry, outlineMaterial);
+                outline.computeLineDistances();
+                outline.renderOrder = 7;
+                rt.overlayGroup.add(outline);
+              } else {
+                outlineMaterial.dispose();
+              }
+              outlineGeometry.dispose();
+            }
           }
-          outlineGeometry.dispose();
         }
 
         // Active Object Overlays (Selected Faces, Selected Edges, Vertices, Mirror Guide)
@@ -4322,8 +4723,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.requestRender();
     }, [
       props.objects,
+      props.collections,
       props.activeObjectId,
       props.selectionMode,
+      props.selectionHighlightMode,
       props.transformMode,
       props.shadingMode,
       props.editMirrorPlane,

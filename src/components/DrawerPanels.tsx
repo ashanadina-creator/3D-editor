@@ -34,7 +34,9 @@ import {
   ReferenceView,
   RigSelection,
   SceneAnimationState,
+  SceneCollection,
   SceneObject,
+  SelectionHighlightMode,
   ShrinkwrapModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
@@ -42,11 +44,10 @@ import {
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
 import { AddonsPanel } from './AddonsPanel';
+import { CollectionTreeView } from './CollectionTreeView';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
-import { getAddonLabel, isAddonEnabled } from '../addons/registry';
-import { resolveObjectAddonId } from '../engine/geometryNodes';
 
 export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
 
@@ -94,6 +95,13 @@ interface DrawerPanelsProps {
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
   onResetScene: () => void;
+  collections: SceneCollection[];
+  onSetObjectParent: (childId: string, parentId: string | undefined) => void;
+  onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
+  onCreateCollection: (name: string, parentCollectionId?: string) => void;
+  onToggleCollectionVisibility: (collectionId: string) => void;
+  onToggleCollectionCollapsed: (collectionId: string) => void;
+  onDeleteCollection: (collectionId: string) => void;
   vertexDisplay: VertexDisplaySettings;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
   armatures: ArmatureData[];
@@ -149,6 +157,8 @@ interface DrawerPanelsProps {
   onSetAddonGuidedStep: (step: AddonGuidedStep | null) => void;
   fpsVisible: boolean;
   onToggleFps: () => void;
+  selectionHighlightMode: SelectionHighlightMode;
+  onChangeSelectionHighlightMode: (mode: SelectionHighlightMode) => void;
 }
 
 const COLOR_SWATCHES = [
@@ -214,6 +224,13 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdateObject,
   onDeleteObject,
   onResetScene,
+  collections,
+  onSetObjectParent,
+  onMoveObjectToCollection,
+  onCreateCollection,
+  onToggleCollectionVisibility,
+  onToggleCollectionCollapsed,
+  onDeleteCollection,
   vertexDisplay,
   onUpdateVertexDisplay,
   armatures,
@@ -269,6 +286,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onSetAddonGuidedStep,
   fpsVisible,
   onToggleFps,
+  selectionHighlightMode,
+  onChangeSelectionHighlightMode,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
@@ -1465,79 +1484,21 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            {objects.map((obj) => {
-              const isSel = activeObject?.id === obj.id;
-              const ownerAddonId = resolveObjectAddonId(obj);
-              const ownerAddonEnabled = isAddonEnabled(addonsState, ownerAddonId);
-              return (
-                <div
-                  key={obj.id}
-                  className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
-                    isSel
-                      ? 'bg-amber-500/15 border-amber-500/40'
-                      : 'bg-[#222630] border-white/10'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectObject(obj.id)}
-                    className="flex-1 text-left min-h-[36px] flex items-center gap-2 min-w-0"
-                  >
-                    <span
-                      className="w-3.5 h-3.5 rounded-sm shrink-0 border border-white/20"
-                      style={{ backgroundColor: obj.color }}
-                    />
-                    <span className="text-xs font-semibold text-slate-100 truncate">
-                      {obj.name}
-                    </span>
-                    {ownerAddonId && (
-                      <span
-                        title={`Dibuat oleh add-on: ${getAddonLabel(ownerAddonId)}${
-                          ownerAddonEnabled ? '' : ' (Nonaktif)'
-                        }`}
-                        className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border ${
-                          ownerAddonEnabled
-                            ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
-                            : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
-                        }`}
-                      >
-                        <Puzzle className="w-2.5 h-2.5" />
-                      </span>
-                    )}
-                    <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
-                      {obj.mesh.vertices.length}v · {obj.mesh.faces.length}f
-                    </span>
-                  </button>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateObject(obj.id, { visible: !obj.visible })
-                      }
-                      className="min-w-[36px] min-h-[36px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center"
-                    >
-                      {obj.visible ? (
-                        <Eye className="w-4 h-4" />
-                      ) : (
-                        <EyeOff className="w-4 h-4 text-slate-500" />
-                      )}
-                    </button>
-                    {objects.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteObject(obj.id)}
-                        className="min-w-[36px] min-h-[36px] rounded-lg bg-red-500/15 text-red-300 flex items-center justify-center"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <CollectionTreeView
+            objects={objects}
+            collections={collections}
+            activeObjectId={activeObject?.id}
+            addonsState={addonsState}
+            onSelectObject={onSelectObject}
+            onUpdateObject={onUpdateObject}
+            onDeleteObject={onDeleteObject}
+            onSetObjectParent={onSetObjectParent}
+            onMoveObjectToCollection={onMoveObjectToCollection}
+            onCreateCollection={onCreateCollection}
+            onToggleCollectionVisibility={onToggleCollectionVisibility}
+            onToggleCollectionCollapsed={onToggleCollectionCollapsed}
+            onDeleteCollection={onDeleteCollection}
+          />
 
           {activeObject && (
             <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
@@ -1677,6 +1638,55 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             >
               FPS {fpsVisible ? 'ON' : 'OFF'}
             </button>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-100">
+                Highlight Objek Terpilih
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Pilih sorotan seluruh edge, siluet edge dari kamera, atau outline screen-space penuh ala Blender
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeSelectionHighlightMode('edges')}
+                aria-pressed={selectionHighlightMode === 'edges'}
+                className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                  selectionHighlightMode === 'edges'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-[#181c24] border-white/10 text-slate-300'
+                }`}
+              >
+                Semua Edge
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSelectionHighlightMode('outline')}
+                aria-pressed={selectionHighlightMode === 'outline'}
+                className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                  selectionHighlightMode === 'outline'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-[#181c24] border-white/10 text-slate-300'
+                }`}
+              >
+                Outline Edge
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSelectionHighlightMode('screenOutline')}
+                aria-pressed={selectionHighlightMode === 'screenOutline'}
+                className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                  selectionHighlightMode === 'screenOutline'
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-[#181c24] border-white/10 text-slate-300'
+                }`}
+              >
+                Screen-Space
+              </button>
+            </div>
           </div>
         </div>
       )}
