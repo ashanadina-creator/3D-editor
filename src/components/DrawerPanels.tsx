@@ -46,13 +46,14 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
+import { PropertiesPanel } from './PropertiesPanel';
 import { AddonsPanel } from './AddonsPanel';
 import { CollectionTreeView } from './CollectionTreeView';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
+export type DrawerTab = 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -323,6 +324,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 
   return (
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
+      {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} onUpdateObject={onUpdateObject} />}
+
       {activeTab === 'create' && (
         <div className="max-w-3xl mx-auto space-y-3">
           <div className="flex items-center justify-between gap-2">

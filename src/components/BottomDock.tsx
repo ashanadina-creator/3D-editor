@@ -1411,6 +1411,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar">
             {(
               [
+                { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5 shrink-0" /> },
                 {
                   id: 'modifiers',

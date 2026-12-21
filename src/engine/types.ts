@@ -665,6 +665,10 @@ export interface SceneCollection {
   color?: string;
 }
 
+export type CustomPropertyWidget = 'number' | 'slider' | 'color' | 'text' | 'checkbox';
+export interface CustomPropertyDriver { enabled: boolean; expression: string; }
+export interface CustomPropertyDefinition { id: string; name: string; tab: string; section: string; widget: CustomPropertyWidget; value: number | string | boolean; min?: number; max?: number; step?: number; driver?: CustomPropertyDriver; }
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -701,6 +705,7 @@ export interface SceneObject {
   collectionId?: string;
   /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
   sourceAddonId?: string;
+  customProperties?: CustomPropertyDefinition[];
 }
 
 export type PrimitiveType = 'cube' | 'cylinder' | 'sphere' | 'torus' | 'plane' | 'archDemo';
