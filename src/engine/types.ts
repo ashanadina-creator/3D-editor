@@ -290,7 +290,7 @@ export interface AnimationFramePreview {
 }
 
 export type ReferencePlaneType = 'front' | 'side' | 'top';
-export type ReferenceView = 'front' | 'back' | 'right' | 'top';
+export type ReferenceView = 'front' | 'back' | 'right' | 'left' | 'top' | 'bottom';
 export type ReferenceDisplayMode = 'plane' | 'overlay';
 export type ReferenceOverlayLayer = 'behind' | 'front';
 
