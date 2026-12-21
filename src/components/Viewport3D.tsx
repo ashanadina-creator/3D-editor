@@ -1258,7 +1258,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             { id: 'front', direction: new THREE.Vector3(0, 0, 1) },
             { id: 'back', direction: new THREE.Vector3(0, 0, -1) },
             { id: 'right', direction: new THREE.Vector3(1, 0, 0) },
+            { id: 'left', direction: new THREE.Vector3(-1, 0, 0) },
             { id: 'top', direction: new THREE.Vector3(0, 1, 0) },
+            { id: 'bottom', direction: new THREE.Vector3(0, -1, 0) },
           ];
           const activeView = views.find(
             (candidate) => direction.dot(candidate.direction) > 0.995
