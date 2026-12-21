@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Settings,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -44,7 +45,7 @@ import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons';
+export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -143,6 +144,8 @@ interface DrawerPanelsProps {
   onOpenGeometryNodes?: (objectId?: string) => void;
   onAddonNotify: (message: string) => void;
   onSetAddonGuidedStep: (step: AddonGuidedStep | null) => void;
+  fpsVisible: boolean;
+  onToggleFps: () => void;
 }
 
 const COLOR_SWATCHES = [
@@ -261,6 +264,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onOpenGeometryNodes,
   onAddonNotify,
   onSetAddonGuidedStep,
+  fpsVisible,
+  onToggleFps,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
@@ -340,7 +345,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             <div>
               <div className="text-sm font-semibold text-amber-200">Aktifkan Gambar</div>
               <div className="text-[11px] text-slate-400">
-                Gambar {PRIMITIVES.find((item) => item.id === drawPrimitiveType)?.label ?? 'Cube'} pada objek aktif
+                Gambar {PRIMITIVES.find((item) => item.id === drawPrimitiveType)?.label ?? 'Cube'}{' '}
+                {addIntoActiveMesh ? 'pada objek aktif' : 'sebagai objek baru'}
               </div>
             </div>
             <Pencil className="w-4 h-4 text-amber-400 shrink-0" />
@@ -1618,6 +1624,38 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onNotify={onAddonNotify}
           onSetGuidedStep={onSetAddonGuidedStep}
         />
+      )}
+
+      {activeTab === 'settings' && (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+            <Settings className="w-4 h-4 text-amber-400" />
+            <span>Setting</span>
+          </div>
+          <div className="p-3 rounded-xl bg-[#222630] border border-white/10 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-100">
+                Tampilkan FPS
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Menampilkan penghitung frame rate di pojok kanan atas viewport
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleFps}
+              aria-label={fpsVisible ? 'Sembunyikan FPS counter' : 'Tampilkan FPS counter'}
+              aria-pressed={fpsVisible}
+              className={`shrink-0 min-h-[40px] px-4 rounded-xl border text-xs font-semibold transition-colors ${
+                fpsVisible
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                  : 'bg-[#181c24] border-white/10 text-slate-300'
+              }`}
+            >
+              FPS {fpsVisible ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

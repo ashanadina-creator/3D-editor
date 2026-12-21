@@ -113,6 +113,8 @@ interface Viewport3DProps {
   drawMode: boolean;
   drawOrientation: 'camera' | 'world';
   drawModeType: 'free' | 'uniform' | 'sequence';
+  drawPrimitiveType: 'cube' | 'cylinder' | 'sphere' | 'torus' | 'plane' | 'archDemo';
+  fpsVisible: boolean;
   onDrawSequenceStepChange: (step: number) => void;
   bevelGesturePhase: 'idle' | 'width' | 'segments';
   onBevelPinchUpdate: (deltaPixels: number) => void;
@@ -345,14 +347,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const selectionRectRef = useRef<HTMLDivElement | null>(null);
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
-    const [fpsVisible, setFpsVisible] = useState(() => {
-      try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
-    });
     const fpsLabelRef = useRef<HTMLSpanElement | null>(null);
-
-    useEffect(() => {
-      try { localStorage.setItem('zeliya_show_fps', String(fpsVisible)); } catch { /* Ignore storage errors */ }
-    }, [fpsVisible]);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
     const propsRef = useRef(props);
@@ -408,6 +403,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       applyLiveAnimationFrame: (preview: AnimationFramePreview) => void;
       resetLiveAnimationPreview: () => void;
       requestRender: () => void;
+      resetDrawState: () => void;
       syncReferenceVisibility: () => void;
       updateVertexInstances: (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
@@ -1354,6 +1350,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
         },
+        resetDrawState: () => {},
       };
       runtimeRef.current = runtime;
 
@@ -1368,6 +1365,60 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       );
       drawPreview.visible = false;
       scene.add(drawPreview);
+
+      // Flat 2D base footprint previews (XZ plane, normal +Y) shown on sequence Step 1
+      const baseFillMat = new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const baseLineMat = new THREE.LineBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      });
+      const rectPlaneGeom = new THREE.PlaneGeometry(1, 1);
+      rectPlaneGeom.rotateX(-Math.PI / 2);
+      const drawBaseRect = new THREE.Mesh(rectPlaneGeom, baseFillMat);
+      drawBaseRect.visible = false;
+      scene.add(drawBaseRect);
+
+      const rectOutlineGeom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.5, 0, -0.5),
+        new THREE.Vector3(0.5, 0, -0.5),
+        new THREE.Vector3(0.5, 0, 0.5),
+        new THREE.Vector3(-0.5, 0, 0.5),
+      ]);
+      const drawBaseRectOutline = new THREE.LineLoop(rectOutlineGeom, baseLineMat);
+      drawBaseRectOutline.visible = false;
+      scene.add(drawBaseRectOutline);
+
+      const circlePlaneGeom = new THREE.CircleGeometry(0.5, 32);
+      circlePlaneGeom.rotateX(-Math.PI / 2);
+      const drawBaseCircle = new THREE.Mesh(circlePlaneGeom, baseFillMat);
+      drawBaseCircle.visible = false;
+      scene.add(drawBaseCircle);
+
+      const circlePts: THREE.Vector3[] = [];
+      for (let i = 0; i < 32; i++) {
+        const ang = (i / 32) * Math.PI * 2;
+        circlePts.push(new THREE.Vector3(Math.cos(ang) * 0.5, 0, Math.sin(ang) * 0.5));
+      }
+      const circleOutlineGeom = new THREE.BufferGeometry().setFromPoints(circlePts);
+      const drawBaseCircleOutline = new THREE.LineLoop(circleOutlineGeom, baseLineMat);
+      drawBaseCircleOutline.visible = false;
+      scene.add(drawBaseCircleOutline);
+
+      const hideAllDrawPreviews = () => {
+        drawPreview.visible = false;
+        drawBaseRect.visible = false;
+        drawBaseRectOutline.visible = false;
+        drawBaseCircle.visible = false;
+        drawBaseCircleOutline.visible = false;
+      };
 
       orbit.addEventListener('change', () => {
         runtime.syncReferenceVisibility();
@@ -1892,24 +1943,91 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const drawNormal = new THREE.Vector3();
       const drawAxisX = new THREE.Vector3();
       const drawAxisZ = new THREE.Vector3();
+      const drawBasisQuat = new THREE.Quaternion();
+      const drawBasisMat = new THREE.Matrix4();
+      const setSequenceHeightPlane = (anchor: THREE.Vector3) => {
+        const camDir = runtime.activeCamera.getWorldDirection(_vec3C);
+        const planeN = new THREE.Vector3()
+          .copy(camDir)
+          .addScaledVector(drawNormal, -camDir.dot(drawNormal));
+        if (planeN.lengthSq() < 1e-6) {
+          planeN.copy(drawAxisZ);
+        } else {
+          planeN.normalize();
+        }
+        drawPlane.setFromNormalAndCoplanarPoint(planeN, anchor);
+      };
+      const resetDrawStateInternal = () => {
+        drawStart = null;
+        drawFootprintEnd = null;
+        drawHeightStart = null;
+        drawSequenceStage = 0;
+        drawPointerId = null;
+        hideAllDrawPreviews();
+      };
+      runtime.resetDrawState = () => {
+        resetDrawStateInternal();
+        propsRef.current.onDrawSequenceStepChange(1);
+        requestRender();
+      };
+      const isCircularDrawPrimitive = () => {
+        const t = propsRef.current.drawPrimitiveType;
+        return t === 'cylinder' || t === 'sphere' || t === 'torus';
+      };
       const updateDrawPreview = (point: THREE.Vector3) => {
         if (!drawStart) return;
-        const delta = point.clone().sub(drawStart);
-        const footprint = propsRef.current.drawModeType === 'sequence' && drawFootprintEnd
-          ? drawFootprintEnd.clone().sub(drawStart)
-          : delta;
+        const p = propsRef.current;
+        const isSeq = p.drawModeType === 'sequence';
+        const previewEnd = isSeq && drawFootprintEnd ? drawFootprintEnd : point;
+        const footprint = previewEnd.clone().sub(drawStart);
         let width = Math.abs(footprint.dot(drawAxisX));
         let depth = Math.abs(footprint.dot(drawAxisZ));
-        if (propsRef.current.drawModeType === 'uniform') width = depth = Math.max(width, depth);
-        const height = propsRef.current.drawModeType === 'sequence' && drawHeightStart
-          ? Math.max(0.2, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)))
-          : Math.max(0.2, propsRef.current.drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6);
-        const previewEnd = propsRef.current.drawModeType === 'sequence' && drawFootprintEnd ? drawFootprintEnd : point;
-        drawPreview.position.copy(drawStart).add(previewEnd).multiplyScalar(0.5).addScaledVector(drawNormal, height / 2);
-        drawPreview.scale.set(Math.max(width, 0.12), height, Math.max(depth, 0.12));
-        drawPreview.quaternion.setFromRotationMatrix(
-          new THREE.Matrix4().makeBasis(drawAxisX, drawNormal, drawAxisZ)
-        );
+        if (p.drawModeType === 'uniform') width = depth = Math.max(width, depth);
+        const safeW = Math.max(width, 0.12);
+        const safeD = Math.max(depth, 0.12);
+
+        drawBasisMat.makeBasis(drawAxisX, drawNormal, drawAxisZ);
+        drawBasisQuat.setFromRotationMatrix(drawBasisMat);
+
+        const baseCenter = drawStart.clone().add(previewEnd).multiplyScalar(0.5);
+        const circular = isCircularDrawPrimitive();
+
+        // Sequence Step 1 (and Step 2 before dragging height): show ONLY the crisp 2D base footprint!
+        const showOnly2DBase =
+          p.drawPrimitiveType === 'plane' ||
+          (isSeq && (drawSequenceStage === 0 || !drawHeightStart));
+
+        // Position 2D base footprint slightly off the surface to avoid z-fighting
+        const liftedBase = baseCenter.clone().addScaledVector(drawNormal, 0.005);
+        drawBaseRect.position.copy(liftedBase);
+        drawBaseRect.quaternion.copy(drawBasisQuat);
+        drawBaseRect.scale.set(safeW, 1, safeD);
+        drawBaseRectOutline.position.copy(liftedBase);
+        drawBaseRectOutline.quaternion.copy(drawBasisQuat);
+        drawBaseRectOutline.scale.set(safeW, 1, safeD);
+        drawBaseCircle.position.copy(liftedBase);
+        drawBaseCircle.quaternion.copy(drawBasisQuat);
+        drawBaseCircle.scale.set(safeW, 1, safeD);
+        drawBaseCircleOutline.position.copy(liftedBase);
+        drawBaseCircleOutline.quaternion.copy(drawBasisQuat);
+        drawBaseCircleOutline.scale.set(safeW, 1, safeD);
+
+        drawBaseRect.visible = !circular;
+        drawBaseRectOutline.visible = !circular;
+        drawBaseCircle.visible = circular;
+        drawBaseCircleOutline.visible = circular;
+
+        if (showOnly2DBase) {
+          drawPreview.visible = false;
+          return;
+        }
+
+        const height = isSeq && drawHeightStart
+          ? Math.max(0.05, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)))
+          : Math.max(0.2, p.drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6);
+        drawPreview.position.copy(baseCenter).addScaledVector(drawNormal, height / 2);
+        drawPreview.scale.set(safeW, height, safeD);
+        drawPreview.quaternion.copy(drawBasisQuat);
         drawPreview.visible = true;
       };
 
@@ -2272,9 +2390,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
               pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
               raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
-              drawHeightStart = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3()) ?? drawStart.clone();
+              setSequenceHeightPlane(drawFootprintEnd);
+              drawHeightStart = raycaster.ray.intersectPlane(drawPlane, new THREE.Vector3()) ?? drawFootprintEnd.clone();
               drawPointerId = e.pointerId;
               renderer.domElement.setPointerCapture(e.pointerId);
+              updateDrawPreview(drawHeightStart);
+              requestRender();
               return;
             }
             pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2282,14 +2403,61 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
             const hitMeshes = Array.from(runtime.activeHitMeshes.values(), (entry) => entry.mesh);
             const surfaceHit = raycaster.intersectObjects(hitMeshes, false)[0];
-            if (p.drawOrientation === 'world') {
-              // World mode always sketches on a horizontal XZ plane and keeps
-              // the primitive aligned to the global XYZ axes.
+
+            if (p.drawModeType === 'sequence' && surfaceHit?.face) {
+              // In sequence mode, when drawing on a surface, ALWAYS follow the hit
+              // surface's own normal & tangent axes (never forced to world XYZ).
+              surfaceHit.object.updateMatrixWorld();
+              drawNormal
+                .copy(surfaceHit.face.normal)
+                .applyMatrix3(
+                  new THREE.Matrix3().getNormalMatrix(surfaceHit.object.matrixWorld)
+                )
+                .normalize();
+              runtime.activeCamera.getWorldDirection(_vec3C);
+              if (drawNormal.dot(_vec3C) > 0) drawNormal.negate();
+              drawPlane.setFromNormalAndCoplanarPoint(drawNormal, surfaceHit.point);
+
+              // Derive surface tangent axes directly from the hit triangle's side edges.
+              // On split quads, the shorter edges are the true face sides (longest is diagonal).
+              const hitGeom = (surfaceHit.object as THREE.Mesh).geometry;
+              const posAttr = hitGeom?.getAttribute?.('position');
+              let derivedFromEdge = false;
+              if (posAttr) {
+                const vA = new THREE.Vector3().fromBufferAttribute(posAttr, surfaceHit.face.a).applyMatrix4(surfaceHit.object.matrixWorld);
+                const vB = new THREE.Vector3().fromBufferAttribute(posAttr, surfaceHit.face.b).applyMatrix4(surfaceHit.object.matrixWorld);
+                const vC = new THREE.Vector3().fromBufferAttribute(posAttr, surfaceHit.face.c).applyMatrix4(surfaceHit.object.matrixWorld);
+                const projectedEdges = [
+                  vB.clone().sub(vA),
+                  vC.clone().sub(vB),
+                  vA.clone().sub(vC),
+                ].map((edge) => edge.addScaledVector(drawNormal, -edge.dot(drawNormal)));
+                projectedEdges.sort((a, b) => a.lengthSq() - b.lengthSq());
+                const sideEdge = projectedEdges.find((edge) => edge.lengthSq() > 1e-8);
+                if (sideEdge) {
+                  drawAxisX.copy(sideEdge).normalize();
+                  drawAxisZ.crossVectors(drawAxisX, drawNormal).normalize();
+                  derivedFromEdge = true;
+                }
+              }
+              if (!derivedFromEdge) {
+                runtime.activeCamera.updateMatrixWorld();
+                drawAxisX.setFromMatrixColumn(runtime.activeCamera.matrixWorld, 0);
+                drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+                if (drawAxisX.lengthSq() < 1e-8) {
+                  const fallbackX = Math.abs(drawNormal.x) < 0.9 ? 1 : 0;
+                  drawAxisX.set(fallbackX, 0, 1 - fallbackX);
+                  drawAxisX.addScaledVector(drawNormal, -drawAxisX.dot(drawNormal));
+                }
+                drawAxisX.normalize();
+                drawAxisZ.crossVectors(drawAxisX, drawNormal).normalize();
+              }
+            } else if (p.drawOrientation === 'world') {
+              // World mode always sketches directly on the floor plane (y = 0) aligned to global XYZ axes.
               drawNormal.set(0, 1, 0);
-              const planeHeight = surfaceHit?.point.y ?? runtime.orbit.target.y;
               drawPlane.setFromNormalAndCoplanarPoint(
                 drawNormal,
-                new THREE.Vector3(0, planeHeight, 0)
+                new THREE.Vector3(0, 0, 0)
               );
               drawAxisX.set(1, 0, 0);
               drawAxisZ.set(0, 0, 1);
@@ -2305,7 +2473,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 if (drawNormal.dot(_vec3C) > 0) drawNormal.negate();
                 drawPlane.setFromNormalAndCoplanarPoint(drawNormal, surfaceHit.point);
               } else {
-                runtime.activeCamera.getWorldDirection(drawNormal);
+                // Face toward the camera so extrusion comes toward the viewer
+                runtime.activeCamera.getWorldDirection(drawNormal).negate();
                 drawPlane.setFromNormalAndCoplanarPoint(drawNormal, runtime.orbit.target);
               }
               runtime.activeCamera.updateMatrixWorld();
@@ -2803,9 +2972,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             selectionGesture = null;
           }
           if (drawPointerId === e.pointerId) {
-            drawStart = null;
-            drawPointerId = null;
-            drawPreview.visible = false;
+            resetDrawStateInternal();
+            propsRef.current.onDrawSequenceStepChange(1);
             requestRender();
           }
           if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
@@ -2822,16 +2990,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const delta = point.clone().sub(drawStart);
             if (Math.hypot(delta.dot(drawAxisX), delta.dot(drawAxisZ)) >= 0.12) {
               drawFootprintEnd = point.clone();
+              // If drawing a flat plane in sequence mode, finish right after Step 1
+              if (propsRef.current.drawPrimitiveType === 'plane') {
+                propsRef.current.onDrawObject(
+                  [drawStart.x, drawStart.y, drawStart.z],
+                  [drawFootprintEnd.x, drawFootprintEnd.y, drawFootprintEnd.z],
+                  [drawNormal.x, drawNormal.y, drawNormal.z],
+                  [drawAxisX.x, drawAxisX.y, drawAxisX.z],
+                  [drawAxisZ.x, drawAxisZ.y, drawAxisZ.z],
+                  0.05
+                );
+                resetDrawStateInternal();
+                propsRef.current.onDrawSequenceStepChange(1);
+                requestRender();
+                return;
+              }
               drawSequenceStage = 1;
-              drawPlane.setFromNormalAndCoplanarPoint(drawAxisZ, drawStart);
+              drawHeightStart = null;
+              setSequenceHeightPlane(drawFootprintEnd);
               propsRef.current.onDrawSequenceStepChange(2);
               drawPointerId = null;
-              updateDrawPreview(point);
+              updateDrawPreview(drawFootprintEnd);
               requestRender();
               return;
             }
           } else if (propsRef.current.drawModeType === 'sequence' && drawSequenceStage === 1 && point && drawFootprintEnd && drawHeightStart) {
-            const height = Math.max(0.2, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)));
+            const height = Math.max(0.05, Math.abs(point.clone().sub(drawHeightStart).dot(drawNormal)));
             const footprint = drawFootprintEnd.clone().sub(drawStart);
             propsRef.current.onDrawObject(
               [drawStart.x, drawStart.y, drawStart.z],
@@ -2853,9 +3037,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               );
             }
           }
-          drawStart = null; drawFootprintEnd = null; drawHeightStart = null; drawSequenceStage = 0;
+          resetDrawStateInternal();
           propsRef.current.onDrawSequenceStepChange(1);
-          drawPointerId = null; drawPreview.visible = false; requestRender(); return;
+          requestRender();
+          return;
         }
         if (selectionGesture?.pointerId === e.pointerId) {
           const gesture = selectionGesture;
@@ -3176,9 +3361,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
         if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
         if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
-        drawStart = null;
-        drawPointerId = null;
-        drawPreview.visible = false;
+        resetDrawStateInternal();
+        propsRef.current.onDrawSequenceStepChange(1);
         finishPaintStroke();
         finishSmearStroke();
         requestRender();
@@ -3248,6 +3432,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
         drawPreview.geometry.dispose();
         (drawPreview.material as THREE.Material).dispose();
+        rectPlaneGeom.dispose();
+        rectOutlineGeom.dispose();
+        circlePlaneGeom.dispose();
+        circleOutlineGeom.dispose();
+        baseFillMat.dispose();
+        baseLineMat.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);
@@ -3262,8 +3452,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.orbit.enabled = props.bevelGesturePhase !== 'idle' ? false : (props.navigationOnly || !props.drawMode);
       rt.transform.enabled = !props.drawMode && !props.navigationOnly;
       if (props.navigationOnly) rt.transform.detach();
+      if (!props.drawMode) rt.resetDrawState();
       rt.requestRender();
-    }, [props.drawMode, props.navigationOnly, props.bevelGesturePhase]);
+    }, [props.drawMode, props.drawModeType, props.navigationOnly, props.bevelGesturePhase]);
 
     // 2. Sync Scene Objects, Selection Overlays, Mirror Planes, and Transform Gizmo
     useEffect(() => {
@@ -4306,18 +4497,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">
         <div ref={containerRef} className="absolute inset-0 z-10 w-full h-full" />
-        <div className="absolute top-2 right-2 z-40 flex items-center gap-2 rounded-lg border border-white/10 bg-[#111318]/85 px-2 py-1.5 shadow-lg backdrop-blur-sm">
-          <span ref={fpsLabelRef} className={`text-[11px] font-mono tabular-nums text-emerald-300 ${fpsVisible ? '' : 'hidden'}`}>-- FPS</span>
-          <button
-            type="button"
-            onClick={() => setFpsVisible((visible) => !visible)}
-            aria-label={fpsVisible ? 'Hide FPS counter' : 'Show FPS counter'}
-            aria-pressed={fpsVisible}
-            className="min-h-8 rounded-md px-2 text-[11px] font-semibold text-slate-200 active:bg-white/10"
-          >
-            FPS {fpsVisible ? 'ON' : 'OFF'}
-          </button>
-        </div>
+        {props.fpsVisible && (
+          <div className="pointer-events-none absolute top-2 right-2 z-40 flex items-center rounded-lg border border-white/10 bg-[#111318]/85 px-2.5 py-1 shadow-lg backdrop-blur-sm">
+            <span ref={fpsLabelRef} className="text-[11px] font-mono tabular-nums text-emerald-300">-- FPS</span>
+          </div>
+        )}
         <div
           ref={selectionRectRef}
           className="pointer-events-none absolute z-30 border border-sky-300 bg-sky-400/15 opacity-0"

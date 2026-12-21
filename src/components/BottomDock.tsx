@@ -20,6 +20,7 @@ import {
   Puzzle,
   RotateCw,
   Scissors,
+  Settings,
   SquareDashedMousePointer,
   SlidersHorizontal,
   Spline,
@@ -1129,8 +1130,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       </div>
 
       {/* Primary Thumb-Friendly Tool Bar */}
-      <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-1.5 pb-1.5">
-        <div className="flex items-center gap-1.5 w-full min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
+      <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-0.5 pb-0.5">
+        <div className="flex items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
           {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
@@ -1351,6 +1352,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   icon: <Puzzle className="w-3.5 h-3.5 shrink-0" />,
                 },
                 { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
+                { id: 'settings', label: 'Setting', icon: <Settings className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab | 'vertex' | 'geonodes'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
               const isOpen = tab.id === 'vertex'

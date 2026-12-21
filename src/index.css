@@ -74,3 +74,49 @@ input[type="range"].touch-slider::-moz-range-thumb {
   background: #f59e0b;
   border: 2px solid #111318;
 }
+
+@keyframes seq-step-glow {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes seq-step-ring {
+  0%, 100% {
+    opacity: 0.65;
+    box-shadow: 0 0 0 0 rgba(251, 146, 60, 0.7);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 12px 2px rgba(253, 186, 116, 0.85);
+  }
+}
+
+@keyframes seq-step-bounce {
+  0%, 100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.04);
+    filter: brightness(1.12);
+  }
+}
+
+.seq-step-glow {
+  animation: seq-step-glow 1.3s ease-in-out infinite;
+}
+
+.seq-step-ring {
+  animation: seq-step-ring 1.3s ease-in-out infinite;
+}
+
+.seq-step-bounce {
+  animation: seq-step-bounce 1.3s ease-in-out infinite;
+}
+

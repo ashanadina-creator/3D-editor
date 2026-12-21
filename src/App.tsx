@@ -462,6 +462,12 @@ export default function App() {
   const [drawModeType, setDrawModeType] = useState<'free' | 'uniform' | 'sequence'>('free');
   const [drawSequenceStep, setDrawSequenceStep] = useState(1);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
+  const [fpsVisible, setFpsVisible] = useState<boolean>(() => {
+    try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('zeliya_show_fps', String(fpsVisible)); } catch { /* Ignore storage errors */ }
+  }, [fpsVisible]);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [geometryWorkspaceOpen, setGeometryWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
@@ -1901,10 +1907,11 @@ export default function App() {
       selectedEdges,
       dissolveLoopCrossings
     );
+    const removedVerts = activeObject.mesh.vertices.length - nextMesh.vertices.length;
     applyMeshDeletion(
       nextMesh,
-      dissolveLoopCrossings
-        ? 'Edge Loop di-dissolve dan edge silang disambungkan'
+      removedVerts > 0
+        ? 'Edge Loop di-dissolve dan vertex silang dihubungkan'
         : 'Edge berhasil di-dissolve'
     );
   }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
@@ -2053,7 +2060,9 @@ export default function App() {
       );
       const drawWidth = drawModeType === 'uniform' ? Math.max(width, depth) : width;
       const drawDepth = drawModeType === 'uniform' ? Math.max(width, depth) : depth;
-      const height = Math.max(0.2, heightOverride ?? (drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6));
+      const height = heightOverride !== undefined
+        ? Math.max(0.05, heightOverride)
+        : Math.max(0.2, drawModeType === 'uniform' ? Math.max(width, depth) : Math.max(width, depth) * 0.6);
       const normalOffset = drawPrimitiveType === 'plane' ? 0 : height / 2;
       const center: Vec3 = [
         (start[0] + end[0]) / 2 + normal[0] * normalOffset,
@@ -2078,6 +2087,7 @@ export default function App() {
             (vertex.pos[2] - (bounds.min[2] + bounds.max[2]) / 2) / spans[2] * drawDepth,
           ];
           return {
+            ...vertex,
             id: vertex.id,
             pos: [
               center[0] + axisX[0] * local[0] + normal[0] * local[1] + axisZ[0] * local[2],
@@ -2087,7 +2097,7 @@ export default function App() {
           };
         }),
       };
-      if (activeObject) {
+      if (addIntoActiveMesh && activeObject) {
         const merged = mergeMeshesIntoOne(activeObject.mesh, mesh);
         pushHistory(objects.map((object) => object.id === activeObject.id
           ? { ...object, mesh: merged }
@@ -2125,7 +2135,7 @@ export default function App() {
       setSelectedFaces([]);
       setDrawMode(false);
     },
-    [activeObject, drawPrimitiveType, objects, pushHistory, showToast]
+    [addIntoActiveMesh, activeObject, drawModeType, drawPrimitiveType, objects, pushHistory, showToast]
   );
 
   // Mirror Modifier
@@ -3970,6 +3980,8 @@ export default function App() {
           drawMode={drawMode}
           drawOrientation={drawOrientation}
           drawModeType={drawModeType}
+          drawPrimitiveType={drawPrimitiveType}
+          fpsVisible={fpsVisible}
           onDrawSequenceStepChange={setDrawSequenceStep}
           bevelGesturePhase={bevelGesturePhase}
           onBevelPinchUpdate={handleBevelPinchUpdate}
@@ -4017,7 +4029,10 @@ export default function App() {
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">
             <span className="text-xs font-medium text-amber-100">
-              {drawModeType === 'sequence' ? `Step ${drawSequenceStep}/2 · ${drawSequenceStep === 1 ? 'Tentukan lebar & panjang' : 'Tentukan tinggi'}` : `Seret untuk menggambar ${drawPrimitiveType}`} · {drawOrientation === 'world' ? 'World Axis' : 'Camera'} {activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
+              {drawModeType === 'sequence'
+                ? `Step ${drawSequenceStep}/2 · ${drawSequenceStep === 1 ? 'Gambar alas 2D' : 'Tentukan tinggi'} · Surface/Camera`
+                : `Seret untuk menggambar ${drawPrimitiveType} · ${drawOrientation === 'world' ? 'World Axis' : 'Camera'}`}{' '}
+              {addIntoActiveMesh && activeObject ? `ke ${activeObject.name}` : 'sebagai objek baru'}
             </span>
             <button
               type="button"
@@ -4442,6 +4457,8 @@ export default function App() {
             onOpenGeometryNodes={handleOpenGeometryNodes}
             onAddonNotify={showToast}
             onSetAddonGuidedStep={setAddonGuidedStep}
+            fpsVisible={fpsVisible}
+            onToggleFps={() => setFpsVisible((visible) => !visible)}
           />
         )}
       </BottomDock>

@@ -953,7 +953,7 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
   if (!edgeInfo || edgeInfo.faceIds.length !== 2) return false;
   const faceA = mesh.faces.find((face) => face.id === edgeInfo.faceIds[0]);
   const faceB = mesh.faces.find((face) => face.id === edgeInfo.faceIds[1]);
-  if (!faceA || !faceB) return false;
+  if (!faceA || !faceB || faceA.id === faceB.id) return false;
   const [a, b] = parseEdgeKey(edgeKey);
   const directedEdge = (face: MeshFace, from: number, to: number) => {
     for (let i = 0; i < face.vertIds.length; i++) {
@@ -1004,79 +1004,235 @@ function mergeFacesAcrossEdge(mesh: MeshData, edgeKey: EdgeKey): boolean {
   return true;
 }
 
+function areCrossingEdgesCollinear(
+  mesh: MeshData,
+  vertexId: number,
+  neighborA: number,
+  neighborB: number
+): boolean {
+  const vMap = getVertMap(mesh);
+  const v = vMap.get(vertexId);
+  const a = vMap.get(neighborA);
+  const b = vMap.get(neighborB);
+  if (!v || !a || !b) return false;
+  const ax = a.pos[0] - v.pos[0];
+  const ay = a.pos[1] - v.pos[1];
+  const az = a.pos[2] - v.pos[2];
+  const bx = b.pos[0] - v.pos[0];
+  const by = b.pos[1] - v.pos[1];
+  const bz = b.pos[2] - v.pos[2];
+  const lenA = Math.hypot(ax, ay, az);
+  const lenB = Math.hypot(bx, by, bz);
+  if (lenA < 1e-8 || lenB < 1e-8) return true;
+  const dot = (ax * bx + ay * by + az * bz) / (lenA * lenB);
+  return dot < -0.5;
+}
+
 /**
- * Removes vertices lying along a selected edge loop after its edges have been
- * dissolved. The selected-edge valence is the reliable signal: a vertex with
- * two selected loop edges is an interior point of that loop. Do not infer this
- * from the post-dissolve edge valence, which varies with face merge order and
- * adjacent topology.
+ * Removes leftover 2-valent vertices created by dissolving edges (matching Blender's
+ * Dissolve Edges with Dissolve Vertices enabled) so crossing edges connect cleanly.
  */
-function dissolveLoopCrossingVertices(mesh: MeshData, loopVertexIds: number[]): MeshData {
+function dissolveCrossingVertices(
+  mesh: MeshData,
+  dissolvedEdgeCounts: Map<number, number>,
+  forceAllLoopVertices: boolean
+): MeshData {
   const next = cloneMeshData(mesh);
-  if (loopVertexIds.length === 0) return next;
+  if (dissolvedEdgeCounts.size === 0) return next;
 
-  // Only dissolve a loop vertex when the selected loop has actually been
-  // removed and exactly two crossing edges remain connected to that vertex.
-  // This prevents deleting corners, branch points, or vertices on triangles.
-  const edgeMap = getEdgeMap(next);
-  const removable = new Set<number>();
+  const remaining = new Map(dissolvedEdgeCounts);
+  let removedAny = true;
+  while (removedAny) {
+    removedAny = false;
+    const edgeMap = getEdgeMap(next);
 
-  for (const vertexId of loopVertexIds) {
-    const crossingEdges = Array.from(edgeMap.values()).filter(
-      (edge) => edge.a === vertexId || edge.b === vertexId
-    );
-    if (crossingEdges.length !== 2) continue;
+    for (const [vertexId, dissolvedCount] of remaining.entries()) {
+      if (dissolvedCount <= 0) continue;
+      const crossingEdges = Array.from(edgeMap.values()).filter(
+        (edge) => edge.a === vertexId || edge.b === vertexId
+      );
+      if (crossingEdges.length !== 2) continue;
 
-    const incidentFaces = next.faces.filter((face) => face.vertIds.includes(vertexId));
-    if (incidentFaces.length === 0 || incidentFaces.some((face) => face.vertIds.length <= 3)) {
-      continue;
+      const incidentFaces = next.faces.filter((face) => face.vertIds.includes(vertexId));
+      if (incidentFaces.length === 0 || incidentFaces.some((face) => face.vertIds.length <= 3)) {
+        continue;
+      }
+
+      const [nA, nB] = crossingEdges.map((edge) =>
+        edge.a === vertexId ? edge.b : edge.a
+      );
+      if (nA === nB) continue;
+
+      // Remove vertices left behind on dissolved edge loops regardless of how the loop
+      // was selected (Edge Loop button, Loop Select, Loop Cut selection, or manual):
+      // - interior loop vertices (incident to >= 2 dissolved edges)
+      // - open-loop boundary endpoints (only 1 incident face remaining)
+      // - vertices whose two remaining crossing edges run straight through (dot < -0.5)
+      // While avoiding collapsing sharp 90° corners when only a single edge is dissolved.
+      const isInteriorLoopVert = dissolvedCount >= 2;
+      const isBoundaryEndpoint = incidentFaces.length === 1;
+      const isCollinear = areCrossingEdgesCollinear(next, vertexId, nA, nB);
+      if (!forceAllLoopVertices && !isInteriorLoopVert && !isBoundaryEndpoint && !isCollinear) {
+        continue;
+      }
+
+      const valid = incidentFaces.every((face) => {
+        const keptIds = face.vertIds.filter((id) => id !== vertexId);
+        return keptIds.length >= 3 && new Set(keptIds).size === keptIds.length;
+      });
+      if (!valid) continue;
+
+      next.faces = next.faces.map((face) => {
+        if (!face.vertIds.includes(vertexId)) return face;
+        const kept = face.vertIds
+          .map((id, index) => ({ id, uv: face.uvs?.[index] }))
+          .filter((item) => item.id !== vertexId);
+        return {
+          ...face,
+          vertIds: kept.map((item) => item.id),
+          uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
+        };
+      });
+      next.vertices = next.vertices.filter((vertex) => vertex.id !== vertexId);
+      remaining.delete(vertexId);
+      removedAny = true;
+      break;
     }
-
-    const neighbors = crossingEdges.map((edge) => edge.a === vertexId ? edge.b : edge.a);
-    if (neighbors[0] === neighbors[1]) continue;
-    removable.add(vertexId);
   }
 
-  if (removable.size === 0) return next;
-
-  next.faces = next.faces.map((face) => {
-    if (!face.vertIds.some((id) => removable.has(id))) return face;
-    const kept = face.vertIds
-      .map((id, index) => ({ id, uv: face.uvs?.[index] }))
-      .filter((item) => !removable.has(item.id));
-    return {
-      ...face,
-      vertIds: kept.map((item) => item.id),
-      uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
-    };
-  });
-  next.vertices = next.vertices.filter((vertex) => !removable.has(vertex.id));
   return purgeOrphanVertices(next);
 }
 
-/** Dissolves selected manifold edges by joining their adjacent faces into ngons. */
+function mergeFaceComponent(mesh: MeshData, compFaces: MeshFace[]): boolean {
+  if (compFaces.length < 2) return false;
+  const directedSet = new Set<string>();
+  const directedList: { u: number; v: number }[] = [];
+  for (const face of compFaces) {
+    const n = face.vertIds.length;
+    for (let i = 0; i < n; i++) {
+      const u = face.vertIds[i];
+      const v = face.vertIds[(i + 1) % n];
+      const k = `${u}>${v}`;
+      if (directedSet.has(k)) return false;
+      directedSet.add(k);
+      directedList.push({ u, v });
+    }
+  }
+  const boundaryNext = new Map<number, number>();
+  const inDegree = new Map<number, number>();
+  for (const { u, v } of directedList) {
+    if (directedSet.has(`${v}>${u}`)) continue;
+    if (boundaryNext.has(u)) return false;
+    boundaryNext.set(u, v);
+    inDegree.set(v, (inDegree.get(v) ?? 0) + 1);
+  }
+  if (boundaryNext.size < 3) return false;
+  for (const [u] of boundaryNext) {
+    if ((inDegree.get(u) ?? 0) !== 1) return false;
+  }
+  const start = boundaryNext.keys().next().value!;
+  const ordered: number[] = [];
+  let cur = start;
+  while (ordered.length < boundaryNext.size) {
+    ordered.push(cur);
+    const nxt = boundaryNext.get(cur);
+    if (nxt === undefined) return false;
+    cur = nxt;
+    if (cur === start) break;
+  }
+  if (cur !== start || ordered.length !== boundaryNext.size || ordered.length < 3) {
+    return false;
+  }
+
+  const uvByVertex = new Map<number, [number, number]>();
+  for (const face of compFaces) {
+    if (face.uvs && face.uvs.length === face.vertIds.length) {
+      face.vertIds.forEach((id, index) => {
+        if (!uvByVertex.has(id)) uvByVertex.set(id, face.uvs![index]);
+      });
+    }
+  }
+  const mergedFace: MeshFace = {
+    id: compFaces[0].id,
+    vertIds: ordered,
+    uvs: ordered.every((id) => uvByVertex.has(id))
+      ? ordered.map((id) => uvByVertex.get(id)!)
+      : undefined,
+  };
+  const compIds = new Set(compFaces.map((f) => f.id));
+  mesh.faces = mesh.faces.filter((f) => !compIds.has(f.id));
+  mesh.faces.push(mergedFace);
+  return true;
+}
+
+/** Dissolves selected manifold edges by joining adjacent faces and collapsing loop crossing vertices. */
 export function dissolveEdgesFromMesh(
   mesh: MeshData,
   edgeKeys: EdgeKey[],
   dissolveLoopCrossings = false
 ): MeshData {
   const next = cloneMeshData(mesh);
-  const selectedEdgeVertexCounts = new Map<number, number>();
-  if (dissolveLoopCrossings) {
-    for (const key of edgeKeys) {
-      const [a, b] = parseEdgeKey(key);
-      selectedEdgeVertexCounts.set(a, (selectedEdgeVertexCounts.get(a) ?? 0) + 1);
-      selectedEdgeVertexCounts.set(b, (selectedEdgeVertexCounts.get(b) ?? 0) + 1);
+  const dissolvedEdgeCounts = new Map<number, number>();
+  const uniqueEdgeKeys = Array.from(new Set(edgeKeys));
+  const edgeMap = getEdgeMap(next);
+
+  // Group faces connected across selected manifold edges so intersecting loops
+  // (e.g. a 4-way cross inside a merged face) dissolve cleanly with no leftover seams.
+  const selectedManifoldKeys = uniqueEdgeKeys.filter((key) => {
+    const info = edgeMap.get(key);
+    return Boolean(info && info.faceIds.length === 2 && info.faceIds[0] !== info.faceIds[1]);
+  });
+  const faceAdjacency = new Map<number, { neighborId: number; edgeKey: EdgeKey }[]>();
+  for (const key of selectedManifoldKeys) {
+    const [fA, fB] = edgeMap.get(key)!.faceIds;
+    if (!faceAdjacency.has(fA)) faceAdjacency.set(fA, []);
+    if (!faceAdjacency.has(fB)) faceAdjacency.set(fB, []);
+    faceAdjacency.get(fA)!.push({ neighborId: fB, edgeKey: key });
+    faceAdjacency.get(fB)!.push({ neighborId: fA, edgeKey: key });
+  }
+
+  const visitedFaces = new Set<number>();
+  const faceById = new Map(next.faces.map((f) => [f.id, f]));
+  const markDissolved = (key: EdgeKey) => {
+    const [a, b] = parseEdgeKey(key);
+    dissolvedEdgeCounts.set(a, (dissolvedEdgeCounts.get(a) ?? 0) + 1);
+    dissolvedEdgeCounts.set(b, (dissolvedEdgeCounts.get(b) ?? 0) + 1);
+  };
+
+  for (const startId of faceAdjacency.keys()) {
+    if (visitedFaces.has(startId)) continue;
+    const queue = [startId];
+    const compFaceIds = new Set<number>([startId]);
+    const compEdgeKeys = new Set<EdgeKey>();
+    visitedFaces.add(startId);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const link of faceAdjacency.get(cur) ?? []) {
+        compEdgeKeys.add(link.edgeKey);
+        if (!visitedFaces.has(link.neighborId)) {
+          visitedFaces.add(link.neighborId);
+          compFaceIds.add(link.neighborId);
+          queue.push(link.neighborId);
+        }
+      }
+    }
+    const compFaces = Array.from(compFaceIds)
+      .map((id) => faceById.get(id))
+      .filter((f): f is MeshFace => Boolean(f));
+    if (mergeFaceComponent(next, compFaces)) {
+      for (const key of compEdgeKeys) markDissolved(key);
+    } else {
+      for (const key of compEdgeKeys) {
+        if (mergeFacesAcrossEdge(next, key)) markDissolved(key);
+      }
     }
   }
-  for (const key of edgeKeys) mergeFacesAcrossEdge(next, key);
-  // A loop's interior vertices are incident to exactly two selected edges.
-  const loopVertexIds = Array.from(selectedEdgeVertexCounts.entries())
-    .filter(([, count]) => count === 2)
-    .map(([vertexId]) => vertexId);
-  const dissolved = dissolveLoopCrossings
-    ? dissolveLoopCrossingVertices(next, loopVertexIds)
-    : next;
+
+  const dissolved = dissolveCrossingVertices(
+    next,
+    dissolvedEdgeCounts,
+    dissolveLoopCrossings
+  );
   return purgeOrphanVertices(dissolved);
 }
 

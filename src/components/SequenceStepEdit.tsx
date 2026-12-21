@@ -21,8 +21,30 @@ export function SequenceStepEdit({
 }: SequenceStepEditProps) {
   if (variant === 'tool-button') {
     return (
-      <div className={active ? 'relative shrink-0 rounded-xl ring-2 ring-orange-300 ring-offset-2 ring-offset-[#161920] motion-safe:animate-pulse' : 'contents'}>
-        {children}
+      <div className={active ? 'relative shrink-0 rounded-xl' : 'contents'}>
+        {active && (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-0.5 rounded-xl bg-orange-400/50 blur-[4px] seq-step-glow"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 rounded-xl ring-2 ring-orange-200 seq-step-ring"
+            />
+          </>
+        )}
+        <div className={active ? 'relative z-10 rounded-xl seq-step-bounce' : 'contents'}>
+          {children}
+        </div>
+        {active && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-1.5 -right-1.5 z-20 flex items-center justify-center rounded-full bg-white px-1.5 py-0.5 text-[9px] font-extrabold leading-none text-orange-600 shadow-md ring-1 ring-orange-400 animate-bounce"
+          >
+            {step}/{steps}
+          </span>
+        )}
       </div>
     );
   }
