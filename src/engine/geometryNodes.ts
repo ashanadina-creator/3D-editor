@@ -65,6 +65,7 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
     { id: 'points', label: 'Split Tips', kind: 'points' },
   ],
   radialScatter: [{ id: 'points', label: 'Ring Points', kind: 'points' }],
+  distributeOnMesh: [{ id: 'points', label: 'Points', kind: 'points' }],
   meshPrimitive: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   instanceOnPoints: [
     { id: 'geometry', label: 'Instances', kind: 'geometry' },
@@ -84,6 +85,10 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   distributeFoliage: [{ id: 'geometry', label: 'Foliage', kind: 'geometry' }],
   joinGeometry: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   transformGeometry: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  setPivot: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'pivot', label: 'Pivot & Axis', kind: 'vector' },
+  ],
   geoMath: [{ id: 'value', label: 'Value', kind: 'number' }],
   groupOutput: [],
 };
@@ -116,6 +121,12 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'radius', label: 'Radius', kind: 'number' },
     { id: 'seed', label: 'Seed', kind: 'number' },
   ],
+  distributeOnMesh: [
+    { id: 'geometry', label: 'Mesh', kind: 'geometry' },
+    { id: 'count', label: 'Count', kind: 'number' },
+    { id: 'density', label: 'Density', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
   meshPrimitive: [
     { id: 'radius', label: 'Radius', kind: 'number' },
     { id: 'height', label: 'Height', kind: 'number' },
@@ -124,6 +135,7 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
   instanceOnPoints: [
     { id: 'points', label: 'Points', kind: 'points' },
     { id: 'geometry', label: 'Instance Mesh', kind: 'geometry' },
+    { id: 'pivot', label: 'Pivot & Axis', kind: 'vector' },
     { id: 'size', label: 'Scale', kind: 'number' },
     { id: 'density', label: 'Density', kind: 'number' },
     { id: 'seed', label: 'Seed', kind: 'number' },
@@ -154,6 +166,7 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
   ],
   distributeFoliage: [
     { id: 'points', label: 'Points', kind: 'points' },
+    { id: 'pivot', label: 'Pivot & Axis', kind: 'vector' },
     { id: 'size', label: 'Size', kind: 'number' },
     { id: 'density', label: 'Density', kind: 'number' },
     { id: 'seed', label: 'Seed', kind: 'number' },
@@ -163,6 +176,7 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'geometryB', label: 'Geometry B', kind: 'geometry' },
   ],
   transformGeometry: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  setPivot: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   geoMath: [
     { id: 'valueA', label: 'Value A', kind: 'number' },
     { id: 'valueB', label: 'Value B', kind: 'number' },
@@ -226,6 +240,7 @@ export const GEOMETRY_NODE_GROUPS: {
   {
     title: 'Points',
     items: [
+      { type: 'distributeOnMesh', label: 'Distribute on Mesh', description: 'Sebar titik di Face, Vertex, atau Edge' },
       { type: 'curveToPoints', label: 'Curve to Points', description: 'Sebar titik sepanjang kurva' },
       { type: 'radialScatter', label: 'Radial Ring Scatter', description: 'Sebar titik melingkar (akar, baut, kolom)' },
     ],
@@ -235,6 +250,7 @@ export const GEOMETRY_NODE_GROUPS: {
     items: [
       { type: 'curveToMesh', label: 'Curve to Mesh', description: 'Sweep kurva jadi mesh silinder + UV cabang' },
       { type: 'meshPrimitive', label: 'Mesh Primitive', description: 'Icosphere, kartu UV, kerucut, silinder, kubus' },
+      { type: 'setPivot', label: 'Set Pivot & Axis', description: 'Pilih titik tempel (X,Y) & arah di gambar UV' },
       { type: 'instanceOnPoints', label: 'Instance on Points', description: 'Tempel & sebar mesh di setiap titik' },
     ],
   },
@@ -272,7 +288,9 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   curveDisplace: 'border-sky-400/60',
   repeatSplit: 'border-orange-300/65',
   radialScatter: 'border-amber-300/65',
+  distributeOnMesh: 'border-amber-400/75',
   meshPrimitive: 'border-fuchsia-400/60',
+  setPivot: 'border-rose-400/65',
   instanceOnPoints: 'border-lime-400/65',
   rootButtress: 'border-cyan-300/80',
   recursiveBranches: 'border-cyan-300/80',
@@ -365,6 +383,19 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         reach: 1.8,
         height: 0,
         jitter: 0.35,
+        seed: 1042,
+      };
+    case 'distributeOnMesh':
+      return {
+        id: nid,
+        type,
+        name: 'Distribute on Mesh',
+        distributeMode: 'faces',
+        distributeMethod: 'random',
+        count: 32,
+        density: 1.0,
+        minDistance: 0.25,
+        normalOffset: 0,
         seed: 1042,
       };
     case 'meshPrimitive':
@@ -493,6 +524,18 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         location: [0, 0, 0],
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
+      };
+    case 'setPivot':
+      return {
+        id: nid,
+        type,
+        name: 'Set Pivot & Axis',
+        pivotU: 0.5,
+        pivotV: 0.08,
+        axisAngleDeg: 0,
+        tiltDeg: 25,
+        alignToNormal: true,
+        lockPivotOrigin: true,
       };
     case 'geoMath':
       return { id: nid, type, name: 'Math', operation: 'multiply', value: 1, valueB: 1 };
@@ -908,27 +951,619 @@ function buildMeshPrimitive(
   return mb.build();
 }
 
+export interface PivotSpec {
+  u: number;
+  v: number;
+  axisAngleDeg: number;
+  tiltDeg: number;
+  alignToNormal: boolean;
+  lockOrigin: boolean;
+}
+
+/** Rotate a 3D vector around Z (axis roll), then X (pitch/tilt), then Y (yaw). */
+function rotateVecZXY(p: Vec3, rotZDeg: number, rotXDeg: number, rotYDeg: number): Vec3 {
+  let x = p[0];
+  let y = p[1];
+  let z = p[2];
+  if (Math.abs(rotZDeg) > 1e-4) {
+    const rz = (rotZDeg * Math.PI) / 180;
+    const cz = Math.cos(rz);
+    const sz = Math.sin(rz);
+    const nx = x * cz - y * sz;
+    const ny = x * sz + y * cz;
+    x = nx;
+    y = ny;
+  }
+  if (Math.abs(rotXDeg) > 1e-4) {
+    const rx = (rotXDeg * Math.PI) / 180;
+    const cx = Math.cos(rx);
+    const sx = Math.sin(rx);
+    const ny = y * cx - z * sx;
+    const nz = y * sx + z * cx;
+    y = ny;
+    z = nz;
+  }
+  if (Math.abs(rotYDeg) > 1e-4) {
+    const ry = (rotYDeg * Math.PI) / 180;
+    const cy = Math.cos(ry);
+    const sy = Math.sin(ry);
+    const nx = x * cy + z * sy;
+    const nz = -x * sy + z * cy;
+    x = nx;
+    z = nz;
+  }
+  return [x, y, z];
+}
+
+/** Align local +Y axis onto an arbitrary normalized target direction vector. */
+function alignUpToDir(p: Vec3, targetDir: Vec3): Vec3 {
+  const dir = norm3(targetDir);
+  const upDot = dir[1];
+  if (upDot > 0.9999) return p;
+  if (upDot < -0.9999) return [p[0], -p[1], -p[2]];
+  // Rodrigues rotation from (0,1,0) to dir: axis = up x dir = (dir.z, 0, -dir.x)
+  const kx = dir[2];
+  const kz = -dir[0];
+  const kLen = Math.hypot(kx, kz);
+  if (kLen < 1e-6) return p;
+  const ax = kx / kLen;
+  const az = kz / kLen;
+  const cosA = upDot;
+  const sinA = kLen;
+  // v_rot = v*cosA + (a x v)*sinA + a*(a.v)*(1-cosA)
+  const crossX = -az * p[1];
+  const crossY = az * p[0] - ax * p[2];
+  const crossZ = ax * p[1];
+  const dotAV = ax * p[0] + az * p[2];
+  return [
+    p[0] * cosA + crossX * sinA + ax * dotAV * (1 - cosA),
+    p[1] * cosA + crossY * sinA,
+    p[2] * cosA + crossZ * sinA + az * dotAV * (1 - cosA),
+  ];
+}
+
+/**
+ * Finds the 3D position corresponding to normalized UV (u, v) on a mesh using exact
+ * triangle barycentric coordinates when available, falling back to UV bounding-box interpolation.
+ */
+function sampleMeshPosAtUv(mesh: MeshData, vertIds: Set<number>, u: number, v: number): Vec3 {
+  const posById = new Map(mesh.vertices.map((vt) => [vt.id, vt.pos]));
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (const id of vertIds) {
+    const p = posById.get(id);
+    if (!p) continue;
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+    if (p[2] < minZ) minZ = p[2];
+    if (p[2] > maxZ) maxZ = p[2];
+  }
+  if (!Number.isFinite(minX)) return [0, 0, 0];
+
+  let bestDist = Infinity;
+  let bestPos: Vec3 | null = null;
+  for (const face of mesh.faces) {
+    if (!face.uvs || face.uvs.length !== face.vertIds.length || face.vertIds.length < 3) continue;
+    if (!vertIds.has(face.vertIds[0])) continue;
+    const p0 = posById.get(face.vertIds[0]);
+    const uv0 = face.uvs[0];
+    if (!p0) continue;
+    for (let i = 1; i < face.vertIds.length - 1; i++) {
+      const p1 = posById.get(face.vertIds[i]);
+      const p2 = posById.get(face.vertIds[i + 1]);
+      if (!p1 || !p2) continue;
+      const uv1 = face.uvs[i];
+      const uv2 = face.uvs[i + 1];
+      const d = (uv1[1] - uv2[1]) * (uv0[0] - uv2[0]) + (uv2[0] - uv1[0]) * (uv0[1] - uv2[1]);
+      if (Math.abs(d) < 1e-7) continue;
+      const a = ((uv1[1] - uv2[1]) * (u - uv2[0]) + (uv2[0] - uv1[0]) * (v - uv2[1])) / d;
+      const b = ((uv2[1] - uv0[1]) * (u - uv2[0]) + (uv0[0] - uv2[0]) * (v - uv2[1])) / d;
+      const c = 1 - a - b;
+      const outside = Math.max(0, -a) + Math.max(0, -b) + Math.max(0, -c);
+      if (outside < bestDist) {
+        bestDist = outside;
+        bestPos = [
+          p0[0] * a + p1[0] * b + p2[0] * c,
+          p0[1] * a + p1[1] * b + p2[1] * c,
+          p0[2] * a + p1[2] * b + p2[2] * c,
+        ];
+        if (outside === 0) return bestPos;
+      }
+    }
+  }
+  if (bestPos && bestDist < 0.25) return bestPos;
+  return [
+    minX + (maxX - minX) * u,
+    minY + (maxY - minY) * v,
+    (minZ + maxZ) * 0.5,
+  ];
+}
+
+/**
+ * Re-pivots a mesh so the chosen UV point (u, v) sits cleanly at local origin (0,0,0),
+ * rotates the picked image growth axis onto +Y, and applies tiltDeg around X.
+ * Supports multi-card meshes by pivoting each connected UV island around its own stem point.
+ */
+function applyUvPivotToMesh(mesh: MeshData, pivot: PivotSpec): MeshData {
+  if (!mesh.vertices.length) return createEmptyMesh();
+  const u = clamp01(pivot.u);
+  const v = clamp01(pivot.v);
+
+  // Group connected vertices into islands (Union-Find over face vertIds)
+  const parent = new Map<number, number>();
+  const find = (x: number): number => {
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    let cur = x;
+    while (parent.get(cur) !== root) {
+      const next = parent.get(cur)!;
+      parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  };
+  for (const vt of mesh.vertices) parent.set(vt.id, vt.id);
+  for (const f of mesh.faces) {
+    for (let i = 1; i < f.vertIds.length; i++) {
+      const ra = find(f.vertIds[0]);
+      const rb = find(f.vertIds[i]);
+      if (ra !== rb) parent.set(rb, ra);
+    }
+  }
+  const islands = new Map<number, Set<number>>();
+  for (const vt of mesh.vertices) {
+    const r = find(vt.id);
+    let set = islands.get(r);
+    if (!set) {
+      set = new Set();
+      islands.set(r, set);
+    }
+    set.add(vt.id);
+  }
+  const islandOrigins = new Map<number, Vec3>();
+  for (const [root, ids] of islands.entries()) {
+    islandOrigins.set(root, sampleMeshPosAtUv(mesh, ids, u, v));
+  }
+
+  return {
+    ...mesh,
+    vertices: mesh.vertices.map((vt) => {
+      const origin = islandOrigins.get(find(vt.id)) ?? [0, 0, 0];
+      const shifted: Vec3 = [
+        vt.pos[0] - origin[0],
+        vt.pos[1] - origin[1],
+        vt.pos[2] - origin[2],
+      ];
+      return {
+        ...vt,
+        pos: rotateVecZXY(shifted, pivot.axisAngleDeg, pivot.tiltDeg, 0),
+      };
+    }),
+  };
+}
+
+/**
+ * Emits leaf cards anchored EXACTLY at `tip.pos` using the user-picked UV pivot `(u, v)`,
+ * rotating the picked image axis onto +Y (or branch tangent when `alignToNormal` is enabled)
+ * plus `tiltDeg` pitch so stems actually touch the branch mesh with zero floating gap.
+ */
+function addPivotedLeafCards(
+  mb: ReturnType<typeof createMeshBuilder>,
+  tip: ScatterPoint,
+  size: number,
+  pivot: PivotSpec,
+  rand: () => number,
+  cardCount: number
+) {
+  const halfW = size * 0.56;
+  const cardH = size * 1.05;
+  const px = (clamp01(pivot.u) - 0.5) * 2 * halfW;
+  const py = clamp01(pivot.v) * cardH;
+  const baseCorners: [Vec3, [number, number]][] = [
+    [[-halfW - px, 0 - py, 0], [0, 0]],
+    [[halfW - px, 0 - py, 0], [1, 0]],
+    [[halfW - px, cardH - py, 0], [1, 1]],
+    [[-halfW - px, cardH - py, 0], [0, 1]],
+  ];
+
+  const baseDir = pivot.alignToNormal && tip.dir ? norm3(tip.dir) : ([0, 1, 0] as Vec3);
+
+  for (let i = 0; i < cardCount; i++) {
+    const yaw = (i / cardCount) * 360 + (rand() - 0.5) * 28;
+    const slightSpread = cardCount > 1 ? 14 + (rand() - 0.5) * 16 : 0;
+    const localOff: Vec3 = pivot.lockOrigin
+      ? [0, 0, 0]
+      : [
+          (rand() - 0.5) * size * 0.2,
+          (rand() - 0.5) * size * 0.14,
+          (rand() - 0.5) * size * 0.2,
+        ];
+    const anchor = add3(tip.pos, localOff);
+
+    const vIds = baseCorners.map(([corner], cIdx) => {
+      // 1) Align picked image axis onto local +Y (rotate around Z by axisAngleDeg)
+      // 2) Apply pitch/tilt & natural fan spread (rotate around X), then fan yaw (around Y)
+      const oriented = rotateVecZXY(
+        corner,
+        pivot.axisAngleDeg,
+        pivot.tiltDeg + slightSpread,
+        yaw
+      );
+      // 3) Optionally align local +Y axis to the branch tangent vector
+      const finalRel = pivot.alignToNormal && tip.dir ? alignUpToDir(oriented, baseDir) : oriented;
+      const sunVal = cIdx >= 2 ? clamp01(tip.sun + 0.28) : clamp01(tip.sun - 0.14);
+      return mb.addVert(add3(anchor, finalRel), 1, sunVal, cIdx >= 2 ? 0.92 : 0.45);
+    });
+
+    mb.addFace(
+      vIds,
+      baseCorners.map(([, uv]) => uv)
+    );
+  }
+}
+
 function instanceMeshAtPoints(
   proto: MeshData,
   pts: ScatterPoint[],
   scaleFactor: number,
   density: number,
   jitter: number,
-  seed: number
+  seed: number,
+  pivot?: PivotSpec,
+  alignToNormal = false
 ): MeshData {
   if (!proto.vertices.length || !pts.length) return createEmptyMesh();
   const rand = mulberry32((Math.floor(seed) || 1042) + 4177);
   const keepProb = Math.min(1, Math.max(0.1, density));
+  const preparedProto = pivot ? applyUvPivotToMesh(proto, pivot) : proto;
+  const shouldAlign = pivot ? pivot.alignToNormal : alignToNormal;
   let acc = createEmptyMesh();
   for (const pt of pts) {
     if (keepProb < 0.999 && rand() > keepProb) continue;
     const s = Math.max(0.05, pt.scale * scaleFactor * (1 + (rand() - 0.5) * jitter * 0.45));
     const rotY = rand() * 360 * jitter;
-    const rotX = pt.droop ? 32 : (rand() - 0.5) * 18 * jitter;
-    const inst = transformMeshData(proto, pt.pos, [rotX, rotY, 0], [s, s, s]);
+    const rotX = shouldAlign || pivot ? 0 : pt.droop ? 32 : (rand() - 0.5) * 18 * jitter;
+    let inst = preparedProto;
+    if (shouldAlign && pt.dir) {
+      inst = {
+        ...inst,
+        vertices: inst.vertices.map((vt) => {
+          const spun = rotateVecZXY(vt.pos, 0, rotX, rotY);
+          const aligned = alignUpToDir(spun, pt.dir!);
+          return {
+            ...vt,
+            pos: [
+              pt.pos[0] + aligned[0] * s,
+              pt.pos[1] + aligned[1] * s,
+              pt.pos[2] + aligned[2] * s,
+            ] as Vec3,
+          };
+        }),
+      };
+    } else {
+      inst = transformMeshData(inst, pt.pos, [rotX, rotY, 0], [s, s, s]);
+    }
     acc = mergeMeshData(acc, inst);
   }
   return acc;
+}
+
+function normVec3Safe(v: Vec3): Vec3 {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (len < 1e-8) return [0, 1, 0];
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function distributePointsOnMesh(
+  mesh: MeshData,
+  mode: 'faces' | 'vertices' | 'edges',
+  method: 'random' | 'centers' | 'poisson',
+  count: number,
+  density: number,
+  minDistance: number,
+  normalOffset: number,
+  seed: number
+): ScatterPoint[] {
+  if (!mesh.vertices.length) return [];
+  const rand = mulberry32((Math.floor(seed) || 1042) + 8191);
+  const posById = new Map<number, Vec3>();
+  for (const v of mesh.vertices) posById.set(v.id, v.pos);
+
+  const safeDensity = Math.max(0, Math.min(4, density));
+  const safeCount = Math.max(1, Math.min(2000, Math.round(count)));
+  const minDist = Math.max(0.02, minDistance);
+  const minDistSq = minDist * minDist;
+  const maxSafety = 5000;
+
+  const pushPoint = (out: ScatterPoint[], p: Vec3, nRaw: Vec3) => {
+    const n = normVec3Safe(nRaw);
+    out.push({
+      pos:
+        normalOffset !== 0
+          ? [p[0] + n[0] * normalOffset, p[1] + n[1] * normalOffset, p[2] + n[2] * normalOffset]
+          : [p[0], p[1], p[2]],
+      dir: n,
+      scale: 1,
+      sun: clamp01(0.45 + n[1] * 0.45),
+    });
+  };
+
+  // Precompute per-triangle normals/areas and per-vertex smooth normals.
+  interface Tri {
+    a: Vec3;
+    b: Vec3;
+    c: Vec3;
+    normal: Vec3;
+    area: number;
+  }
+  const tris: Tri[] = [];
+  const vertNormalAcc = new Map<number, Vec3>();
+  const faceMeta: { center: Vec3; normal: Vec3 }[] = [];
+  const edgeMap = new Map<string, { idA: number; idB: number; a: Vec3; b: Vec3; len: number; normalAcc: Vec3 }>();
+
+  const addVertNormal = (id: number, wn: Vec3) => {
+    const cur = vertNormalAcc.get(id);
+    if (cur) {
+      cur[0] += wn[0];
+      cur[1] += wn[1];
+      cur[2] += wn[2];
+    } else {
+      vertNormalAcc.set(id, [wn[0], wn[1], wn[2]]);
+    }
+  };
+
+  for (const face of mesh.faces) {
+    const ids = face.vertIds;
+    if (!ids || ids.length < 3) continue;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let validVerts = 0;
+    const fNorm: Vec3 = [0, 0, 0];
+
+    for (let i = 0; i < ids.length; i++) {
+      const p = posById.get(ids[i]);
+      if (p) {
+        cx += p[0];
+        cy += p[1];
+        cz += p[2];
+        validVerts++;
+      }
+    }
+
+    for (let k = 1; k < ids.length - 1; k++) {
+      const a = posById.get(ids[0]);
+      const b = posById.get(ids[k]);
+      const c = posById.get(ids[k + 1]);
+      if (!a || !b || !c) continue;
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const area2 = Math.hypot(nx, ny, nz);
+      const area = area2 * 0.5;
+      if (area < 1e-8) continue;
+      const normal: Vec3 = [nx / area2, ny / area2, nz / area2];
+      tris.push({ a, b, c, normal, area });
+      // Weight vertex & face normals by area (0.5 * cross product).
+      const wx = nx * 0.5, wy = ny * 0.5, wz = nz * 0.5;
+      fNorm[0] += wx; fNorm[1] += wy; fNorm[2] += wz;
+      addVertNormal(ids[0], [wx, wy, wz]);
+      addVertNormal(ids[k], [wx, wy, wz]);
+      addVertNormal(ids[k + 1], [wx, wy, wz]);
+    }
+
+    if (validVerts >= 3) {
+      faceMeta.push({
+        center: [cx / validVerts, cy / validVerts, cz / validVerts],
+        normal: normVec3Safe(fNorm),
+      });
+    }
+
+    for (let i = 0; i < ids.length; i++) {
+      const idA = ids[i];
+      const idB = ids[(i + 1) % ids.length];
+      if (idA === idB) continue;
+      const key = idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+      const existing = edgeMap.get(key);
+      if (existing) {
+        existing.normalAcc[0] += fNorm[0];
+        existing.normalAcc[1] += fNorm[1];
+        existing.normalAcc[2] += fNorm[2];
+      } else {
+        const a = posById.get(idA);
+        const b = posById.get(idB);
+        if (!a || !b) continue;
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        if (len < 1e-7) continue;
+        edgeMap.set(key, {
+          idA,
+          idB,
+          a,
+          b,
+          len,
+          normalAcc: [fNorm[0], fNorm[1], fNorm[2]],
+        });
+      }
+    }
+  }
+
+  const out: ScatterPoint[] = [];
+
+  if (mode === 'vertices') {
+    const keepProb = Math.min(1, safeDensity);
+    for (const v of mesh.vertices) {
+      if (out.length >= maxSafety) break;
+      if (keepProb < 0.999 && rand() > keepProb) continue;
+      const n = vertNormalAcc.get(v.id) ?? [0, 1, 0];
+      pushPoint(out, v.pos, n);
+    }
+    return out;
+  }
+
+  if (mode === 'edges') {
+    const edges = Array.from(edgeMap.values());
+    if (!edges.length) return out;
+    if (method === 'centers') {
+      const keepProb = Math.min(1, safeDensity);
+      for (const e of edges) {
+        if (out.length >= maxSafety) break;
+        if (keepProb < 0.999 && rand() > keepProb) continue;
+        pushPoint(
+          out,
+          [(e.a[0] + e.b[0]) * 0.5, (e.a[1] + e.b[1]) * 0.5, (e.a[2] + e.b[2]) * 0.5],
+          e.normalAcc
+        );
+      }
+      return out;
+    }
+    if (method === 'poisson') {
+      const keepProb = Math.min(1, safeDensity);
+      for (const e of edges) {
+        const steps = Math.max(1, Math.floor(e.len / minDist));
+        for (let i = 0; i <= steps; i++) {
+          if (out.length >= Math.min(safeCount, maxSafety)) return out;
+          if (keepProb < 0.999 && rand() > keepProb) continue;
+          const t = steps > 0 ? i / steps : 0.5;
+          pushPoint(
+            out,
+            [
+              e.a[0] + (e.b[0] - e.a[0]) * t,
+              e.a[1] + (e.b[1] - e.a[1]) * t,
+              e.a[2] + (e.b[2] - e.a[2]) * t,
+            ],
+            e.normalAcc
+          );
+        }
+      }
+      return out;
+    }
+    // Random length-weighted along edges
+    const cum: number[] = [];
+    let totalLen = 0;
+    for (const e of edges) {
+      totalLen += e.len;
+      cum.push(totalLen);
+    }
+    const target = Math.max(0, Math.min(2000, Math.round(safeCount * safeDensity)));
+    for (let i = 0; i < target; i++) {
+      const pick = rand() * totalLen;
+      let lo = 0, hi = cum.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] < pick) lo = mid + 1;
+        else hi = mid;
+      }
+      const e = edges[lo];
+      const t = rand();
+      pushPoint(
+        out,
+        [
+          e.a[0] + (e.b[0] - e.a[0]) * t,
+          e.a[1] + (e.b[1] - e.a[1]) * t,
+          e.a[2] + (e.b[2] - e.a[2]) * t,
+        ],
+        e.normalAcc
+      );
+    }
+    return out;
+  }
+
+  // mode === 'faces'
+  if (method === 'centers') {
+    const keepProb = Math.min(1, safeDensity);
+    for (const fm of faceMeta) {
+      if (out.length >= maxSafety) break;
+      if (keepProb < 0.999 && rand() > keepProb) continue;
+      pushPoint(out, fm.center, fm.normal);
+    }
+    return out;
+  }
+
+  if (!tris.length) return out;
+  const cumArea: number[] = [];
+  let totalArea = 0;
+  for (const t of tris) {
+    totalArea += t.area;
+    cumArea.push(totalArea);
+  }
+  if (totalArea < 1e-8) return out;
+
+  const sampleTri = (): { p: Vec3; n: Vec3 } => {
+    const pick = rand() * totalArea;
+    let lo = 0, hi = cumArea.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumArea[mid] < pick) lo = mid + 1;
+      else hi = mid;
+    }
+    const tri = tris[lo];
+    const r1 = Math.sqrt(rand());
+    const r2 = rand();
+    const w0 = 1 - r1;
+    const w1 = r1 * (1 - r2);
+    const w2 = r1 * r2;
+    return {
+      p: [
+        tri.a[0] * w0 + tri.b[0] * w1 + tri.c[0] * w2,
+        tri.a[1] * w0 + tri.b[1] * w1 + tri.c[1] * w2,
+        tri.a[2] * w0 + tri.b[2] * w1 + tri.c[2] * w2,
+      ],
+      n: tri.normal,
+    };
+  };
+
+  const target = Math.max(0, Math.min(2000, Math.round(safeCount * safeDensity)));
+  if (method === 'random') {
+    for (let i = 0; i < target; i++) {
+      const s = sampleTri();
+      pushPoint(out, s.p, s.n);
+    }
+    return out;
+  }
+
+  // Poisson-disc sampling using spatial hash grid
+  const invCell = 1 / minDist;
+  const grid = new Map<string, Vec3[]>();
+  const keyOf = (x: number, y: number, z: number) =>
+    `${Math.floor(x * invCell)},${Math.floor(y * invCell)},${Math.floor(z * invCell)}`;
+  const maxAttempts = Math.min(6000, Math.max(target * 8, 64));
+
+  for (let attempt = 0; attempt < maxAttempts && out.length < target; attempt++) {
+    const s = sampleTri();
+    const gx = Math.floor(s.p[0] * invCell);
+    const gy = Math.floor(s.p[1] * invCell);
+    const gz = Math.floor(s.p[2] * invCell);
+    let tooClose = false;
+    outer: for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = grid.get(`${gx + dx},${gy + dy},${gz + dz}`);
+          if (!bucket) continue;
+          for (const q of bucket) {
+            const ddx = s.p[0] - q[0];
+            const ddy = s.p[1] - q[1];
+            const ddz = s.p[2] - q[2];
+            if (ddx * ddx + ddy * ddy + ddz * ddz < minDistSq) {
+              tooClose = true;
+              break outer;
+            }
+          }
+        }
+      }
+    }
+    if (tooClose) continue;
+    const key = keyOf(s.p[0], s.p[1], s.p[2]);
+    const list = grid.get(key);
+    if (list) list.push(s.p);
+    else grid.set(key, [s.p]);
+    pushPoint(out, s.p, s.n);
+  }
+  return out;
 }
 
 // ---------- Internal Evaluation Values ----------
@@ -938,6 +1573,8 @@ export interface ScatterPoint {
   scale: number;
   sun: number;
   droop?: boolean;
+  /** Optional local growth/normal direction (e.g. branch tip tangent). */
+  dir?: Vec3;
 }
 
 interface SpineCurve {
@@ -991,7 +1628,8 @@ type EvalValue =
   | { kind: 'number'; value: number }
   | { kind: 'geometry'; value: MeshData }
   | { kind: 'curve'; value: CurveBundle }
-  | { kind: 'points'; value: ScatterPoint[] };
+  | { kind: 'points'; value: ScatterPoint[] }
+  | { kind: 'vector'; value: Vec3; pivot?: PivotSpec };
 
 function cloneSpine(s: SpineCurve): SpineCurve {
   return {
@@ -1122,7 +1760,7 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
       const endSun = clamp01((endPos[1] / fullH) * 0.85 + 0.12);
 
       if (level >= levels) {
-        tips.push({ pos: endPos, scale: 1.0, sun: endSun, droop: isWillow });
+        tips.push({ pos: endPos, scale: 1.0, sun: endSun, droop: isWillow, dir: d });
         if (branches.density >= 0.85) {
           tips.push({
             pos: add3(endPts[Math.max(1, endPts.length - 2)], [
@@ -1133,6 +1771,7 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
             scale: 0.78,
             sun: clamp01(endSun - 0.16),
             droop: isWillow,
+            dir: d,
           });
         }
         return;
@@ -1211,6 +1850,7 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
         pos: [apexPt[0], apexPt[1] + branches.leafSize * 0.55, apexPt[2]],
         scale: 1.22,
         sun: 0.92,
+        dir: [0, 1, 0],
       });
     }
   }
@@ -1284,6 +1924,20 @@ export function evaluateGeometryNodeGraph(
     const getPts = (inSocket: string): ScatterPoint[] => {
       const v = getInput(inSocket);
       return v?.kind === 'points' ? v.value : [];
+    };
+
+    const getPivot = (inSocket: string): PivotSpec | undefined => {
+      const v = getInput(inSocket);
+      if (v?.kind !== 'vector') return undefined;
+      if (v.pivot) return v.pivot;
+      return {
+        u: clamp01(v.value[0]),
+        v: clamp01(v.value[1]),
+        axisAngleDeg: v.value[2] ?? 0,
+        tiltDeg: 0,
+        alignToNormal: true,
+        lockOrigin: true,
+      };
     };
 
     switch (node.type) {
@@ -1427,6 +2081,30 @@ export function evaluateGeometryNodeGraph(
         result = { kind: 'points', value: pts };
         break;
       }
+      case 'distributeOnMesh': {
+        const mesh = getGeo('geometry');
+        const mode = node.distributeMode ?? 'faces';
+        const method = node.distributeMethod ?? 'random';
+        const count = getNum('count', node.count ?? 32);
+        const density = getNum('density', node.density ?? 1.0);
+        const seed = getNum('seed', node.seed ?? 1042);
+        const minDistance = node.minDistance ?? 0.25;
+        const normalOffset = node.normalOffset ?? 0;
+        result = {
+          kind: 'points',
+          value: distributePointsOnMesh(
+            mesh,
+            mode,
+            method,
+            count,
+            density,
+            minDistance,
+            normalOffset,
+            seed
+          ),
+        };
+        break;
+      }
       case 'repeatSplit': {
         const src = getCurve('curve');
         if (!src) {
@@ -1484,6 +2162,7 @@ export function evaluateGeometryNodeGraph(
       case 'instanceOnPoints': {
         const pts = getPts('points');
         const proto = getGeo('geometry');
+        const pivot = getPivot('pivot');
         const scaleFactor = Math.max(0.05, getNum('size', node.size ?? 1.0));
         const density = Math.max(0.1, Math.min(2.5, getNum('density', node.density ?? 1.0)));
         const seed = getNum('seed', node.seed ?? 1042);
@@ -1498,7 +2177,9 @@ export function evaluateGeometryNodeGraph(
               scaleFactor,
               density,
               node.jitter ?? 0.45,
-              seed
+              seed,
+              pivot,
+              Boolean(node.alignToNormal)
             ),
           };
         }
@@ -1710,11 +2391,26 @@ export function evaluateGeometryNodeGraph(
           result = { kind: 'geometry', value: createEmptyMesh() };
           break;
         }
+        const pivot = getPivot('pivot');
         const cPrim = findChildNode(node, 'meshPrimitive');
         const cInst = findChildNode(node, 'instanceOnPoints');
         const leafSize = Math.max(0.12, getNum('size', cInst?.size ?? node.size ?? 0.68));
         const leafDensity = Math.max(0.2, Math.min(2.5, getNum('density', cInst?.density ?? node.density ?? 1.0)));
         const seed = getNum('seed', node.seed ?? 1042);
+
+        // When a Set Pivot & Axis node is wired in, lock leaf stems strictly at the picked UV point!
+        if (pivot) {
+          const mb = createMeshBuilder();
+          const rand = mulberry32((Math.floor(seed) || 1042) + 5501);
+          const cardsPerTip = Math.max(1, Math.min(6, Math.round(leafDensity * 3)));
+          for (const tip of pts) {
+            const baseR = leafSize * tip.scale;
+            addPivotedLeafCards(mb, tip, baseR, pivot, rand, cardsPerTip);
+          }
+          result = { kind: 'geometry', value: mb.build() };
+          break;
+        }
+
         const childShape = cPrim?.primitiveShape;
         const useCustomPrim =
           childShape === 'cube' || childShape === 'cylinder' || childShape === 'coneSkirt';
@@ -1818,6 +2514,30 @@ export function evaluateGeometryNodeGraph(
             node.scale ?? [1, 1, 1]
           ),
         };
+        break;
+      }
+      case 'setPivot': {
+        const pivotSpec: PivotSpec = {
+          u: clamp01(node.pivotU ?? 0.5),
+          v: clamp01(node.pivotV ?? 0.08),
+          axisAngleDeg: node.axisAngleDeg ?? 0,
+          tiltDeg: node.tiltDeg ?? 25,
+          alignToNormal: node.alignToNormal !== false,
+          lockOrigin: node.lockPivotOrigin !== false,
+        };
+        if (socketId === 'pivot') {
+          result = {
+            kind: 'vector',
+            value: [pivotSpec.u, pivotSpec.v, pivotSpec.axisAngleDeg],
+            pivot: pivotSpec,
+          };
+        } else {
+          const src = getGeo('geometry');
+          result = {
+            kind: 'geometry',
+            value: applyUvPivotToMesh(src, pivotSpec),
+          };
+        }
         break;
       }
       case 'groupOutput':

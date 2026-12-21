@@ -24,7 +24,7 @@ import {
   resolveObjectAddonId,
   syncParentPatchToChildNodes,
 } from '../engine/geometryNodes';
-import { useDataBlockActions, useDataBlocks } from '../engine/dataBlocks';
+import { useDataBlockActions, useDataBlocks, useImageDataBlocks } from '../engine/dataBlocks';
 import {
   getAddonLabel,
   isAddonEnabled,
@@ -39,6 +39,7 @@ import {
 } from '../addons/tree/treeEngine';
 import { AnimatableSlider } from './AnimatableValue';
 import { applyLinkedNodePatch, NodeStackEditor } from './NodeStackEditor';
+import { PivotImagePicker } from './PivotImagePicker';
 
 interface Props {
   object: SceneObject | undefined;
@@ -87,6 +88,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
 }) => {
   const dataBlockActions = useDataBlockActions();
   const allBlocks = useDataBlocks();
+  const [imageBlocks] = useImageDataBlocks();
   const savedGeoBlocks = useMemo(
     () => allBlocks.filter((b) => b.type === 'geometryNodes'),
     [allBlocks]
@@ -118,6 +120,19 @@ export const GeometryNodeEditor: React.FC<Props> = ({
         : [],
     [blockId, object, objects]
   );
+
+  const defaultLeafImageUrl = useMemo(() => {
+    const findImg = (obj?: SceneObject) =>
+      obj?.materialNodes?.find((n) => n.type === 'imageTexture' && n.imageDataUrl)?.imageDataUrl ||
+      obj?.textureDataUrl;
+    const direct = findImg(object);
+    if (direct) return direct;
+    for (const sibling of sharedObjects) {
+      const siblingImg = findImg(sibling);
+      if (siblingImg) return siblingImg;
+    }
+    return undefined;
+  }, [object, sharedObjects]);
 
   const stats = useMemo(() => {
     if (!nodes.length) return null;
@@ -1069,6 +1084,122 @@ export const GeometryNodeEditor: React.FC<Props> = ({
           </div>
         );
 
+      case 'distributeOnMesh': {
+        const distMode = node.distributeMode ?? 'faces';
+        const distMethod = node.distributeMethod ?? 'random';
+        const showMethod = distMode === 'faces' || distMode === 'edges';
+        const showCount = showMethod && distMethod !== 'centers';
+        const showMinDist = showMethod && distMethod === 'poisson';
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: 'faces', label: 'Face' },
+                  { id: 'vertices', label: 'Vertex' },
+                  { id: 'edges', label: 'Edge' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setNode(node, { distributeMode: m.id })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold transition-colors ${
+                    distMode === m.id
+                      ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                      : 'bg-[#111720] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {showMethod && (
+              <select
+                value={distMethod}
+                onChange={(e) =>
+                  setNode(node, {
+                    distributeMethod: e.target.value as 'random' | 'centers' | 'poisson',
+                  })
+                }
+                className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-2 text-[9px] text-slate-100"
+              >
+                <option value="random">
+                  {distMode === 'faces' ? 'Acak (Area Face)' : 'Acak (Panjang Edge)'}
+                </option>
+                <option value="centers">
+                  {distMode === 'faces' ? 'Tengah Face (Centroid)' : 'Tengah Edge (Midpoint)'}
+                </option>
+                <option value="poisson">
+                  {distMode === 'faces' ? 'Poisson (Jarak Minimum)' : 'Berjarak Rata di Edge'}
+                </option>
+              </select>
+            )}
+            {showCount && (
+              <AnimatableSlider
+                id={`${anim}.count`}
+                label="Count"
+                value={readNodeField(node, 'count', 32)}
+                min={1}
+                max={400}
+                step={1}
+                onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
+                formatValue={(v) => `${Math.round(v)}`}
+                labelWidthClass="w-14"
+                valueWidthClass="w-10"
+              />
+            )}
+            <AnimatableSlider
+              id={`${anim}.density`}
+              label="Density"
+              value={readNodeField(node, 'density', 1.0)}
+              min={0}
+              max={showCount ? 2.5 : 1.0}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { density: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            {showMinDist && (
+              <AnimatableSlider
+                id={`${anim}.minDistance`}
+                label="Min Dist"
+                value={readNodeField(node, 'minDistance', 0.25)}
+                min={0.05}
+                max={2.0}
+                step={0.02}
+                onChangeLive={(v) => setNode(node, { minDistance: v })}
+                labelWidthClass="w-14"
+                valueWidthClass="w-10"
+              />
+            )}
+            <AnimatableSlider
+              id={`${anim}.normalOffset`}
+              label="Offset"
+              value={readNodeField(node, 'normalOffset', 0)}
+              min={-1.0}
+              max={1.0}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { normalOffset: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={9999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+      }
+
       case 'meshPrimitive':
         return (
           <div className="space-y-1.5">
@@ -1174,6 +1305,15 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
               <input
                 type="checkbox"
+                checked={Boolean(node.alignToNormal)}
+                onChange={(e) => setNode(node, { alignToNormal: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Ikuti normal permukaan
+            </label>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
                 checked={Boolean(node.droopCards)}
                 onChange={(e) => setNode(node, { droopCards: e.target.checked })}
                 className="rounded border-white/20 bg-[#141922]"
@@ -1182,6 +1322,107 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             </label>
           </div>
         );
+
+      case 'setPivot': {
+        const pivotU = readNodeField(node, 'pivotU', 0.5);
+        const pivotV = readNodeField(node, 'pivotV', 0);
+        const axisAngleDeg = readNodeField(node, 'axisAngleDeg', 0);
+        const tiltDeg = readNodeField(node, 'tiltDeg', 0);
+        const selectedBlock = node.imageBlockId
+          ? imageBlocks.find((img) => img.id === node.imageBlockId)
+          : undefined;
+        const previewUrl = selectedBlock?.dataUrl || defaultLeafImageUrl;
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={node.imageBlockId ?? ''}
+              onChange={(e) => setNode(node, { imageBlockId: e.target.value || undefined })}
+              className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-2 text-[9px] text-slate-100"
+            >
+              <option value="">Auto (Material objek)</option>
+              {imageBlocks.map((img) => (
+                <option key={img.id} value={img.id}>
+                  {img.name}
+                </option>
+              ))}
+            </select>
+            <PivotImagePicker
+              imageUrl={previewUrl}
+              pivotU={pivotU}
+              pivotV={pivotV}
+              axisAngleDeg={axisAngleDeg}
+              onChange={(patch) => setNode(node, patch)}
+            />
+            <AnimatableSlider
+              id={`${anim}.pivotU`}
+              label="Pivot X"
+              value={pivotU}
+              min={0}
+              max={1}
+              step={0.01}
+              onChangeLive={(v) => setNode(node, { pivotU: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.pivotV`}
+              label="Pivot Y"
+              value={pivotV}
+              min={0}
+              max={1}
+              step={0.01}
+              onChangeLive={(v) => setNode(node, { pivotV: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.axisAngleDeg`}
+              label="Axis"
+              value={axisAngleDeg}
+              min={-180}
+              max={180}
+              step={1}
+              onChangeLive={(v) => setNode(node, { axisAngleDeg: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}°`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.tiltDeg`}
+              label="Tilt"
+              value={tiltDeg}
+              min={-180}
+              max={180}
+              step={1}
+              onChangeLive={(v) => setNode(node, { tiltDeg: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}°`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <div className="text-[8px] leading-tight text-slate-400">
+              Tilt: 0° = sejajar atas, 90° = mendatar, 180° = turun
+            </div>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={node.alignToNormal !== false}
+                onChange={(e) => setNode(node, { alignToNormal: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Ikuti arah cabang (Normal)
+            </label>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={node.lockPivotOrigin !== false}
+                onChange={(e) => setNode(node, { lockPivotOrigin: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Kunci pangkal (tanpa melayang)
+            </label>
+          </div>
+        );
+      }
 
       default:
         return null;

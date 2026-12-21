@@ -504,6 +504,7 @@ export type GeometryNodeType =
   | 'curveDisplace'
   | 'repeatSplit'
   | 'radialScatter'
+  | 'distributeOnMesh'
   | 'meshPrimitive'
   | 'instanceOnPoints'
   | 'rootButtress'
@@ -514,6 +515,7 @@ export type GeometryNodeType =
   | 'distributeFoliage'
   | 'joinGeometry'
   | 'transformGeometry'
+  | 'setPivot'
   | 'geoMath'
   | 'groupOutput';
 
@@ -595,6 +597,28 @@ export interface GeometryNode {
   noise?: number;
   /** Angular/positional jitter (0..1) for radialScatter / instanceOnPoints. */
   jitter?: number;
+  /** Target element domain for distributeOnMesh node. */
+  distributeMode?: 'faces' | 'vertices' | 'edges';
+  /** Sampling strategy for distributeOnMesh (faces/edges). */
+  distributeMethod?: 'random' | 'centers' | 'poisson';
+  /** Minimum spacing distance for poisson / even edge sampling. */
+  minDistance?: number;
+  /** Offset distance along point normal when scattering on mesh elements. */
+  normalOffset?: number;
+  /** Image/UV pivot X coordinate [0..1] for setPivot (0 = left, 1 = right). */
+  pivotU?: number;
+  /** Image/UV pivot Y coordinate [0..1] for setPivot (0 = bottom, 1 = top). */
+  pivotV?: number;
+  /** Image-space growth axis angle in degrees for setPivot (0 = up, +90 = right, 180 = down). */
+  axisAngleDeg?: number;
+  /** 3D pitch/tilt angle in degrees from up (0 = straight up, 90 = horizontal/outward, 180 = drooping down). */
+  tiltDeg?: number;
+  /** Align instanced cards/meshes along point tangent/branch direction when available. */
+  alignToNormal?: boolean;
+  /** Lock pivot stem exactly on anchor point (disables random positional float offset). */
+  lockPivotOrigin?: boolean;
+  /** Optional Image Data-Block ID used as interactive preview inside setPivot node UI. */
+  imageBlockId?: string;
   /** Shared UI cascade stack identifier (matches MaterialNode.stackId). */
   stackId?: string;
   /** Shared UI linked-duplicate group identifier (matches MaterialNode.linkGroupId). */
