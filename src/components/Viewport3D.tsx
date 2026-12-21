@@ -4382,8 +4382,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             planeMesh.rotation.y = Math.PI;
           } else if (refImg.view === 'right') {
             planeMesh.rotation.y = Math.PI / 2;
+          } else if (refImg.view === 'left') {
+            planeMesh.rotation.y = -Math.PI / 2;
           } else if (refImg.view === 'top') {
             planeMesh.rotation.x = -Math.PI / 2;
+          } else if (refImg.view === 'bottom') {
+            planeMesh.rotation.x = Math.PI / 2;
           }
         } else if (refImg.plane === 'front') {
           planeMesh.rotation.set(0, 0, 0);
