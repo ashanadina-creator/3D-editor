@@ -352,7 +352,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
     useEffect(() => {
       try { localStorage.setItem('zeliya_show_fps', String(fpsVisible)); } catch { /* Ignore storage errors */ }
-      if (fpsLabelRef.current) fpsLabelRef.current.parentElement?.classList.toggle('hidden', !fpsVisible);
     }, [fpsVisible]);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
