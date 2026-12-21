@@ -63,7 +63,11 @@ export function evaluateCustomPropertyDrivers(properties: CustomPropertyDefiniti
     visiting.add(id); let result = p.value;
     if (p.driver?.enabled) {
       const vars: Record<string, number> = {};
-      properties.forEach(item => { if (typeof item.value === 'number') vars[item.id] = resolve(item.id); });
+      const identifiers = p.driver.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
+      for (const identifier of identifiers) {
+        const source = byId.get(identifier);
+        if (source && typeof source.value === 'number') vars[identifier] = resolve(identifier);
+      }
       result = evaluateDriverExpression(p.driver.expression, vars);
     }
     visiting.delete(id); values.set(id, result); return result;
