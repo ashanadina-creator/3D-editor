@@ -27,6 +27,7 @@ import {
   subdivideMesh,
 } from './engine/meshOps';
 import {
+  applyGeometryNodesModifier,
   applyShrinkwrapModifier,
   applySmoothModifier,
   applySubdivideModifier,
@@ -35,10 +36,12 @@ import {
   createDefaultSmoothModifier,
   createDefaultSubdivide,
   evaluateObjectModifiers,
+  getGeometryNodesModifierConfig,
   getObjectOrigin,
   getShrinkwrapConfig,
   getSmoothModifierConfig,
   getSubdivideConfig,
+  graphUsesBaseGeometry,
 } from './engine/meshModifiers';
 import { applyMirrorModifier } from './engine/mirrorModifier';
 import {
@@ -107,6 +110,7 @@ import {
   SmoothModifierConfig,
   GeometryLink,
   GeometryNode,
+  GeometryNodesModifierConfig,
   SubdivideModifierConfig,
   SubdivideToolSettings,
   TransformMode,
@@ -125,7 +129,7 @@ import {
   updateSlideSessionParams,
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
-import { evaluateGeometryNodeGraph } from './engine/geometryNodes';
+import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import { autoHealTreeParentLinks, wouldCreateObjectCycle } from './engine/sceneTree';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
@@ -353,6 +357,14 @@ function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
     vertexGroups: o.vertexGroups?.map((g) => ({ ...g, vertexIds: [...g.vertexIds] })),
     origin: getObjectOrigin(o),
     mirror: { ...o.mirror },
+    geometryNodesMod: o.geometryNodesMod
+      ? {
+          ...o.geometryNodesMod,
+          baseOrigin: o.geometryNodesMod.baseOrigin
+            ? ([...o.geometryNodesMod.baseOrigin] as Vec3)
+            : undefined,
+        }
+      : undefined,
     subdivide: getSubdivideConfig(o),
     smoothMod: getSmoothModifierConfig(o),
     shrinkwrap: getShrinkwrapConfig(o),
@@ -2498,6 +2510,16 @@ export default function App() {
             smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
             shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
             armature: o.armature ? { ...o.armature, enabled: false } : undefined,
+            ...(o.geometryNodes?.length || o.geometryNodesMod
+              ? {
+                  geometryNodesMod: {
+                    ...getGeometryNodesModifierConfig(o),
+                    enabled: false,
+                  },
+                  geometryNodeBlockId: undefined,
+                  geometryOutputRole: undefined,
+                }
+              : {}),
           }
         : o
     );
@@ -3855,6 +3877,7 @@ export default function App() {
         ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
         ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
         ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+        ...(payload.geometryNodesMod ? { geometryNodesMod: payload.geometryNodesMod } : {}),
         ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
       };
       pushHistory(objects.map((o) => (o.id === existing.id ? updated : o)));
@@ -3885,6 +3908,7 @@ export default function App() {
       ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
       ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
       ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+      ...(payload.geometryNodesMod ? { geometryNodesMod: payload.geometryNodesMod } : {}),
       ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
       opacity: 1,
       mirror: createDefaultMirror(),
@@ -3945,6 +3969,7 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(payload.geometryNodesMod ? { geometryNodesMod: payload.geometryNodesMod } : {}),
           ...(resolvedParentId && resolvedParentId !== existing.id ? { parentId: resolvedParentId } : {}),
           ...(payload.collectionId !== undefined ? { collectionId: payload.collectionId } : {}),
           ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
@@ -3969,6 +3994,7 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(payload.geometryNodesMod ? { geometryNodesMod: payload.geometryNodesMod } : {}),
           ...(resolvedParentId && resolvedParentId !== newId ? { parentId: resolvedParentId } : {}),
           ...(payload.collectionId !== undefined ? { collectionId: payload.collectionId } : {}),
           ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
@@ -4014,28 +4040,180 @@ export default function App() {
     if (!targetObj) return;
     const sharedBlockId = options?.blockId ?? targetObj.geometryNodeBlockId;
     const syncAll = Boolean(options?.applyToSharedBlock && sharedBlockId);
-    const evaluated = evaluateGeometryNodeGraph(nodes, links, targetObj.mesh);
+    const usesBase = graphUsesBaseGeometry(nodes);
+    const evaluated = !usesBase
+      ? evaluateGeometryNodeGraph(nodes, links, targetObj.mesh)
+      : null;
 
+    // Non-destructive modifier update: store graph & enable modifier without overwriting base mesh.
     const nextObjects = objects.map((obj) => {
       const shouldUpdate = syncAll
         ? obj.geometryNodeBlockId === sharedBlockId
         : obj.id === targetObjectId;
       if (!shouldUpdate) return obj;
+      const prevCfg = getGeometryNodesModifierConfig(obj);
       const role = obj.geometryOutputRole ?? 'primary';
-      const nextMesh = role === 'secondary' ? evaluated.secondary : evaluated.primary;
-      const hasMesh = nextMesh.vertices.length > 0;
+      const evalMesh = evaluated
+        ? role === 'secondary'
+          ? evaluated.secondary
+          : evaluated.primary
+        : null;
+      const nextBaseOrigin = !usesBase
+        ? prevCfg.baseOrigin ??
+          (evalMesh && evalMesh.vertices.length > 0
+            ? computeMeshOrigin(evalMesh)
+            : getObjectOrigin(obj))
+        : undefined;
+      const nextMod: GeometryNodesModifierConfig = {
+        enabled: true,
+        ...(sharedBlockId ? { blockId: sharedBlockId } : {}),
+        ...(nextBaseOrigin ? { baseOrigin: nextBaseOrigin } : {}),
+      };
       return {
         ...obj,
         geometryNodes: nodes,
         geometryLinks: links,
+        geometryNodesMod: nextMod,
         ...(sharedBlockId ? { geometryNodeBlockId: sharedBlockId } : {}),
-        ...(hasMesh ? { mesh: nextMesh, origin: computeMeshOrigin(nextMesh) } : {}),
       };
     });
 
     pushHistory(nextObjects);
     if (options?.toastMessage) showToast(options.toastMessage);
   }, [objects, pushHistory, showToast]);
+
+  const handleUpdateGeometryNodesMod = useCallback(
+    (patch: Partial<GeometryNodesModifierConfig>, targetObjectId?: string) => {
+      const targetId = targetObjectId ?? activeObject?.id;
+      if (!targetId) return;
+      const targetObj = objects.find((o) => o.id === targetId);
+      if (!targetObj) return;
+      const curr = getGeometryNodesModifierConfig(targetObj);
+      const nextEnabled = patch.enabled ?? curr.enabled;
+
+      // Turning on a modifier on an object without a graph initializes a blank non-destructive graph.
+      if (nextEnabled && (!targetObj.geometryNodes || targetObj.geometryNodes.length === 0)) {
+        const blank = createBlankGeometryNodeGraph();
+        const next = objects.map((o) =>
+          o.id === targetId
+            ? {
+                ...o,
+                geometryNodes: blank.nodes,
+                geometryLinks: blank.links,
+                geometryNodesMod: { ...curr, ...patch, enabled: true },
+              }
+            : o
+        );
+        pushHistory(next);
+        showToast('Geometry Nodes Modifier ditambahkan');
+        return;
+      }
+
+      const next = objects.map((o) => {
+        if (o.id !== targetId) return o;
+        const prevCfg = getGeometryNodesModifierConfig(o);
+        const usesBase = graphUsesBaseGeometry(o.geometryNodes);
+        const fallbackBaseOrigin =
+          !usesBase && !prevCfg.baseOrigin && !patch.baseOrigin
+            ? getObjectOrigin(o)
+            : prevCfg.baseOrigin;
+        return {
+          ...o,
+          geometryNodesMod: {
+            ...prevCfg,
+            ...patch,
+            ...(fallbackBaseOrigin ? { baseOrigin: fallbackBaseOrigin } : {}),
+          },
+        };
+      });
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleApplyGeometryNodesMod = useCallback(
+    (targetObjectId?: string) => {
+      const targetId = targetObjectId ?? activeObject?.id;
+      if (!targetId) return;
+      const targetObj = objects.find((o) => o.id === targetId);
+      if (!targetObj || !targetObj.geometryNodes?.length) return;
+      const currCfg = getGeometryNodesModifierConfig(targetObj);
+      if (!currCfg.enabled) return;
+
+      const bakeMirror = Boolean(
+        targetObj.mirror.enabled &&
+          (targetObj.mirror.axisX || targetObj.mirror.axisY || targetObj.mirror.axisZ)
+      );
+      const origin = getObjectOrigin(targetObj);
+      const baseInput = bakeMirror
+        ? applyMirrorModifier(targetObj.mesh, targetObj.mirror, origin)
+        : targetObj.mesh;
+      const baked = applyGeometryNodesModifier(
+        baseInput,
+        targetObj.geometryNodes,
+        targetObj.geometryLinks,
+        targetObj.geometryOutputRole ?? 'primary',
+        origin,
+        currCfg.baseOrigin
+      );
+      if (!baked || baked.vertices.length === 0) {
+        showToast('Output Geometry Nodes kosong — sambungkan ke Group Output');
+        return;
+      }
+
+      const next = objects.map((o) =>
+        o.id === targetId
+          ? {
+              ...o,
+              mesh: baked,
+              origin: computeMeshOrigin(baked),
+              ...(bakeMirror
+                ? {
+                    mirror: {
+                      ...o.mirror,
+                      enabled: false,
+                      offsetX: 0,
+                      offsetY: 0,
+                      offsetZ: 0,
+                    },
+                  }
+                : {}),
+              geometryNodesMod: { enabled: false },
+              geometryNodeBlockId: undefined,
+              geometryOutputRole: undefined,
+            }
+          : o
+      );
+      pushHistory(next);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      showToast('Geometry Nodes Modifier diterapkan permanen');
+    },
+    [activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleRemoveGeometryNodesMod = useCallback(
+    (targetObjectId?: string) => {
+      const targetId = targetObjectId ?? activeObject?.id;
+      if (!targetId) return;
+      const next = objects.map((o) =>
+        o.id === targetId
+          ? {
+              ...o,
+              geometryNodes: undefined,
+              geometryLinks: undefined,
+              geometryNodesMod: undefined,
+              geometryNodeBlockId: undefined,
+              geometryOutputRole: undefined,
+            }
+          : o
+      );
+      pushHistory(next);
+      showToast('Geometry Nodes Modifier dihapus (mesh dasar tetap utuh)');
+    },
+    [activeObject, objects, pushHistory, showToast]
+  );
 
   const handleOpenGeometryNodes = useCallback((objectId?: string) => {
     if (objectId && objects.some((o) => o.id === objectId)) {
@@ -4076,6 +4254,7 @@ export default function App() {
     if (!activeObject) return 0;
     return (
       (activeObject.mirror.enabled ? 1 : 0) +
+      (getGeometryNodesModifierConfig(activeObject).enabled ? 1 : 0) +
       (getSubdivideConfig(activeObject).enabled ? 1 : 0) +
       (getSmoothModifierConfig(activeObject).enabled ? 1 : 0) +
       (getShrinkwrapConfig(activeObject).enabled ? 1 : 0) +
@@ -4560,6 +4739,9 @@ export default function App() {
             onUpdateMirrorLive={handleUpdateMirrorLive}
             onToggleEditMirrorPlane={handleToggleEditMirrorPlane}
             onApplyMirror={handleApplyMirror}
+            onUpdateGeometryNodesMod={(patch) => handleUpdateGeometryNodesMod(patch)}
+            onApplyGeometryNodesMod={() => handleApplyGeometryNodesMod()}
+            onRemoveGeometryNodesMod={() => handleRemoveGeometryNodesMod()}
             onUpdateSubdivide={handleUpdateSubdivide}
             onUpdateSubdivideLive={handleUpdateSubdivideLive}
             onApplySubdivide={handleApplySubdivide}
@@ -4692,6 +4874,8 @@ export default function App() {
             setSelectedFaces([]);
           }}
           onCommitGraph={handleCommitGeometryGraph}
+          onToggleModifier={(enabled) => handleUpdateGeometryNodesMod({ enabled })}
+          onApplyModifier={() => handleApplyGeometryNodesMod()}
           onClose={() => setGeometryWorkspaceOpen(false)}
           onNotify={showToast}
           addonsState={addonsState}

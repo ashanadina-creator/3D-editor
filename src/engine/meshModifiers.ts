@@ -1,3 +1,4 @@
+import { evaluateGeometryNodeGraph } from './geometryNodes';
 import { computeFaceCentroid, getEdgeMap, getVertMap } from './meshOps';
 import { applyMirrorModifierWithOrigins, MirrorEvalResult } from './mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from './primitives';
@@ -5,6 +6,9 @@ import { applyArmatureModifier, getArmatureModifierConfig } from './rigging';
 import {
   ArmatureData,
   EdgeKey,
+  GeometryLink,
+  GeometryNode,
+  GeometryNodesModifierConfig,
   MeshData,
   MeshFace,
   MeshVertex,
@@ -55,6 +59,81 @@ export function getShrinkwrapConfig(obj?: Pick<SceneObject, 'shrinkwrap'>): Shri
   return obj?.shrinkwrap
     ? { ...createDefaultShrinkwrap(), ...obj.shrinkwrap }
     : createDefaultShrinkwrap();
+}
+
+export function graphUsesBaseGeometry(nodes?: GeometryNode[]): boolean {
+  if (!nodes || nodes.length === 0) return false;
+  return nodes.some((n) => {
+    if (n.type === 'geometryInput') return true;
+    if (n.childNodes && graphUsesBaseGeometry(n.childNodes)) return true;
+    return false;
+  });
+}
+
+export function createDefaultGeometryNodesModifier(): GeometryNodesModifierConfig {
+  return {
+    enabled: false,
+  };
+}
+
+export function getGeometryNodesModifierConfig(
+  obj?: Pick<
+    SceneObject,
+    'geometryNodesMod' | 'geometryNodes' | 'geometryNodeBlockId'
+  >
+): GeometryNodesModifierConfig {
+  if (obj?.geometryNodesMod) {
+    return {
+      ...obj.geometryNodesMod,
+      enabled: Boolean(obj.geometryNodesMod.enabled),
+      blockId: obj.geometryNodesMod.blockId ?? obj.geometryNodeBlockId,
+    };
+  }
+  const hasGraph = Boolean(obj?.geometryNodes && obj.geometryNodes.length > 0);
+  if (!hasGraph) {
+    return createDefaultGeometryNodesModifier();
+  }
+  // Backward compatibility for legacy scenes without geometryNodesMod:
+  // Pure procedural graphs (no geometryInput) stay live; base-mesh graphs stay off
+  // until enabled so already-baked legacy meshes are never double-transformed.
+  return {
+    enabled: !graphUsesBaseGeometry(obj?.geometryNodes),
+    blockId: obj?.geometryNodeBlockId,
+  };
+}
+
+function shiftMeshByDelta(mesh: MeshData, dx: number, dy: number, dz: number): MeshData {
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) return mesh;
+  return {
+    ...mesh,
+    vertices: mesh.vertices.map((v) => ({
+      ...v,
+      pos: [v.pos[0] + dx, v.pos[1] + dy, v.pos[2] + dz],
+    })),
+  };
+}
+
+export function applyGeometryNodesModifier(
+  baseMesh: MeshData,
+  nodes: GeometryNode[] | undefined,
+  links: GeometryLink[] | undefined,
+  role: 'primary' | 'secondary' = 'primary',
+  currentOrigin?: Vec3,
+  baseOrigin?: Vec3
+): MeshData | null {
+  if (!nodes || nodes.length === 0) return null;
+  const evaluated = evaluateGeometryNodeGraph(nodes, links ?? [], baseMesh);
+  const out = role === 'secondary' ? evaluated.secondary : evaluated.primary;
+  if (out.vertices.length === 0) return null;
+  if (!graphUsesBaseGeometry(nodes) && currentOrigin && baseOrigin) {
+    return shiftMeshByDelta(
+      out,
+      currentOrigin[0] - baseOrigin[0],
+      currentOrigin[1] - baseOrigin[1],
+      currentOrigin[2] - baseOrigin[2]
+    );
+  }
+  return out;
 }
 
 export function computeMeshOrigin(mesh: MeshData): Vec3 {
@@ -1137,6 +1216,7 @@ export interface EvaluatedModifierStack {
   shrinkwrapCageMesh: MeshData | null;
   shrinkwrapTargetMesh: MeshData | null;
   hasMirror: boolean;
+  hasGeometryNodes: boolean;
   hasSubdivide: boolean;
   hasSmooth: boolean;
   hasShrinkwrap: boolean;
@@ -1161,6 +1241,23 @@ export function evaluateObjectModifiers(
 
   const cageBaseMesh = mirrorEval ? mirrorEval.mesh : obj.mesh;
   let currentMesh = cageBaseMesh;
+
+  const geoModCfg = getGeometryNodesModifierConfig(obj);
+  let hasGeometryNodes = false;
+  if (geoModCfg.enabled && obj.geometryNodes && obj.geometryNodes.length > 0) {
+    const geoOut = applyGeometryNodesModifier(
+      currentMesh,
+      obj.geometryNodes,
+      obj.geometryLinks,
+      obj.geometryOutputRole ?? 'primary',
+      objOrigin,
+      geoModCfg.baseOrigin
+    );
+    if (geoOut) {
+      currentMesh = geoOut;
+      hasGeometryNodes = true;
+    }
+  }
 
   const subCfg = getSubdivideConfig(obj);
   const hasSubdivide = subCfg.enabled && subCfg.levels > 0;
@@ -1194,7 +1291,7 @@ export function evaluateObjectModifiers(
         shrinkwrapTargetMesh = targetEval.mesh;
         currentMesh = applyShrinkwrapModifier(currentMesh, targetEval.mesh, shrinkCfg);
         shrinkwrapCageMesh =
-          hasSubdivide || hasSmooth
+          hasGeometryNodes || hasSubdivide || hasSmooth
             ? applyShrinkwrapModifier(cageBaseMesh, targetEval.mesh, shrinkCfg)
             : currentMesh;
         hasShrinkwrap = true;
@@ -1222,11 +1319,13 @@ export function evaluateObjectModifiers(
     shrinkwrapCageMesh,
     shrinkwrapTargetMesh,
     hasMirror,
+    hasGeometryNodes,
     hasSubdivide,
     hasSmooth,
     hasShrinkwrap,
     hasArmature,
     armatureId,
-    hasPostMirrorModifiers: hasSubdivide || hasSmooth || hasShrinkwrap || hasArmature,
+    hasPostMirrorModifiers:
+      hasGeometryNodes || hasSubdivide || hasSmooth || hasShrinkwrap || hasArmature,
   };
 }

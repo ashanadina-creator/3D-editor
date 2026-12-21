@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   FlipHorizontal2,
+  GitBranch,
   ImagePlus,
   Move,
   Pencil,
@@ -15,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  getGeometryNodesModifierConfig,
   getShrinkwrapConfig,
   getSmoothModifierConfig,
   getSubdivideConfig,
@@ -24,6 +26,7 @@ import { AnimatableSlider } from './AnimatableValue';
 import {
   ArmatureData,
   ArmatureModifierConfig,
+  GeometryNodesModifierConfig,
   MirrorConfig,
   PaintSettings,
   PrimitiveType,
@@ -72,6 +75,9 @@ interface DrawerPanelsProps {
   onUpdateMirrorLive: (patch: Partial<MirrorConfig>) => void;
   onToggleEditMirrorPlane: () => void;
   onApplyMirror: () => void;
+  onUpdateGeometryNodesMod: (patch: Partial<GeometryNodesModifierConfig>) => void;
+  onApplyGeometryNodesMod: () => void;
+  onRemoveGeometryNodesMod: () => void;
   onUpdateSubdivide: (patch: Partial<SubdivideModifierConfig>) => void;
   onUpdateSubdivideLive: (patch: Partial<SubdivideModifierConfig>) => void;
   onApplySubdivide: () => void;
@@ -201,6 +207,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdateMirrorLive,
   onToggleEditMirrorPlane,
   onApplyMirror,
+  onUpdateGeometryNodesMod,
+  onApplyGeometryNodesMod,
+  onRemoveGeometryNodesMod,
   onUpdateSubdivide,
   onUpdateSubdivideLive,
   onApplySubdivide,
@@ -291,6 +300,11 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
+  const geoModCfg = getGeometryNodesModifierConfig(activeObject);
+  const hasGeoGraph = Boolean(activeObject?.geometryNodes && activeObject.geometryNodes.length > 0);
+  const geoSharedCount = activeObject?.geometryNodeBlockId
+    ? objects.filter((o) => o.geometryNodeBlockId === activeObject.geometryNodeBlockId).length
+    : 0;
   const subCfg = getSubdivideConfig(activeObject);
   const smoothCfg = getSmoothModifierConfig(activeObject);
   const shrinkCfg = getShrinkwrapConfig(activeObject);
@@ -301,6 +315,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     : [];
   const activeModCount =
     (activeObject?.mirror.enabled ? 1 : 0) +
+    (geoModCfg.enabled && hasGeoGraph ? 1 : 0) +
     (subCfg.enabled ? 1 : 0) +
     (smoothCfg.enabled ? 1 : 0) +
     (shrinkCfg.enabled ? 1 : 0) +
@@ -419,7 +434,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     Modifier Stack · {activeObject.name}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Urutan evaluasi: Mirror → Subdivide → Smooth → Shrinkwrap → Armature
+                    Urutan evaluasi: Mirror → Geometry Nodes → Subdivide → Smooth → Shrinkwrap → Armature
                   </div>
                 </div>
                 {activeModCount > 1 && (
@@ -657,12 +672,86 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 2. Subdivide Modifier */}
+              {/* 2. Geometry Nodes Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                      <span>2. Geometry Nodes</span>
+                      {hasGeoGraph && activeObject.geometryOutputRole && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-cyan-200">
+                          {activeObject.geometryOutputRole === 'secondary' ? 'Secondary' : 'Primary'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {hasGeoGraph
+                        ? `Non-destruktif · ${activeObject.geometryNodes?.length ?? 0} node${
+                            geoSharedCount > 1 ? ` · dipakai ${geoSharedCount} objek` : ''
+                          }`
+                        : 'Modifikasi prosedural non-destruktif (mesh dasar tetap utuh)'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateGeometryNodesMod({ enabled: !geoModCfg.enabled })}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        geoModCfg.enabled && hasGeoGraph
+                          ? 'bg-cyan-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {geoModCfg.enabled && hasGeoGraph
+                        ? 'Aktif'
+                        : hasGeoGraph
+                        ? 'Nonaktif'
+                        : '+ Aktifkan'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGeometryNodes?.(activeObject.id)}
+                      className="min-h-[40px] px-3 rounded-xl bg-[#181c24] hover:bg-[#2a2f3b] border border-white/10 text-cyan-200 text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      <GitBranch className="w-3.5 h-3.5" />
+                      <span>{hasGeoGraph ? 'Edit Node' : 'Buka Node'}</span>
+                    </button>
+                    {geoModCfg.enabled && hasGeoGraph && (
+                      <button
+                        type="button"
+                        onClick={onApplyGeometryNodesMod}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                    {hasGeoGraph && (
+                      <button
+                        type="button"
+                        onClick={onRemoveGeometryNodesMod}
+                        title="Hapus Geometry Nodes Modifier"
+                        aria-label="Hapus Geometry Nodes Modifier"
+                        className="min-h-[40px] px-2.5 rounded-xl bg-[#181c24] hover:bg-red-500/20 border border-white/10 text-slate-400 hover:text-red-300 flex items-center justify-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {hasGeoGraph && !geoModCfg.enabled && (
+                  <div className="text-[11px] text-amber-200/80 bg-amber-500/10 border border-amber-400/25 rounded-lg px-2.5 py-1.5">
+                    Modifier nonaktif — viewport menampilkan mesh dasar tanpa perubahan node.
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Subdivide Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      2. Subdivide Modifier
+                      3. Subdivide Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Membagi & menghaluskan poligon secara non-destruktif
@@ -745,12 +834,12 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 3. Smooth Modifier */}
+              {/* 4. Smooth Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      3. Smooth Modifier
+                      4. Smooth Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Meratakan sudut tajam & merelaksasi posisi vertex
@@ -837,12 +926,12 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 4. Shrinkwrap Modifier */}
+              {/* 5. Shrinkwrap Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      4. Shrinkwrap Modifier
+                      5. Shrinkwrap Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Menempelkan atau menahan permukaan di luar objek target
@@ -974,12 +1063,12 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 5. Armature Modifier */}
+              {/* 6. Armature Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      5. Armature Modifier
+                      6. Armature Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Rigging &amp; skinning skeletal animation dengan dukungan IK

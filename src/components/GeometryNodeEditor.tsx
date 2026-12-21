@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Database, GitBranch, Puzzle, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
+import { Check, Database, Eye, EyeOff, GitBranch, Puzzle, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
 import {
   GeometryLink,
   GeometryNode,
@@ -24,6 +24,7 @@ import {
   resolveObjectAddonId,
   syncParentPatchToChildNodes,
 } from '../engine/geometryNodes';
+import { getGeometryNodesModifierConfig } from '../engine/meshModifiers';
 import { useDataBlockActions, useDataBlocks, useImageDataBlocks } from '../engine/dataBlocks';
 import {
   getAddonLabel,
@@ -55,6 +56,8 @@ interface Props {
       toastMessage?: string;
     }
   ) => void;
+  onToggleModifier?: (enabled: boolean) => void;
+  onApplyModifier?: () => void;
   onClose: () => void;
   onNotify?: (message: string) => void;
   addonsState: EditorAddonsState;
@@ -82,6 +85,8 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   objects,
   onSelectObject,
   onCommitGraph,
+  onToggleModifier,
+  onApplyModifier,
   onClose,
   onNotify,
   addonsState,
@@ -134,14 +139,19 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     return undefined;
   }, [object, sharedObjects]);
 
+  const modifierEnabled = useMemo(
+    () => getGeometryNodesModifierConfig(object).enabled,
+    [object]
+  );
+
   const stats = useMemo(() => {
     if (!nodes.length) return null;
     try {
-      return evaluateGeometryNodeGraph(nodes, links).stats;
+      return evaluateGeometryNodeGraph(nodes, links, object?.mesh).stats;
     } catch {
       return null;
     }
-  }, [nodes, links]);
+  }, [nodes, links, object?.mesh]);
 
   const commit = (
     nextNodes: GeometryNode[],
@@ -1456,6 +1466,36 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       onClose={onClose}
       headerActions={
         <div className="flex items-center gap-1.5 shrink-0">
+          {nodes.length > 0 && onToggleModifier && (
+            <button
+              type="button"
+              onClick={() => onToggleModifier(!modifierEnabled)}
+              title={
+                modifierEnabled
+                  ? 'Nonaktifkan modifier sementara (lihat mesh dasar)'
+                  : 'Aktifkan modifier non-destruktif'
+              }
+              className={`min-h-[38px] px-2.5 rounded-lg border text-[10px] font-semibold flex items-center gap-1 transition-colors ${
+                modifierEnabled
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : 'bg-[#252c37] border-white/10 text-slate-400'
+              }`}
+            >
+              {modifierEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{modifierEnabled ? 'Aktif' : 'Nonaktif'}</span>
+            </button>
+          )}
+          {nodes.length > 0 && modifierEnabled && onApplyModifier && (
+            <button
+              type="button"
+              onClick={onApplyModifier}
+              title="Apply modifier permanen ke mesh dasar"
+              className="min-h-[38px] px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10px] font-semibold flex items-center gap-1"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Apply</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setBlocksOpen((v) => !v)}

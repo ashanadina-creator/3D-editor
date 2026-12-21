@@ -22,6 +22,7 @@ import {
   createLeafCutoutMaterialGraph,
   createLeafProceduralMaterialGraph,
 } from '../../engine/materialGraph';
+import { computeMeshOrigin } from '../../engine/meshModifiers';
 import { AddonObjectPayload, EditorAddonContext } from '../types';
 import { TREE_ADDON_ID } from '../registry';
 import {
@@ -381,6 +382,11 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         geometryLinks: geoGraph.links,
         geometryNodeBlockId: geoBlockId,
         geometryOutputRole: 'primary',
+        geometryNodesMod: {
+          enabled: true,
+          blockId: geoBlockId,
+          baseOrigin: computeMeshOrigin(trunkMesh),
+        },
         sourceAddonId: TREE_ADDON_ID,
         selectAfter: false,
       };
@@ -406,6 +412,11 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         geometryLinks: geoGraph.links,
         geometryNodeBlockId: geoBlockId,
         geometryOutputRole: 'secondary',
+        geometryNodesMod: {
+          enabled: true,
+          blockId: geoBlockId,
+          baseOrigin: computeMeshOrigin(leavesMesh),
+        },
         parentIndex: 0,
         sourceAddonId: TREE_ADDON_ID,
         selectAfter: true,

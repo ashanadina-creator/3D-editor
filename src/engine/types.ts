@@ -111,6 +111,14 @@ export interface ArmatureModifierConfig {
   weights?: Record<number, BoneWeightEntry[]>;
 }
 
+export interface GeometryNodesModifierConfig {
+  enabled: boolean;
+  /** Optional shared Data-Block ID (mirrors SceneObject.geometryNodeBlockId). */
+  blockId?: string;
+  /** Base object origin recorded when a purely procedural graph was attached (preserves Object Mode translation). */
+  baseOrigin?: Vec3;
+}
+
 export interface BoneData {
   id: string;
   name: string;
@@ -678,6 +686,7 @@ export interface SceneObject {
   bumpMapDataUrl?: string;
   bumpScale?: number;
   mirror: MirrorConfig;
+  geometryNodesMod?: GeometryNodesModifierConfig;
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
   shrinkwrap?: ShrinkwrapModifierConfig;
