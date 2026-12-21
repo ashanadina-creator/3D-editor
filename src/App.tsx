@@ -740,13 +740,21 @@ export default function App() {
     return () => { cancelled = true; };
   }, [dataBlocksReady, referenceImagesLoaded]);
 
-  // Keep a full Zeliya-format project snapshot in IndexedDB, including live viewport camera state.
+  // Debounced Zeliya snapshots: never serialize the whole scene on a fixed timer.
+  // Camera orbit does not trigger React state updates, so camera state is captured on tab
+  // background/page lifecycle events rather than during pointer movement.
   useEffect(() => {
     if (!autoSaveReady) return;
     let writing = false;
+    let saveAgain = false;
+    let disposed = false;
     const saveSnapshot = () => {
-      if (writing) return;
+      if (writing) {
+        saveAgain = true;
+        return;
+      }
       writing = true;
+      saveAgain = false;
       const project = {
         format: 'zeliya',
         version: 1,
@@ -767,16 +775,23 @@ export default function App() {
       };
       void writeAutoSavedProject(project).catch((error) => {
         console.warn('Zeliya browser autosave failed:', error);
-      }).finally(() => { writing = false; });
+      }).finally(() => {
+        writing = false;
+        if (saveAgain && !disposed) saveSnapshot();
+      });
     };
-    const interval = window.setInterval(saveSnapshot, 900);
-    const flush = () => saveSnapshot();
-    window.addEventListener('pagehide', flush);
+    const timer = window.setTimeout(saveSnapshot, 1600);
+    const flush = () => {
+      if (document.visibilityState === 'hidden' || !('visibilityState' in document)) {
+        saveSnapshot();
+      }
+    };
+    window.addEventListener('pagehide', saveSnapshot);
     document.addEventListener('visibilitychange', flush);
-    saveSnapshot();
     return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('pagehide', flush);
+      disposed = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', saveSnapshot);
       document.removeEventListener('visibilitychange', flush);
     };
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
