@@ -513,6 +513,12 @@ export interface GeometryNode {
   valueB?: number;
   /** Species hint used by pine/willow defaults (purely optional). */
   speciesHint?: string;
+  /** Shared UI cascade stack identifier (matches MaterialNode.stackId). */
+  stackId?: string;
+  /** Shared UI linked-duplicate group identifier (matches MaterialNode.linkGroupId). */
+  linkGroupId?: string;
+  /** Shared UI linked-duplicate highlight color (matches MaterialNode.linkGroupColor). */
+  linkGroupColor?: string;
 }
 
 export interface GeometryLink {

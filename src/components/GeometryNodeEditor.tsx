@@ -1,18 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Database,
-  GitBranch,
-  Plus,
-  RefreshCw,
-  Shuffle,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Database, GitBranch, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
 import {
   GeometryLink,
   GeometryNode,
@@ -33,8 +20,13 @@ import {
   GEOMETRY_SOCKET_DOT_CLASS,
 } from '../engine/geometryNodes';
 import { useDataBlockActions, useDataBlocks } from '../engine/dataBlocks';
-import { DEFAULT_TREE_PARAMS, TREE_PRESETS, TreeSpeciesId } from '../addons/tree/treeEngine';
+import {
+  DEFAULT_TREE_PARAMS,
+  TREE_PRESETS,
+  TreeSpeciesId,
+} from '../addons/tree/treeEngine';
 import { AnimatableSlider } from './AnimatableValue';
+import { applyLinkedNodePatch, NodeStackEditor } from './NodeStackEditor';
 
 interface Props {
   object: SceneObject | undefined;
@@ -62,7 +54,11 @@ const KIND_COMPAT: Record<GeometrySocketKind, GeometrySocketKind[]> = {
   vector: ['vector'],
 };
 
-function readNodeField(node: GeometryNode, key: keyof GeometryNode, fallback = 0): number {
+function readNodeField(
+  node: GeometryNode,
+  key: keyof GeometryNode,
+  fallback = 0
+): number {
   const val = node[key];
   return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
 }
@@ -82,8 +78,6 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     [allBlocks]
   );
 
-  const [collapsed, setCollapsed] = useState<string[]>([]);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [blocksOpen, setBlocksOpen] = useState(false);
   const [applyToShared, setApplyToShared] = useState(true);
   const [blockNameInput, setBlockNameInput] = useState('');
@@ -93,7 +87,12 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   const blockId = object?.geometryNodeBlockId;
 
   const sharedObjects = useMemo(
-    () => (blockId ? objects.filter((o) => o.geometryNodeBlockId === blockId) : object ? [object] : []),
+    () =>
+      blockId
+        ? objects.filter((o) => o.geometryNodeBlockId === blockId)
+        : object
+        ? [object]
+        : [],
     [blockId, object, objects]
   );
 
@@ -124,7 +123,8 @@ export const GeometryNodeEditor: React.FC<Props> = ({
         const data: GeometryNodeGraphData = {
           nodes: nextNodes,
           links: nextLinks,
-          sourceAddonId: (existing.data as unknown as GeometryNodeGraphData | undefined)?.sourceAddonId,
+          sourceAddonId: (existing.data as unknown as GeometryNodeGraphData | undefined)
+            ?.sourceAddonId,
           label: existing.name,
         };
         void dataBlockActions.upsert({
@@ -137,84 +137,8 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     }
   };
 
-  const setNode = (nodeId: string, patch: Partial<GeometryNode>) => {
-    commit(
-      nodes.map((n) => (n.id === nodeId ? { ...n, ...patch, id: n.id } : n)),
-      links
-    );
-  };
-
-  const connect = (toNodeId: string, toSocket: string, rawSource: string) => {
-    const cleaned = links.filter((l) => !(l.toNodeId === toNodeId && l.toSocket === toSocket));
-    if (!rawSource) {
-      commit(nodes, cleaned);
-      return;
-    }
-    const [fromNodeId, fromSocket] = rawSource.split(':');
-    if (!fromNodeId || !fromSocket) return;
-    commit(nodes, [
-      ...cleaned,
-      {
-        id: `gl-${fromNodeId}-${fromSocket}-${toNodeId}-${toSocket}`,
-        fromNodeId,
-        fromSocket,
-        toNodeId,
-        toSocket,
-      },
-    ]);
-  };
-
-  const addNode = (type: GeometryNodeType) => {
-    const created = createDefaultGeometryNode(type);
-    const outIdx = nodes.findIndex((n) => n.type === 'groupOutput');
-    const next = [...nodes];
-    if (outIdx >= 0 && type !== 'groupOutput') {
-      next.splice(outIdx, 0, created);
-    } else {
-      next.push(created);
-    }
-    commit(next, links, { toastMessage: `Node "${created.name}" ditambahkan` });
-    setAddMenuOpen(false);
-  };
-
-  const removeNode = (nodeId: string) => {
-    const target = nodes.find((n) => n.id === nodeId);
-    if (!target || target.type === 'groupOutput') return;
-    commit(
-      nodes.filter((n) => n.id !== nodeId),
-      links.filter((l) => l.fromNodeId !== nodeId && l.toNodeId !== nodeId)
-    );
-  };
-
-  const duplicateNode = (node: GeometryNode) => {
-    if (node.type === 'groupOutput') return;
-    const copyId = `geo-${node.type}-copy-${Date.now()}`;
-    const clone: GeometryNode = {
-      ...node,
-      id: copyId,
-      name: `${node.name} Copy`,
-    };
-    const idx = nodes.findIndex((n) => n.id === node.id);
-    const next = [...nodes];
-    next.splice(Math.min(idx + 1, next.length), 0, clone);
-    const clonedInputs = links
-      .filter((l) => l.toNodeId === node.id)
-      .map((l) => ({ ...l, id: `gl-${copyId}-${l.toSocket}-${Date.now()}`, toNodeId: copyId }));
-    commit(next, [...links, ...clonedInputs]);
-  };
-
-  const moveNode = (nodeId: string, dir: -1 | 1) => {
-    const idx = nodes.findIndex((n) => n.id === nodeId);
-    if (idx < 0) return;
-    const target = nodes[idx];
-    if (target.type === 'groupOutput') return;
-    const nextIdx = idx + dir;
-    if (nextIdx < 0 || nextIdx >= nodes.length) return;
-    if (nodes[nextIdx].type === 'groupOutput') return;
-    const next = [...nodes];
-    const [moved] = next.splice(idx, 1);
-    next.splice(nextIdx, 0, moved);
-    commit(next, links);
+  const setNode = (node: GeometryNode, patch: Partial<GeometryNode>) => {
+    commit(applyLinkedNodePatch(nodes, node, patch), links);
   };
 
   const applyTreePreset = (species: TreeSpeciesId) => {
@@ -225,18 +149,24 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       species: preset.id,
       seed: Math.floor(Math.random() * 9000) + 100,
     });
-    commit(graph.nodes, graph.links, { toastMessage: `Geometry Nodes "${preset.label}" dimuat` });
+    commit(graph.nodes, graph.links, {
+      toastMessage: `Geometry Nodes "${preset.label}" dimuat`,
+    });
   };
 
   const applyBlankGraph = () => {
     const graph = createBlankGeometryNodeGraph();
-    commit(graph.nodes, graph.links, { toastMessage: 'Geometry Node graph kosong dibuat' });
+    commit(graph.nodes, graph.links, {
+      toastMessage: 'Geometry Node graph kosong dibuat',
+    });
   };
 
   const handleSaveAsDataBlock = async () => {
     if (!object || !nodes.length) return;
     const id = blockId || `geonodes-${Date.now()}`;
-    const name = blockNameInput.trim() || `${object.name.replace(/ · (Batang|Daun)$/, '')} Graph`;
+    const name =
+      blockNameInput.trim() ||
+      `${object.name.replace(/ · (Batang|Daun)$/, '')} Graph`;
     const data: GeometryNodeGraphData = {
       nodes,
       links,
@@ -248,7 +178,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       type: 'geometryNodes',
       data,
     });
-    commit(nodes, links, { blockId: id, toastMessage: `Geometry Nodes "${name}" disimpan ke Data-Blocks` });
+    commit(nodes, links, {
+      blockId: id,
+      toastMessage: `Geometry Nodes "${name}" disimpan ke Data-Blocks`,
+    });
     setBlockNameInput('');
     onNotify?.(`"${name}" tersimpan di Data-Blocks`);
   };
@@ -256,7 +189,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   const handleLoadDataBlock = (bId: string, name: string, raw: unknown) => {
     const data = raw as Partial<GeometryNodeGraphData> | undefined;
     if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.links)) return;
-    commit(data.nodes, data.links, { blockId: bId, toastMessage: `Data-Block "${name}" diterapkan` });
+    commit(data.nodes, data.links, {
+      blockId: bId,
+      toastMessage: `Data-Block "${name}" diterapkan`,
+    });
     setBlocksOpen(false);
   };
 
@@ -271,35 +207,12 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     commit(nextNodes, links, { toastMessage: `Seed diubah ke #${nextSeed % 1000}` });
   };
 
-  const toggleCollapse = (id: string) => {
-    setCollapsed((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
-  };
-
-  const sourceOptionsFor = (targetIndex: number, targetKind: GeometrySocketKind) => {
-    const allowed = new Set(KIND_COMPAT[targetKind]);
-    const list: { value: string; label: string; kind: GeometrySocketKind }[] = [];
-    for (let i = 0; i < targetIndex; i++) {
-      const n = nodes[i];
-      if (n.type === 'groupOutput') continue;
-      for (const out of GEOMETRY_NODE_OUTPUTS[n.type] ?? []) {
-        if (allowed.has(out.kind)) {
-          list.push({
-            value: `${n.id}:${out.id}`,
-            label: `${n.name} · ${out.label}`,
-            kind: out.kind,
-          });
-        }
-      }
-    }
-    return list;
-  };
-
   const renderNodeControls = (node: GeometryNode) => {
     const anim = `geonode:${object?.id ?? 'obj'}:${node.id}`;
     switch (node.type) {
       case 'groupInput':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <AnimatableSlider
               id={`${anim}.seed`}
               label="Seed"
@@ -307,10 +220,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={1}
               max={9999}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { seed: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { seed: Math.round(v) })}
               formatValue={(v) => `#${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.height`}
@@ -319,10 +232,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={1.4}
               max={8.0}
               step={0.1}
-              onChangeLive={(v) => setNode(node.id, { height: v })}
+              onChangeLive={(v) => setNode(node, { height: v })}
               formatValue={(v) => `${v.toFixed(1)}m`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.radius`}
@@ -331,9 +244,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.06}
               max={0.55}
               step={0.01}
-              onChangeLive={(v) => setNode(node.id, { radius: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { radius: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.rootFlare`}
@@ -342,9 +255,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={1.3}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { rootFlare: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { rootFlare: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.bend`}
@@ -353,9 +266,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={1.2}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { bend: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { bend: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.twist`}
@@ -364,9 +277,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={1.4}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { twist: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { twist: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.count`}
@@ -375,10 +288,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={2}
               max={8}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { count: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.size`}
@@ -387,9 +300,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.25}
               max={1.4}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { size: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { size: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.density`}
@@ -398,9 +311,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.4}
               max={2.2}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { density: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { density: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
             />
           </div>
         );
@@ -414,19 +327,23 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             min={-5}
             max={10}
             step={0.05}
-            onChangeLive={(v) => setNode(node.id, { value: v })}
-            labelWidthClass="w-20"
-            valueWidthClass="w-12"
+            onChangeLive={(v) => setNode(node, { value: v })}
+            labelWidthClass="w-14"
+            valueWidthClass="w-11"
           />
         );
 
       case 'geoMath':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <select
               value={node.operation ?? 'multiply'}
-              onChange={(e) => setNode(node.id, { operation: e.target.value as GeometryNode['operation'] })}
-              className="w-full min-h-[32px] rounded-lg bg-[#141922] border border-white/10 px-2 text-xs text-slate-100"
+              onChange={(e) =>
+                setNode(node, {
+                  operation: e.target.value as GeometryNode['operation'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
             >
               <option value="add">Add (+)</option>
               <option value="subtract">Subtract (−)</option>
@@ -440,9 +357,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={-5}
               max={10}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { value: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { value: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-11"
             />
             <AnimatableSlider
               id={`${anim}.valueB`}
@@ -451,16 +368,16 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.05}
               max={4}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { valueB: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { valueB: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-11"
             />
           </div>
         );
 
       case 'curveLine':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <AnimatableSlider
               id={`${anim}.segments`}
               label="Segments"
@@ -468,10 +385,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={3}
               max={14}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { segments: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { segments: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.tipRatio`}
@@ -480,9 +397,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.05}
               max={1}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { tipRatio: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { tipRatio: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.height`}
@@ -491,17 +408,17 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.5}
               max={8}
               step={0.1}
-              onChangeLive={(v) => setNode(node.id, { height: v })}
+              onChangeLive={(v) => setNode(node, { height: v })}
               formatValue={(v) => `${v.toFixed(1)}m`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
           </div>
         );
 
       case 'curveBend':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <AnimatableSlider
               id={`${anim}.bend`}
               label="Bend"
@@ -509,9 +426,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={1.2}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { bend: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { bend: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.twist`}
@@ -520,29 +437,29 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={1.4}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { twist: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { twist: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
           </div>
         );
 
       case 'rootButtress':
         return (
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {(['separate', 'welded'] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  onClick={() => setNode(node.id, { joinMode: mode })}
-                  className={`min-h-[30px] rounded-lg border text-[10px] font-semibold ${
+                  onClick={() => setNode(node, { joinMode: mode })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
                     (node.joinMode ?? 'separate') === mode
                       ? 'bg-orange-500/25 border-orange-400/50 text-orange-100'
-                      : 'bg-[#121720] border-white/10 text-slate-400'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
                   }`}
                 >
-                  {mode === 'separate' ? 'Terpisah' : 'Terhubung (Boolean)'}
+                  {mode === 'separate' ? 'Terpisah' : 'Boolean'}
                 </button>
               ))}
             </div>
@@ -553,10 +470,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={2}
               max={9}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { count: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.reach`}
@@ -565,9 +482,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={1.0}
               max={3.5}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { reach: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { reach: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.radialSegments`}
@@ -576,30 +493,30 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={4}
               max={8}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { radialSegments: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
           </div>
         );
 
       case 'recursiveBranches':
         return (
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {(['separate', 'welded'] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  onClick={() => setNode(node.id, { joinMode: mode })}
-                  className={`min-h-[30px] rounded-lg border text-[10px] font-semibold ${
+                  onClick={() => setNode(node, { joinMode: mode })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
                     (node.joinMode ?? 'separate') === mode
                       ? 'bg-orange-500/25 border-orange-400/50 text-orange-100'
-                      : 'bg-[#121720] border-white/10 text-slate-400'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
                   }`}
                 >
-                  {mode === 'separate' ? 'Terpisah' : 'Terhubung (Boolean)'}
+                  {mode === 'separate' ? 'Terpisah' : 'Boolean'}
                 </button>
               ))}
             </div>
@@ -610,10 +527,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={3}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { levels: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { levels: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.count`}
@@ -622,10 +539,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={2}
               max={8}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { count: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.spreadDeg`}
@@ -634,10 +551,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={15}
               max={88}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { spreadDeg: v })}
+              onChangeLive={(v) => setNode(node, { spreadDeg: v })}
               formatValue={(v) => `${Math.round(v)}°`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.upward`}
@@ -646,9 +563,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={-0.3}
               max={1.1}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { upward: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { upward: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.droop`}
@@ -657,9 +574,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={-0.35}
               max={0.35}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { droop: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { droop: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.lengthRatio`}
@@ -668,9 +585,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.35}
               max={0.9}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { lengthRatio: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { lengthRatio: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.radiusRatio`}
@@ -679,37 +596,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.35}
               max={0.95}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { radiusRatio: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { radiusRatio: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
-            <AnimatableSlider
-              id={`${anim}.radialSegments`}
-              label="Tube Sides"
-              value={readNodeField(node, 'radialSegments', 7)}
-              min={5}
-              max={10}
-              step={1}
-              onChangeLive={(v) => setNode(node.id, { radialSegments: Math.round(v) })}
-              formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
-            />
-            <label className="flex items-center gap-2 text-[10px] text-slate-300 pt-0.5">
-              <input
-                type="checkbox"
-                checked={node.includeTip !== false}
-                onChange={(e) => setNode(node.id, { includeTip: e.target.checked })}
-                className="rounded border-white/20 bg-[#141922]"
-              />
-              Sertakan titik daun puncak
-            </label>
-          </div>
-        );
-
-      case 'curveToMesh':
-        return (
-          <div className="space-y-2">
             <AnimatableSlider
               id={`${anim}.radialSegments`}
               label="Sides"
@@ -717,26 +607,53 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={5}
               max={10}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { radialSegments: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
-            <label className="flex items-center gap-2 text-[10px] text-slate-300">
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300 pt-0.5">
+              <input
+                type="checkbox"
+                checked={node.includeTip !== false}
+                onChange={(e) => setNode(node, { includeTip: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Titik daun puncak
+            </label>
+          </div>
+        );
+
+      case 'curveToMesh':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.radialSegments`}
+              label="Sides"
+              value={readNodeField(node, 'radialSegments', 7)}
+              min={5}
+              max={10}
+              step={1}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
               <input
                 type="checkbox"
                 checked={node.capBottom !== false}
-                onChange={(e) => setNode(node.id, { capBottom: e.target.checked })}
+                onChange={(e) => setNode(node, { capBottom: e.target.checked })}
                 className="rounded border-white/20 bg-[#141922]"
               />
-              Tutup alas bawah (watertight)
+              Tutup alas bawah
             </label>
           </div>
         );
 
       case 'pineTiers':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <AnimatableSlider
               id={`${anim}.count`}
               label="Tiers"
@@ -744,10 +661,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={3}
               max={10}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { count: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.startT`}
@@ -756,28 +673,28 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.05}
               max={0.6}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { startT: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { startT: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.radialSegments`}
-              label="Skirt Segs"
+              label="Skirt"
               value={readNodeField(node, 'radialSegments', 12)}
               min={6}
               max={20}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { radialSegments: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
           </div>
         );
 
       case 'curveToPoints':
         return (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <AnimatableSlider
               id={`${anim}.count`}
               label="Count"
@@ -785,10 +702,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={1}
               max={20}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { count: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.radialCount`}
@@ -797,10 +714,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={1}
               max={10}
               step={1}
-              onChangeLive={(v) => setNode(node.id, { radialCount: Math.round(v) })}
+              onChangeLive={(v) => setNode(node, { radialCount: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.radialOffset`}
@@ -809,29 +726,29 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0}
               max={2.0}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { radialOffset: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { radialOffset: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
             />
           </div>
         );
 
       case 'distributeFoliage':
         return (
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-1.5">
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
               {(['clusters', 'cards'] as const).map((style) => (
                 <button
                   key={style}
                   type="button"
-                  onClick={() => setNode(node.id, { leafStyle: style })}
-                  className={`min-h-[30px] rounded-lg border text-[10px] font-semibold ${
+                  onClick={() => setNode(node, { leafStyle: style })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
                     (node.leafStyle ?? 'clusters') === style
                       ? 'bg-lime-500/25 border-lime-400/50 text-lime-100'
-                      : 'bg-[#121720] border-white/10 text-slate-400'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
                   }`}
                 >
-                  {style === 'clusters' ? 'Cluster Puff' : 'Kartu Daun (UV 0–1)'}
+                  {style === 'clusters' ? 'Cluster' : 'Kartu Daun'}
                 </button>
               ))}
             </div>
@@ -842,9 +759,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.2}
               max={1.5}
               step={0.02}
-              onChangeLive={(v) => setNode(node.id, { size: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { size: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
             <AnimatableSlider
               id={`${anim}.density`}
@@ -853,18 +770,18 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.3}
               max={2.2}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { density: v })}
-              labelWidthClass="w-20"
-              valueWidthClass="w-12"
+              onChangeLive={(v) => setNode(node, { density: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
             />
-            <label className="flex items-center gap-2 text-[10px] text-slate-300">
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
               <input
                 type="checkbox"
                 checked={Boolean(node.droopCards)}
-                onChange={(e) => setNode(node.id, { droopCards: e.target.checked })}
+                onChange={(e) => setNode(node, { droopCards: e.target.checked })}
                 className="rounded border-white/20 bg-[#141922]"
               />
-              Daun menggantung (gaya willow)
+              Daun menggantung
             </label>
           </div>
         );
@@ -887,10 +804,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
                 onChangeLive={(v) => {
                   const next: [number, number, number] = [...loc];
                   next[i] = v;
-                  setNode(node.id, { location: next });
+                  setNode(node, { location: next });
                 }}
-                labelWidthClass="w-16"
-                valueWidthClass="w-11"
+                labelWidthClass="w-12"
+                valueWidthClass="w-10"
               />
             ))}
             {(['X', 'Y', 'Z'] as const).map((axis, i) => (
@@ -905,11 +822,11 @@ export const GeometryNodeEditor: React.FC<Props> = ({
                 onChangeLive={(v) => {
                   const next: [number, number, number] = [...rot];
                   next[i] = v;
-                  setNode(node.id, { rotation: next });
+                  setNode(node, { rotation: next });
                 }}
                 formatValue={(v) => `${Math.round(v)}°`}
-                labelWidthClass="w-16"
-                valueWidthClass="w-11"
+                labelWidthClass="w-12"
+                valueWidthClass="w-10"
               />
             ))}
             <AnimatableSlider
@@ -919,9 +836,9 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               min={0.1}
               max={3}
               step={0.05}
-              onChangeLive={(v) => setNode(node.id, { scale: [v, v, v] })}
-              labelWidthClass="w-16"
-              valueWidthClass="w-11"
+              onChangeLive={(v) => setNode(node, { scale: [v, v, v] })}
+              labelWidthClass="w-12"
+              valueWidthClass="w-10"
             />
           </div>
         );
@@ -933,179 +850,168 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0e1218]/95 backdrop-blur-md flex flex-col">
-      {/* Header */}
-      <div className="shrink-0 px-3 py-2.5 border-b border-white/10 bg-[#141922] flex items-center gap-2">
-        <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shrink-0">
-          <GitBranch className="w-4 h-4" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-xs font-bold text-slate-100 truncate">Geometry Nodes</h2>
-            {sharedObjects.length > 1 && (
-              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-cyan-200 shrink-0">
-                {sharedObjects.length} objek terhubung
-              </span>
-            )}
-          </div>
-          <select
-            aria-label="Pilih objek Geometry Nodes"
-            value={object?.id ?? ''}
-            onChange={(e) => onSelectObject(e.target.value)}
-            className="mt-0.5 max-w-full bg-transparent text-[11px] text-slate-300 focus:outline-none truncate"
-          >
-            {objects.map((o) => (
-              <option key={o.id} value={o.id} className="bg-[#141922]">
-                {o.name}
-                {o.geometryOutputRole === 'primary'
-                  ? ' [Output: Primary]'
-                  : o.geometryOutputRole === 'secondary'
-                  ? ' [Output: Secondary]'
-                  : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setBlocksOpen((v) => !v)}
-          className="min-h-[34px] px-2.5 rounded-lg bg-[#1d2430] hover:bg-[#273142] border border-white/10 text-sky-200 text-[10px] font-semibold flex items-center gap-1 shrink-0"
-        >
-          <Database className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Data-Blocks</span>
-        </button>
-
-        {nodes.length > 0 && (
+    <NodeStackEditor<GeometryNode, GeometryLink>
+      title="Geometry Node Workspace"
+      subtitle={
+        sharedObjects.length > 1
+          ? `Procedural graph · ${sharedObjects.length} objek terhubung`
+          : 'Node graph · Procedural geometry'
+      }
+      icon={<GitBranch className="w-5 h-5" />}
+      iconContainerClassName="bg-cyan-500/15 border border-cyan-400/30 text-cyan-300"
+      objectSelectAriaLabel="Pilih objek Geometry Nodes"
+      closeAriaLabel="Tutup Geometry Nodes"
+      objects={objects}
+      activeObject={object}
+      renderObjectOptionLabel={(o) =>
+        `${o.name}${
+          o.geometryOutputRole === 'primary'
+            ? ' [Output: Primary]'
+            : o.geometryOutputRole === 'secondary'
+            ? ' [Output: Secondary]'
+            : ''
+        }`
+      }
+      onSelectObject={onSelectObject}
+      onClose={onClose}
+      headerActions={
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={shuffleGraphSeed}
-            title="Acak seed"
-            className="w-8 h-8 rounded-lg bg-[#1d2430] hover:bg-[#273142] border border-white/10 text-emerald-200 flex items-center justify-center shrink-0"
+            onClick={() => setBlocksOpen((v) => !v)}
+            className="min-h-[38px] px-2.5 rounded-lg bg-[#252c37] hover:bg-[#2f3846] border border-white/10 text-sky-200 text-[10px] font-semibold flex items-center gap-1"
           >
-            <Shuffle className="w-3.5 h-3.5" />
+            <Database className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Data-Blocks</span>
           </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Tutup Geometry Nodes"
-          className="w-8 h-8 rounded-lg bg-[#1d2430] hover:bg-red-500/20 border border-white/10 text-slate-200 flex items-center justify-center shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Data-Blocks drawer */}
-      {blocksOpen && (
-        <div className="shrink-0 px-3 py-2.5 bg-[#111620] border-b border-white/10 space-y-2">
-          <div className="flex gap-1.5">
-            <input
-              value={blockNameInput}
-              onChange={(e) => setBlockNameInput(e.target.value)}
-              placeholder="Nama Geometry Node Data-Block..."
-              className="flex-1 min-h-[34px] rounded-lg bg-[#1a212e] border border-white/10 px-2.5 text-xs text-slate-100"
-            />
+          {nodes.length > 0 && (
             <button
               type="button"
-              onClick={() => void handleSaveAsDataBlock()}
-              className="min-h-[34px] px-3 rounded-lg bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-[11px] font-semibold shrink-0"
+              onClick={shuffleGraphSeed}
+              title="Acak seed"
+              className="w-9 h-[38px] rounded-lg bg-[#252c37] hover:bg-[#2f3846] border border-white/10 text-emerald-200 flex items-center justify-center"
             >
-              Simpan
+              <Shuffle className="w-3.5 h-3.5" />
             </button>
-          </div>
-          {savedGeoBlocks.length > 0 && (
-            <div className="max-h-36 overflow-y-auto space-y-1">
-              {savedGeoBlocks.map((b) => (
-                <div
-                  key={b.id}
-                  className="flex items-center gap-2 rounded-lg bg-[#19202b] border border-white/10 px-2.5 py-1.5"
-                >
-                  <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  <span className="text-[11px] text-slate-200 truncate flex-1">{b.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleLoadDataBlock(b.id, b.name, b.data)}
-                    className="min-h-[26px] px-2 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-semibold"
-                  >
-                    Pakai
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void dataBlockActions.remove(b.id)}
-                    aria-label={`Hapus ${b.name}`}
-                    className="w-7 h-7 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
           )}
         </div>
-      )}
-
-      {/* Preset strip */}
-      <div className="shrink-0 px-3 py-2 border-b border-white/10 bg-[#121720] flex items-center gap-1.5 overflow-x-auto [scrollbar-width:thin]">
-        <button
-          type="button"
-          onClick={() => setAddMenuOpen((v) => !v)}
-          className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold flex items-center gap-1"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Tambah Node
-        </button>
-        {TREE_PRESETS.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            onClick={() => applyTreePreset(preset.id)}
-            className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-[#1c2330] hover:bg-[#252f40] border border-white/10 text-slate-200 text-[10px] font-semibold flex items-center gap-1.5"
-          >
-            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: preset.swatch }} />
-            {preset.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          onClick={applyBlankGraph}
-          className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-[#1c2330] hover:bg-[#252f40] border border-white/10 text-slate-400 text-[10px] font-semibold"
-        >
-          Graph Kosong
-        </button>
-      </div>
-
-      {/* Add Node Category Panel */}
-      {addMenuOpen && (
-        <div className="shrink-0 max-h-64 overflow-y-auto px-3 py-2.5 bg-[#10151d] border-b border-white/15 space-y-2.5">
-          {GEOMETRY_NODE_GROUPS.map((grp) => (
-            <div key={grp.title}>
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                {grp.title}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {grp.items.map((item) => (
-                  <button
-                    key={item.type}
-                    type="button"
-                    onClick={() => addNode(item.type)}
-                    className={`text-left rounded-lg border px-2.5 py-2 bg-[#1a212c] hover:bg-[#222b3a] ${GEOMETRY_NODE_COLORS[item.type]}`}
+      }
+      headerExtra={
+        blocksOpen ? (
+          <div className="shrink-0 px-3 py-2.5 bg-[#111620] border-b border-white/10 space-y-2">
+            <div className="flex gap-1.5">
+              <input
+                value={blockNameInput}
+                onChange={(e) => setBlockNameInput(e.target.value)}
+                placeholder="Nama Geometry Node Data-Block..."
+                className="flex-1 min-h-[34px] rounded-lg bg-[#1a212e] border border-white/10 px-2.5 text-xs text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveAsDataBlock()}
+                className="min-h-[34px] px-3 rounded-lg bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-[11px] font-semibold shrink-0"
+              >
+                Simpan
+              </button>
+            </div>
+            {savedGeoBlocks.length > 0 && (
+              <div className="max-h-36 overflow-y-auto space-y-1">
+                {savedGeoBlocks.map((b) => (
+                  <div
+                    key={b.id}
+                    className="flex items-center gap-2 rounded-lg bg-[#19202b] border border-white/10 px-2.5 py-1.5"
                   >
-                    <div className="text-[11px] font-semibold text-slate-100">{item.label}</div>
-                    <div className="text-[10px] text-slate-400 leading-tight">{item.description}</div>
-                  </button>
+                    <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    <span className="text-[11px] text-slate-200 truncate flex-1">
+                      {b.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleLoadDataBlock(b.id, b.name, b.data)}
+                      className="min-h-[26px] px-2 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-semibold"
+                    >
+                      Pakai
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void dataBlockActions.remove(b.id)}
+                      aria-label={`Hapus ${b.name}`}
+                      className="w-7 h-7 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
                 ))}
               </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Main vertical mobile-first card stack */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5">
-        {sharedObjects.length > 1 && (
-          <label className="flex items-center gap-2 rounded-xl bg-cyan-500/10 border border-cyan-400/25 px-3 py-2 text-[11px] text-cyan-100">
+            )}
+          </div>
+        ) : null
+      }
+      nodes={nodes}
+      links={links}
+      onCommitGraph={(nextNodes, nextLinks, toastMessage) =>
+        commit(nextNodes, nextLinks, { toastMessage })
+      }
+      createNode={(rawType) => createDefaultGeometryNode(rawType as GeometryNodeType)}
+      isOutputNode={(node) => node.type === 'groupOutput'}
+      singletonOutputType="groupOutput"
+      stackIdPrefix="geo-stack-"
+      linkGroupIdPrefix="geo-link-group-"
+      cloneNodeId={(node) => `geo-${node.type}-copy-${Date.now()}`}
+      makeLink={(fromNodeId, fromSocket, toNodeId, toSocket) => ({
+        id: `gl-${fromNodeId}-${fromSocket}-${toNodeId}-${toSocket}`,
+        fromNodeId,
+        fromSocket,
+        toNodeId,
+        toSocket,
+      })}
+      allowRename
+      onRenameNode={(node, nextName) => setNode(node, { name: nextName })}
+      categories={GEOMETRY_NODE_GROUPS}
+      getNodeBorderClass={(node) => GEOMETRY_NODE_COLORS[node.type]}
+      getInputs={(node) => GEOMETRY_NODE_INPUTS[node.type] ?? []}
+      getOutputs={(node) => GEOMETRY_NODE_OUTPUTS[node.type] ?? []}
+      getSocketDotClass={(kind) =>
+        GEOMETRY_SOCKET_DOT_CLASS[kind as GeometrySocketKind] ?? 'bg-slate-400'
+      }
+      isSocketCompatible={(fromKind, toKind) =>
+        Boolean(KIND_COMPAT[toKind as GeometrySocketKind]?.includes(fromKind as GeometrySocketKind))
+      }
+      sidebarExtra={
+        <section className="mt-2.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 p-2 space-y-1.5">
+          <div className="text-[9px] uppercase tracking-wider text-emerald-200 font-bold">
+            Preset Pohon (Nodes)
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
+            {TREE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={!object}
+                onClick={() => applyTreePreset(preset.id)}
+                className="min-h-[34px] rounded-md bg-[#1c2330] hover:bg-[#252f40] border border-white/10 text-slate-200 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: preset.swatch }}
+                />
+                <span className="truncate">{preset.label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={!object}
+              onClick={applyBlankGraph}
+              className="min-h-[34px] rounded-md bg-[#181f28] hover:bg-[#252f40] border border-white/10 text-slate-400 text-[10px] font-semibold disabled:opacity-40"
+            >
+              Graph Kosong
+            </button>
+          </div>
+        </section>
+      }
+      mainTopBanner={
+        sharedObjects.length > 1 ? (
+          <label className="mb-3 flex items-center gap-2 rounded-xl bg-cyan-500/10 border border-cyan-400/25 px-3 py-2 text-[11px] text-cyan-100">
             <input
               type="checkbox"
               checked={applyToShared}
@@ -1117,198 +1023,68 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               {sharedObjects.map((o) => o.name).join(', ')})
             </span>
           </label>
-        )}
-
-        {nodes.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/15 bg-[#151b24] p-6 text-center space-y-3">
-            <GitBranch className="w-8 h-8 text-cyan-400/70 mx-auto" />
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-slate-100">
-                Objek ini belum memiliki Geometry Nodes
-              </h3>
-              <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Muat contoh pohon prosedural (sudah terpecah menjadi node kurva, akar, cabang, & daun) atau mulai dari graph kosong.
-              </p>
-            </div>
-            <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => applyTreePreset('fantasy_oak')}
-                className="min-h-[38px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
-              >
-                Muat Tree Oak (Nodes)
-              </button>
-              <button
-                type="button"
-                onClick={applyBlankGraph}
-                className="min-h-[38px] px-4 rounded-xl bg-[#242c3a] hover:bg-[#2d3748] border border-white/10 text-slate-100 text-xs font-semibold"
-              >
-                Mulai Kosong
-              </button>
-            </div>
+        ) : null
+      }
+      emptyState={
+        <div className="rounded-2xl border border-dashed border-white/15 bg-[#151b24] p-6 text-center space-y-3">
+          <GitBranch className="w-8 h-8 text-cyan-400/70 mx-auto" />
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Objek ini belum memiliki Geometry Nodes
+            </h3>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              Muat contoh pohon prosedural (sudah terpecah menjadi node kurva, akar, cabang,
+              &amp; daun) atau mulai dari graph kosong.
+            </p>
           </div>
-        ) : (
-          <div className="max-w-2xl mx-auto space-y-2.5 pb-6">
-            {nodes.map((node, index) => {
-              const isCollapsed = collapsed.includes(node.id);
-              const nodeInputs = GEOMETRY_NODE_INPUTS[node.type] ?? [];
-              const nodeOutputs = GEOMETRY_NODE_OUTPUTS[node.type] ?? [];
-              return (
-                <div
-                  key={node.id}
-                  className={`rounded-xl border bg-[#171d26] overflow-hidden ${GEOMETRY_NODE_COLORS[node.type]}`}
-                >
-                  {/* Node header */}
-                  <div className="flex items-center gap-1.5 px-2.5 py-2 bg-[#1c2330] border-b border-white/5">
-                    <button
-                      type="button"
-                      onClick={() => toggleCollapse(node.id)}
-                      className="text-slate-300 hover:text-white p-0.5"
-                      aria-label={isCollapsed ? 'Buka node' : 'Ciutkan node'}
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="w-4 h-4" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4" />
-                      )}
-                    </button>
-                    <input
-                      value={node.name}
-                      onChange={(e) => setNode(node.id, { name: e.target.value })}
-                      className="min-w-0 flex-1 bg-transparent text-xs font-semibold text-slate-100 focus:outline-none"
-                    />
-                    <span className="text-[9px] uppercase tracking-wider text-slate-400 hidden sm:inline">
-                      {node.type}
-                    </span>
-                    {node.type !== 'groupOutput' && (
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => moveNode(node.id, -1)}
-                          className="w-7 h-7 rounded hover:bg-white/10 text-slate-400 flex items-center justify-center"
-                          title="Geser atas"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveNode(node.id, 1)}
-                          className="w-7 h-7 rounded hover:bg-white/10 text-slate-400 flex items-center justify-center"
-                          title="Geser bawah"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => duplicateNode(node)}
-                          className="w-7 h-7 rounded hover:bg-white/10 text-slate-400 flex items-center justify-center"
-                          title="Duplikasi"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeNode(node.id)}
-                          className="w-7 h-7 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center"
-                          title="Hapus node"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {!isCollapsed && (
-                    <div className="p-2.5 space-y-2.5">
-                      {/* Input sockets */}
-                      {nodeInputs.length > 0 && (
-                        <div className="space-y-1.5">
-                          {nodeInputs.map((inp) => {
-                            const linked = links.find(
-                              (l) => l.toNodeId === node.id && l.toSocket === inp.id
-                            );
-                            const currentValue = linked
-                              ? `${linked.fromNodeId}:${linked.fromSocket}`
-                              : '';
-                            const opts = sourceOptionsFor(index, inp.kind);
-                            return (
-                              <div key={inp.id} className="flex items-center gap-2">
-                                <span
-                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${GEOMETRY_SOCKET_DOT_CLASS[inp.kind]}`}
-                                />
-                                <span className="text-[10px] text-slate-300 w-24 shrink-0 truncate">
-                                  {inp.label}
-                                </span>
-                                <select
-                                  value={currentValue}
-                                  onChange={(e) => connect(node.id, inp.id, e.target.value)}
-                                  className="min-w-0 flex-1 min-h-[28px] rounded-md bg-[#11161f] border border-white/10 px-2 text-[10px] text-slate-200"
-                                >
-                                  <option value="">— Nilai Lokal —</option>
-                                  {opts.map((o) => (
-                                    <option key={o.value} value={o.value}>
-                                      {o.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Node parameters */}
-                      {renderNodeControls(node)}
-
-                      {/* Output socket legend */}
-                      {nodeOutputs.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/5">
-                          {nodeOutputs.map((out) => (
-                            <span
-                              key={out.id}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#121720] border border-white/5 text-[9px] text-slate-300"
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full ${GEOMETRY_SOCKET_DOT_CLASS[out.kind]}`}
-                              />
-                              {out.label}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          <div className="flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => applyTreePreset('fantasy_oak')}
+              className="min-h-[38px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+            >
+              Muat Tree Oak (Nodes)
+            </button>
+            <button
+              type="button"
+              onClick={applyBlankGraph}
+              className="min-h-[38px] px-4 rounded-xl bg-[#242c3a] hover:bg-[#2d3748] border border-white/10 text-slate-100 text-xs font-semibold"
+            >
+              Mulai Kosong
+            </button>
           </div>
-        )}
-      </div>
-
-      {/* Compact editor footer */}
-      <div className="shrink-0 px-3 py-2 border-t border-white/10 bg-[#141922] flex items-center justify-between gap-2 text-[10px] text-slate-400">
-        <div className="truncate">
-          {stats ? (
-            <span>
-              Primary: {stats.primaryVerts}v/{stats.primaryFaces}f · Secondary:{' '}
-              {stats.secondaryVerts}v/{stats.secondaryFaces}f · {stats.nodeCount} nodes ·{' '}
-              {stats.evalMs.toFixed(1)}ms
-            </span>
-          ) : (
-            <span>Belum ada output geometry</span>
+        </div>
+      }
+      renderNodeControls={(node) => renderNodeControls(node)}
+      footerContent={
+        <div className="shrink-0 px-3 py-2 border-t border-white/10 bg-[#181d26] flex items-center justify-between gap-2 text-[10px] text-slate-400">
+          <div className="truncate">
+            {stats ? (
+              <span>
+                Primary: {stats.primaryVerts}v/{stats.primaryFaces}f · Secondary:{' '}
+                {stats.secondaryVerts}v/{stats.secondaryFaces}f · {stats.nodeCount} nodes ·{' '}
+                {stats.evalMs.toFixed(1)}ms
+              </span>
+            ) : (
+              <span>Belum ada output geometry</span>
+            )}
+          </div>
+          {nodes.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                commit(nodes, links, {
+                  toastMessage: 'Geometry Nodes dievaluasi ulang',
+                })
+              }
+              className="shrink-0 min-h-[30px] px-2.5 rounded-lg bg-[#252c37] hover:bg-[#2f3846] border border-white/10 text-emerald-200 font-semibold flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Evaluate
+            </button>
           )}
         </div>
-        {nodes.length > 0 && (
-          <button
-            type="button"
-            onClick={() => commit(nodes, links, { toastMessage: 'Geometry Nodes dievaluasi ulang' })}
-            className="shrink-0 min-h-[30px] px-2.5 rounded-lg bg-[#1e2634] hover:bg-[#273142] border border-white/10 text-emerald-200 font-semibold flex items-center gap-1"
-          >
-            <RefreshCw className="w-3 h-3" />
-            Evaluate
-          </button>
-        )}
-      </div>
-    </div>
+      }
+    />
   );
 };
