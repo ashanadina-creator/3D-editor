@@ -345,6 +345,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const selectionRectRef = useRef<HTMLDivElement | null>(null);
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
+    const [fpsVisible, setFpsVisible] = useState(() => {
+      try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
+    });
+    const fpsLabelRef = useRef<HTMLSpanElement | null>(null);
+
+    useEffect(() => {
+      try { localStorage.setItem('zeliya_show_fps', String(fpsVisible)); } catch { /* Ignore storage errors */ }
+      if (fpsLabelRef.current) fpsLabelRef.current.parentElement?.classList.toggle('hidden', !fpsVisible);
+    }, [fpsVisible]);
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
     const propsRef = useRef(props);
@@ -774,6 +783,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let renderBusy = false;
       let renderDirty = false;
       let lastTime = performance.now();
+      let fpsWindowStart = lastTime;
+      let fpsFrameCount = 0;
 
       const cameraAnim = {
         active: false,
@@ -871,6 +882,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtimeRef.current?.syncReferenceVisibility();
           runtime.updateVertexInstances(cam);
           renderer.render(scene, cam);
+          fpsFrameCount += 1;
+          const fpsNow = performance.now();
+          if (fpsNow - fpsWindowStart >= 500) {
+            if (fpsLabelRef.current) {
+              const fps = Math.round((fpsFrameCount * 1000) / (fpsNow - fpsWindowStart));
+              fpsLabelRef.current.textContent = `${fps} FPS`;
+            }
+            fpsFrameCount = 0;
+            fpsWindowStart = fpsNow;
+          }
 
           const done = () => {
             renderBusy = false;
@@ -4286,6 +4307,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">
         <div ref={containerRef} className="absolute inset-0 z-10 w-full h-full" />
+        <div className="absolute top-2 right-2 z-40 flex items-center gap-2 rounded-lg border border-white/10 bg-[#111318]/85 px-2 py-1.5 shadow-lg backdrop-blur-sm">
+          <span ref={fpsLabelRef} className={`text-[11px] font-mono tabular-nums text-emerald-300 ${fpsVisible ? '' : 'hidden'}`}>-- FPS</span>
+          <button
+            type="button"
+            onClick={() => setFpsVisible((visible) => !visible)}
+            aria-label={fpsVisible ? 'Hide FPS counter' : 'Show FPS counter'}
+            aria-pressed={fpsVisible}
+            className="min-h-8 rounded-md px-2 text-[11px] font-semibold text-slate-200 active:bg-white/10"
+          >
+            FPS {fpsVisible ? 'ON' : 'OFF'}
+          </button>
+        </div>
         <div
           ref={selectionRectRef}
           className="pointer-events-none absolute z-30 border border-sky-300 bg-sky-400/15 opacity-0"
