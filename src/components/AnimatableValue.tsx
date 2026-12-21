@@ -17,6 +17,7 @@ import {
   AnimatableValueType,
   SceneAnimationState,
 } from '../engine/types';
+import { ColorPicker } from './ColorPicker';
 
 export interface AnimationPropertyContextValue {
   animation: SceneAnimationState;
@@ -710,17 +711,18 @@ export const AnimatableColor: React.FC<AnimatableColorProps> = ({
       <span className={`${labelWidthClass} shrink-0 text-slate-300 truncate`}>
         {label}
       </span>
-      <input
-        type="color"
+      <ColorPicker
         value={binding.value}
-        onChange={(e) => binding.onChange(e.target.value)}
-        className={`w-8 h-7 rounded border bg-transparent cursor-pointer ${
+        onChange={binding.onChange}
+        ariaLabel={label}
+        swatchClassName="w-8 h-7 shrink-0"
+        borderClassName={
           binding.isKeyframed
             ? 'border-amber-400'
             : binding.isAnimated
             ? 'border-cyan-400'
             : 'border-white/15'
-        }`}
+        }
       />
       <input
         type="text"

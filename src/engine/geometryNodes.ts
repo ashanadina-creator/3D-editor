@@ -5,8 +5,10 @@ import {
   GeometryNodeType,
   GeometrySocketKind,
   MeshData,
+  SceneObject,
   Vec3,
 } from './types';
+import { normalizeAddonId, TREE_ADDON_ID } from '../addons/registry';
 import {
   add3,
   addBranchTube,
@@ -57,6 +59,17 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   geometryInput: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   curveLine: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   curveBend: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  curveDisplace: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  repeatSplit: [
+    { id: 'curve', label: 'Skeleton Curve', kind: 'curve' },
+    { id: 'points', label: 'Split Tips', kind: 'points' },
+  ],
+  radialScatter: [{ id: 'points', label: 'Ring Points', kind: 'points' }],
+  meshPrimitive: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  instanceOnPoints: [
+    { id: 'geometry', label: 'Instances', kind: 'geometry' },
+    { id: 'points', label: 'Points', kind: 'points' },
+  ],
   rootButtress: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   recursiveBranches: [
     { id: 'curve', label: 'Skeleton Curve', kind: 'curve' },
@@ -85,6 +98,34 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'curve', label: 'Curve', kind: 'curve' },
     { id: 'bend', label: 'Bend', kind: 'number' },
     { id: 'twist', label: 'Twist', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  curveDisplace: [
+    { id: 'curve', label: 'Curve', kind: 'curve' },
+    { id: 'radius', label: 'Flare / Scale', kind: 'number' },
+    { id: 'bend', label: 'Sag / Noise', kind: 'number' },
+  ],
+  repeatSplit: [
+    { id: 'curve', label: 'Spine Curve', kind: 'curve' },
+    { id: 'count', label: 'Count', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  radialScatter: [
+    { id: 'curve', label: 'Anchor Curve', kind: 'curve' },
+    { id: 'count', label: 'Count', kind: 'number' },
+    { id: 'radius', label: 'Radius', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  meshPrimitive: [
+    { id: 'radius', label: 'Radius', kind: 'number' },
+    { id: 'height', label: 'Height', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  instanceOnPoints: [
+    { id: 'points', label: 'Points', kind: 'points' },
+    { id: 'geometry', label: 'Instance Mesh', kind: 'geometry' },
+    { id: 'size', label: 'Scale', kind: 'number' },
+    { id: 'density', label: 'Density', kind: 'number' },
     { id: 'seed', label: 'Seed', kind: 'number' },
   ],
   rootButtress: [
@@ -132,9 +173,38 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
   ],
 };
 
+export const GEOMETRY_NODE_ADDON_OWNER: Partial<Record<GeometryNodeType, string>> = {
+  rootButtress: TREE_ADDON_ID,
+  recursiveBranches: TREE_ADDON_ID,
+  pineTiers: TREE_ADDON_ID,
+  distributeFoliage: TREE_ADDON_ID,
+};
+
+export function resolveGraphAddonId(
+  nodes: GeometryNode[],
+  explicitSourceAddonId?: string
+): string | undefined {
+  const normalized = normalizeAddonId(explicitSourceAddonId);
+  if (normalized) return normalized;
+  for (const node of nodes) {
+    const owner = GEOMETRY_NODE_ADDON_OWNER[node.type];
+    if (owner) return owner;
+  }
+  return undefined;
+}
+
+export function resolveObjectAddonId(obj: SceneObject): string | undefined {
+  const explicit = normalizeAddonId(obj.sourceAddonId);
+  if (explicit) return explicit;
+  if (obj.geometryNodes?.length) {
+    return resolveGraphAddonId(obj.geometryNodes);
+  }
+  return undefined;
+}
+
 export const GEOMETRY_NODE_GROUPS: {
   title: string;
-  items: { type: GeometryNodeType; label: string; description: string }[];
+  items: { type: GeometryNodeType; label: string; description: string; addonId?: string }[];
 }[] = [
   {
     title: 'Input',
@@ -149,22 +219,23 @@ export const GEOMETRY_NODE_GROUPS: {
     items: [
       { type: 'curveLine', label: 'Curve Line', description: 'Garis tulang punggung / batang meruncing' },
       { type: 'curveBend', label: 'Curve Bend & Twist', description: 'Lengkungan & puntiran organik berbasis seed' },
+      { type: 'curveDisplace', label: 'Curve Taper & Displace', description: 'Taper, flare, noise & sag kurva umum' },
+      { type: 'repeatSplit', label: 'Repeat Split (Branch)', description: 'Pecah & gandakan kurva rekursif umum' },
     ],
   },
   {
-    title: 'Grow / Branch',
+    title: 'Points',
     items: [
-      { type: 'rootButtress', label: 'Root Buttress', description: 'Akar menyebar menempel pangkal batang' },
-      { type: 'recursiveBranches', label: 'Recursive Branches', description: 'Percabangan rekursif + titik ujung daun' },
+      { type: 'curveToPoints', label: 'Curve to Points', description: 'Sebar titik sepanjang kurva' },
+      { type: 'radialScatter', label: 'Radial Ring Scatter', description: 'Sebar titik melingkar (akar, baut, kolom)' },
     ],
   },
   {
-    title: 'Mesh & Foliage',
+    title: 'Mesh',
     items: [
       { type: 'curveToMesh', label: 'Curve to Mesh', description: 'Sweep kurva jadi mesh silinder + UV cabang' },
-      { type: 'pineTiers', label: 'Conifer Tiers', description: 'Lapisan daun kerucut bertingkat (pinus/cemara)' },
-      { type: 'curveToPoints', label: 'Curve to Points', description: 'Sebar titik sepanjang kurva' },
-      { type: 'distributeFoliage', label: 'Distribute Foliage', description: 'Cluster puff / kartu daun UV penuh [0..1]' },
+      { type: 'meshPrimitive', label: 'Mesh Primitive', description: 'Icosphere, kartu UV, kerucut, silinder, kubus' },
+      { type: 'instanceOnPoints', label: 'Instance on Points', description: 'Tempel & sebar mesh di setiap titik' },
     ],
   },
   {
@@ -173,6 +244,15 @@ export const GEOMETRY_NODE_GROUPS: {
       { type: 'joinGeometry', label: 'Join Geometry', description: 'Gabung dua aliran geometry menjadi satu' },
       { type: 'transformGeometry', label: 'Transform', description: 'Geser, putar, dan skala mesh' },
       { type: 'geoMath', label: 'Math', description: 'Tambah, kurang, kali, bagi angka' },
+    ],
+  },
+  {
+    title: 'Add-on Groups',
+    items: [
+      { type: 'rootButtress', label: 'Root Buttress', description: 'Parented group akar (buka isi)', addonId: TREE_ADDON_ID },
+      { type: 'recursiveBranches', label: 'Recursive Branches', description: 'Parented group cabang rekursif (buka isi)', addonId: TREE_ADDON_ID },
+      { type: 'pineTiers', label: 'Conifer Tiers', description: 'Parented group tier pinus (buka isi)', addonId: TREE_ADDON_ID },
+      { type: 'distributeFoliage', label: 'Distribute Foliage', description: 'Parented group daun/cluster (buka isi)', addonId: TREE_ADDON_ID },
     ],
   },
   {
@@ -189,12 +269,17 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   geometryInput: 'border-emerald-400/45',
   curveLine: 'border-cyan-400/55',
   curveBend: 'border-cyan-400/65',
-  rootButtress: 'border-orange-400/55',
-  recursiveBranches: 'border-orange-400/70',
+  curveDisplace: 'border-sky-400/60',
+  repeatSplit: 'border-orange-300/65',
+  radialScatter: 'border-amber-300/65',
+  meshPrimitive: 'border-fuchsia-400/60',
+  instanceOnPoints: 'border-lime-400/65',
+  rootButtress: 'border-cyan-300/80',
+  recursiveBranches: 'border-cyan-300/80',
   curveToMesh: 'border-violet-400/60',
-  pineTiers: 'border-teal-400/60',
+  pineTiers: 'border-cyan-300/80',
   curveToPoints: 'border-amber-400/60',
-  distributeFoliage: 'border-lime-400/60',
+  distributeFoliage: 'border-cyan-300/80',
   joinGeometry: 'border-emerald-400/55',
   transformGeometry: 'border-indigo-400/55',
   geoMath: 'border-slate-400/55',
@@ -243,8 +328,70 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         twist: 0.35,
         seed: 1042,
       };
-    case 'rootButtress':
+    case 'curveDisplace':
       return {
+        id: nid,
+        type,
+        name: 'Curve Taper & Displace',
+        rootFlare: 0.65,
+        droop: 0.1,
+        radialSegments: 6,
+        joinMode: 'separate',
+        noise: 0.15,
+      };
+    case 'repeatSplit':
+      return {
+        id: nid,
+        type,
+        name: 'Repeat Split',
+        levels: 2,
+        count: 5,
+        spreadDeg: 52,
+        upward: 0.55,
+        droop: 0.1,
+        lengthRatio: 0.64,
+        radiusRatio: 0.68,
+        radialSegments: 7,
+        joinMode: 'separate',
+        includeTip: true,
+        seed: 1042,
+      };
+    case 'radialScatter':
+      return {
+        id: nid,
+        type,
+        name: 'Radial Ring Scatter',
+        count: 5,
+        reach: 1.8,
+        height: 0,
+        jitter: 0.35,
+        seed: 1042,
+      };
+    case 'meshPrimitive':
+      return {
+        id: nid,
+        type,
+        name: 'Mesh Primitive',
+        primitiveShape: 'icosphere',
+        size: 0.65,
+        height: 0.85,
+        radialSegments: 8,
+        noise: 0.18,
+        seed: 1042,
+      };
+    case 'instanceOnPoints':
+      return {
+        id: nid,
+        type,
+        name: 'Instance on Points',
+        size: 0.68,
+        density: 1.0,
+        jitter: 0.45,
+        droopCards: false,
+        seed: 1042,
+      };
+    case 'rootButtress': {
+      const base: GeometryNode = {
         id: nid,
         type,
         name: 'Root Buttress',
@@ -255,8 +402,11 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         joinMode: 'separate',
         seed: 1042,
       };
-    case 'recursiveBranches':
-      return {
+      const child = createChildGraphForParentedNode(base);
+      return child ? { ...base, childNodes: child.nodes, childLinks: child.links } : base;
+    }
+    case 'recursiveBranches': {
+      const base: GeometryNode = {
         id: nid,
         type,
         name: 'Recursive Branches',
@@ -276,6 +426,9 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         droopCards: false,
         seed: 1042,
       };
+      const child = createChildGraphForParentedNode(base);
+      return child ? { ...base, childNodes: child.nodes, childLinks: child.links } : base;
+    }
     case 'curveToMesh':
       return {
         id: nid,
@@ -285,8 +438,8 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         capBottom: true,
         joinMode: 'separate',
       };
-    case 'pineTiers':
-      return {
+    case 'pineTiers': {
+      const base: GeometryNode = {
         id: nid,
         type,
         name: 'Conifer Tiers',
@@ -299,6 +452,9 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         radialSegments: 12,
         seed: 1042,
       };
+      const child = createChildGraphForParentedNode(base);
+      return child ? { ...base, childNodes: child.nodes, childLinks: child.links } : base;
+    }
     case 'curveToPoints':
       return {
         id: nid,
@@ -313,8 +469,8 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         includeTip: true,
         seed: 1042,
       };
-    case 'distributeFoliage':
-      return {
+    case 'distributeFoliage': {
+      const base: GeometryNode = {
         id: nid,
         type,
         name: 'Distribute Foliage',
@@ -324,6 +480,9 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         droopCards: false,
         seed: 1042,
       };
+      const child = createChildGraphForParentedNode(base);
+      return child ? { ...base, childNodes: child.nodes, childLinks: child.links } : base;
+    }
     case 'joinGeometry':
       return { id: nid, type, name: 'Join Geometry' };
     case 'transformGeometry':
@@ -340,6 +499,436 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
     case 'groupOutput':
       return { id: nid, type, name: 'Group Output' };
   }
+}
+
+// ---------- Parented Node Sub-Graph Builders (Tree Add-on -> General Core Primitives) ----------
+
+export function createChildGraphForParentedNode(
+  node: GeometryNode
+): { nodes: GeometryNode[]; links: GeometryLink[] } | null {
+  const pid = node.id;
+  switch (node.type) {
+    case 'rootButtress':
+      return {
+        nodes: [
+          {
+            id: `${pid}-in`,
+            type: 'groupInput',
+            name: 'Parent Inputs',
+            rootFlare: node.rootFlare ?? 0.65,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-scatter`,
+            type: 'radialScatter',
+            name: 'Radial Ring Scatter',
+            count: node.count ?? 5,
+            reach: node.reach ?? 1.8,
+            height: 0,
+            jitter: 0.42,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-displace`,
+            type: 'curveDisplace',
+            name: 'Curve Taper & Flare',
+            rootFlare: node.rootFlare ?? 0.65,
+            radialSegments: node.radialSegments ?? 5,
+            joinMode: node.joinMode ?? 'separate',
+            droop: 0,
+            noise: 0.12,
+          },
+          {
+            id: `${pid}-out`,
+            type: 'groupOutput',
+            name: 'Output Curve',
+          },
+        ],
+        links: [
+          { id: `${pid}-l1`, fromNodeId: `${pid}-in`, fromSocket: 'seed', toNodeId: `${pid}-scatter`, toSocket: 'seed' },
+          { id: `${pid}-l2`, fromNodeId: `${pid}-in`, fromSocket: 'rootFlare', toNodeId: `${pid}-displace`, toSocket: 'radius' },
+        ],
+      };
+
+    case 'recursiveBranches':
+      return {
+        nodes: [
+          {
+            id: `${pid}-in`,
+            type: 'groupInput',
+            name: 'Parent Inputs',
+            count: node.count ?? 5,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-split`,
+            type: 'repeatSplit',
+            name: 'Repeat Split (Recursive)',
+            levels: node.levels ?? 2,
+            count: node.count ?? 5,
+            spreadDeg: node.spreadDeg ?? 52,
+            upward: node.upward ?? 0.55,
+            droop: node.droop ?? 0.1,
+            lengthRatio: node.lengthRatio ?? 0.64,
+            radiusRatio: node.radiusRatio ?? 0.68,
+            radialSegments: node.radialSegments ?? 7,
+            joinMode: node.joinMode ?? 'separate',
+            includeTip: node.includeTip !== false,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-displace`,
+            type: 'curveDisplace',
+            name: 'Branch Taper & Sag',
+            droop: node.droop ?? 0.1,
+            radialSegments: node.radialSegments ?? 7,
+            joinMode: node.joinMode ?? 'separate',
+            noise: 0.15,
+          },
+          {
+            id: `${pid}-tips`,
+            type: 'curveToPoints',
+            name: 'Tip Anchor Sampler',
+            count: node.count ?? 5,
+            includeTip: node.includeTip !== false,
+            startT: 0.45,
+            endT: 1.0,
+            radialCount: 1,
+            radialOffset: 0,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-out`,
+            type: 'groupOutput',
+            name: 'Output Skeleton & Tips',
+          },
+        ],
+        links: [
+          { id: `${pid}-l1`, fromNodeId: `${pid}-in`, fromSocket: 'count', toNodeId: `${pid}-split`, toSocket: 'count' },
+          { id: `${pid}-l2`, fromNodeId: `${pid}-in`, fromSocket: 'seed', toNodeId: `${pid}-split`, toSocket: 'seed' },
+          { id: `${pid}-l3`, fromNodeId: `${pid}-split`, fromSocket: 'curve', toNodeId: `${pid}-displace`, toSocket: 'curve' },
+          { id: `${pid}-l4`, fromNodeId: `${pid}-displace`, fromSocket: 'curve', toNodeId: `${pid}-tips`, toSocket: 'curve' },
+        ],
+      };
+
+    case 'pineTiers':
+      return {
+        nodes: [
+          {
+            id: `${pid}-in`,
+            type: 'groupInput',
+            name: 'Parent Inputs',
+            count: node.count ?? 7,
+            size: node.size ?? 0.58,
+            density: node.density ?? 1.15,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-sample`,
+            type: 'curveToPoints',
+            name: 'Spine Tier Sampler',
+            count: node.count ?? 7,
+            startT: node.startT ?? 0.28,
+            endT: node.endT ?? 0.94,
+            radialOffset: 0.72,
+            radialCount: 5,
+            size: node.size ?? 0.58,
+            includeTip: true,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-prim`,
+            type: 'meshPrimitive',
+            name: 'Tier Cone Skirt',
+            primitiveShape: 'coneSkirt',
+            size: node.size ?? 0.58,
+            height: node.height ?? 4.8,
+            radialSegments: node.radialSegments ?? 12,
+            noise: 0.22,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-inst`,
+            type: 'instanceOnPoints',
+            name: 'Instance Tiers on Spine',
+            size: node.size ?? 0.58,
+            density: node.density ?? 1.15,
+            jitter: 0.25,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-out`,
+            type: 'groupOutput',
+            name: 'Output Tier Mesh',
+          },
+        ],
+        links: [
+          { id: `${pid}-l1`, fromNodeId: `${pid}-in`, fromSocket: 'seed', toNodeId: `${pid}-sample`, toSocket: 'seed' },
+          { id: `${pid}-l2`, fromNodeId: `${pid}-sample`, fromSocket: 'points', toNodeId: `${pid}-inst`, toSocket: 'points' },
+          { id: `${pid}-l3`, fromNodeId: `${pid}-prim`, fromSocket: 'geometry', toNodeId: `${pid}-inst`, toSocket: 'geometry' },
+          { id: `${pid}-l4`, fromNodeId: `${pid}-inst`, fromSocket: 'geometry', toNodeId: `${pid}-out`, toSocket: 'geometry' },
+        ],
+      };
+
+    case 'distributeFoliage': {
+      const useCards = node.leafStyle === 'cards';
+      return {
+        nodes: [
+          {
+            id: `${pid}-in`,
+            type: 'groupInput',
+            name: 'Parent Inputs',
+            size: node.size ?? 0.68,
+            density: node.density ?? 1.0,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-prim`,
+            type: 'meshPrimitive',
+            name: useCards ? 'Leaf Card Unit (UV)' : 'Foliage Puff (Icosphere)',
+            primitiveShape: useCards ? 'planeCard' : 'icosphere',
+            size: node.size ?? 0.68,
+            height: node.size ?? 0.68,
+            radialSegments: 6,
+            noise: useCards ? 0.08 : 0.24,
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-inst`,
+            type: 'instanceOnPoints',
+            name: 'Instance on Points',
+            size: node.size ?? 0.68,
+            density: node.density ?? 1.0,
+            jitter: 0.45,
+            droopCards: Boolean(node.droopCards),
+            seed: node.seed ?? 1042,
+          },
+          {
+            id: `${pid}-out`,
+            type: 'groupOutput',
+            name: 'Output Foliage',
+          },
+        ],
+        links: [
+          { id: `${pid}-l1`, fromNodeId: `${pid}-prim`, fromSocket: 'geometry', toNodeId: `${pid}-inst`, toSocket: 'geometry' },
+          { id: `${pid}-l2`, fromNodeId: `${pid}-in`, fromSocket: 'leafSize', toNodeId: `${pid}-inst`, toSocket: 'size' },
+          { id: `${pid}-l3`, fromNodeId: `${pid}-in`, fromSocket: 'leafDensity', toNodeId: `${pid}-inst`, toSocket: 'density' },
+          { id: `${pid}-l4`, fromNodeId: `${pid}-in`, fromSocket: 'seed', toNodeId: `${pid}-inst`, toSocket: 'seed' },
+          { id: `${pid}-l5`, fromNodeId: `${pid}-inst`, fromSocket: 'geometry', toNodeId: `${pid}-out`, toSocket: 'geometry' },
+        ],
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+export function syncParentPatchToChildNodes(
+  node: GeometryNode,
+  patch: Partial<GeometryNode>
+): Partial<GeometryNode> {
+  if (!Array.isArray(node.childNodes)) return patch;
+  const nextChildren = node.childNodes.map((child) => {
+    if (node.type === 'rootButtress') {
+      if (child.type === 'radialScatter') {
+        return {
+          ...child,
+          ...(patch.count !== undefined ? { count: patch.count } : {}),
+          ...(patch.reach !== undefined ? { reach: patch.reach } : {}),
+        };
+      }
+      if (child.type === 'curveDisplace') {
+        return {
+          ...child,
+          ...(patch.rootFlare !== undefined ? { rootFlare: patch.rootFlare } : {}),
+          ...(patch.radialSegments !== undefined ? { radialSegments: patch.radialSegments } : {}),
+          ...(patch.joinMode !== undefined ? { joinMode: patch.joinMode } : {}),
+        };
+      }
+    }
+    if (node.type === 'recursiveBranches') {
+      if (child.type === 'repeatSplit') {
+        return {
+          ...child,
+          ...(patch.levels !== undefined ? { levels: patch.levels } : {}),
+          ...(patch.count !== undefined ? { count: patch.count } : {}),
+          ...(patch.spreadDeg !== undefined ? { spreadDeg: patch.spreadDeg } : {}),
+          ...(patch.upward !== undefined ? { upward: patch.upward } : {}),
+          ...(patch.droop !== undefined ? { droop: patch.droop } : {}),
+          ...(patch.lengthRatio !== undefined ? { lengthRatio: patch.lengthRatio } : {}),
+          ...(patch.radiusRatio !== undefined ? { radiusRatio: patch.radiusRatio } : {}),
+          ...(patch.radialSegments !== undefined ? { radialSegments: patch.radialSegments } : {}),
+          ...(patch.joinMode !== undefined ? { joinMode: patch.joinMode } : {}),
+          ...(patch.includeTip !== undefined ? { includeTip: patch.includeTip } : {}),
+        };
+      }
+      if (child.type === 'curveDisplace') {
+        return {
+          ...child,
+          ...(patch.droop !== undefined ? { droop: patch.droop } : {}),
+          ...(patch.radialSegments !== undefined ? { radialSegments: patch.radialSegments } : {}),
+          ...(patch.joinMode !== undefined ? { joinMode: patch.joinMode } : {}),
+        };
+      }
+      if (child.type === 'curveToPoints' && patch.includeTip !== undefined) {
+        return { ...child, includeTip: patch.includeTip };
+      }
+    }
+    if (node.type === 'pineTiers') {
+      if (child.type === 'curveToPoints') {
+        return {
+          ...child,
+          ...(patch.count !== undefined ? { count: patch.count } : {}),
+          ...(patch.startT !== undefined ? { startT: patch.startT } : {}),
+          ...(patch.endT !== undefined ? { endT: patch.endT } : {}),
+        };
+      }
+      if (child.type === 'meshPrimitive') {
+        return {
+          ...child,
+          ...(patch.radialSegments !== undefined ? { radialSegments: patch.radialSegments } : {}),
+          ...(patch.size !== undefined ? { size: patch.size } : {}),
+          ...(patch.height !== undefined ? { height: patch.height } : {}),
+        };
+      }
+      if (child.type === 'instanceOnPoints') {
+        return {
+          ...child,
+          ...(patch.size !== undefined ? { size: patch.size } : {}),
+          ...(patch.density !== undefined ? { density: patch.density } : {}),
+        };
+      }
+    }
+    if (node.type === 'distributeFoliage') {
+      if (child.type === 'meshPrimitive' && patch.leafStyle !== undefined) {
+        return {
+          ...child,
+          primitiveShape: (patch.leafStyle === 'cards'
+            ? 'planeCard'
+            : 'icosphere') as GeometryNode['primitiveShape'],
+          name: patch.leafStyle === 'cards' ? 'Leaf Card Unit (UV)' : 'Foliage Puff (Icosphere)',
+        };
+      }
+      if (child.type === 'instanceOnPoints') {
+        return {
+          ...child,
+          ...(patch.size !== undefined ? { size: patch.size } : {}),
+          ...(patch.density !== undefined ? { density: patch.density } : {}),
+          ...(patch.droopCards !== undefined ? { droopCards: patch.droopCards } : {}),
+        };
+      }
+    }
+    return child;
+  });
+  return { ...patch, childNodes: nextChildren };
+}
+
+function findChildNode(parent: GeometryNode, type: GeometryNodeType): GeometryNode | undefined {
+  return parent.childNodes?.find((c) => c.type === type);
+}
+
+/** Builds a general reusable MeshData primitive with clean UVs. */
+function buildMeshPrimitive(
+  shape: NonNullable<GeometryNode['primitiveShape']>,
+  size: number,
+  height: number,
+  segments: number,
+  noise: number,
+  seed: number,
+  sun = 0.72
+): MeshData {
+  const mb = createMeshBuilder();
+  const rand = mulberry32((Math.floor(seed) || 1042) + 9127);
+  const segs = Math.max(4, Math.min(20, Math.round(segments || 8)));
+  const r = Math.max(0.05, size || 0.5);
+  const h = Math.max(0.08, height || r * 1.4);
+  const nAmp = Math.max(0, Math.min(0.6, noise ?? 0));
+
+  if (shape === 'icosphere') {
+    addFoliageCluster(mb, [0, 0, 0], r, r * (0.68 + nAmp * 0.2), r, rand, sun, Math.min(10, Math.max(5, segs)), 4);
+    return mb.build();
+  }
+  if (shape === 'planeCard') {
+    addLeafCardTuft(mb, [0, 0, 0], r, rand, sun, false);
+    return mb.build();
+  }
+  if (shape === 'coneSkirt') {
+    addPineTier(mb, [0, 0, 0], r, h, r * (0.1 + nAmp * 0.55), segs, rand, sun);
+    return mb.build();
+  }
+  if (shape === 'cylinder') {
+    const halfH = h * 0.5;
+    const bot: number[] = [];
+    const top: number[] = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const jit = 1 + (rand() - 0.5) * nAmp;
+      bot.push(mb.addVert([Math.cos(a) * r * jit, -halfH, Math.sin(a) * r * jit], 0.3, 0, 0.35));
+      top.push(mb.addVert([Math.cos(a) * r * jit, halfH, Math.sin(a) * r * jit], sun, 0, 0.35));
+    }
+    for (let i = 0; i < segs; i++) {
+      const n = (i + 1) % segs;
+      mb.addFace([bot[i], bot[n], top[n], top[i]], [
+        [i / segs, 0],
+        [(i + 1) / segs, 0],
+        [(i + 1) / segs, 1],
+        [i / segs, 1],
+      ]);
+    }
+    mb.addFace(top);
+    mb.addFace([...bot].reverse());
+    return mb.build();
+  }
+  // cube
+  const s = r * 0.72;
+  const pts: Vec3[] = [
+    [-s, -s, -s], [s, -s, -s], [s, s, -s], [-s, s, -s],
+    [-s, -s, s], [s, -s, s], [s, s, s], [-s, s, s],
+  ];
+  const ids = pts.map((p) =>
+    mb.addVert(
+      [
+        p[0] * (1 + (rand() - 0.5) * nAmp),
+        p[1] * (1 + (rand() - 0.5) * nAmp),
+        p[2] * (1 + (rand() - 0.5) * nAmp),
+      ],
+      sun,
+      0,
+      0.3
+    )
+  );
+  const quadUV: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  mb.addFace([ids[0], ids[3], ids[2], ids[1]], quadUV);
+  mb.addFace([ids[4], ids[5], ids[6], ids[7]], quadUV);
+  mb.addFace([ids[0], ids[1], ids[5], ids[4]], quadUV);
+  mb.addFace([ids[2], ids[3], ids[7], ids[6]], quadUV);
+  mb.addFace([ids[0], ids[4], ids[7], ids[3]], quadUV);
+  mb.addFace([ids[1], ids[2], ids[6], ids[5]], quadUV);
+  return mb.build();
+}
+
+function instanceMeshAtPoints(
+  proto: MeshData,
+  pts: ScatterPoint[],
+  scaleFactor: number,
+  density: number,
+  jitter: number,
+  seed: number
+): MeshData {
+  if (!proto.vertices.length || !pts.length) return createEmptyMesh();
+  const rand = mulberry32((Math.floor(seed) || 1042) + 4177);
+  const keepProb = Math.min(1, Math.max(0.1, density));
+  let acc = createEmptyMesh();
+  for (const pt of pts) {
+    if (keepProb < 0.999 && rand() > keepProb) continue;
+    const s = Math.max(0.05, pt.scale * scaleFactor * (1 + (rand() - 0.5) * jitter * 0.45));
+    const rotY = rand() * 360 * jitter;
+    const rotX = pt.droop ? 32 : (rand() - 0.5) * 18 * jitter;
+    const inst = transformMeshData(proto, pt.pos, [rotX, rotY, 0], [s, s, s]);
+    acc = mergeMeshData(acc, inst);
+  }
+  return acc;
 }
 
 // ---------- Internal Evaluation Values ----------
@@ -796,33 +1385,55 @@ export function evaluateGeometryNodeGraph(
         result = { kind: 'curve', value: next };
         break;
       }
-      case 'rootButtress': {
+      case 'curveDisplace': {
         const src = getCurve('curve');
         if (!src) {
           result = undefined;
           break;
         }
         const next = cloneBundle(src);
-        next.roots = {
-          count: Math.max(2, Math.min(10, Math.round(node.count ?? 5))),
-          flare: Math.max(0, getNum('flare', node.rootFlare ?? next.spine.rootFlare)),
-          reach: Math.max(0.8, node.reach ?? 1.8),
-          sides: Math.max(4, Math.min(8, Math.round(node.radialSegments ?? 5))),
-          joinMode: node.joinMode === 'welded' ? 'welded' : 'separate',
-          seed: getNum('seed', node.seed ?? 1042),
-          isPine: next.spine.isPine,
-        };
+        const flareScale = getNum('radius', node.rootFlare ?? next.spine.rootFlare);
+        const sag = getNum('bend', node.droop ?? 0);
+        const n = next.spine.points.length;
+        for (let i = 0; i < n; i++) {
+          const t = n > 1 ? i / (n - 1) : 0;
+          const flare = t < 0.25 ? Math.pow(1 - t / 0.25, 2) * flareScale * next.spine.baseRadius : 0;
+          next.spine.radii[i] = Math.max(0.015, next.spine.radii[i] + flare * 0.25);
+          if (Math.abs(sag) > 1e-4) {
+            next.spine.points[i][1] += Math.sin(t * Math.PI) * sag * 0.28;
+          }
+        }
         result = { kind: 'curve', value: next };
         break;
       }
-      case 'recursiveBranches': {
+      case 'radialScatter': {
+        const src = getCurve('curve');
+        const count = Math.max(2, Math.min(24, Math.round(getNum('count', node.count ?? 5))));
+        const radius = Math.max(0.05, getNum('radius', node.reach ?? 1.8));
+        const jitter = Math.max(0, Math.min(1, node.jitter ?? 0.35));
+        const seed = getNum('seed', node.seed ?? 1042);
+        const rand = mulberry32(Math.floor(seed) || 1042);
+        const center = src?.spine.points[0] ?? ([0, node.height ?? 0, 0] as Vec3);
+        const pts: ScatterPoint[] = [];
+        for (let i = 0; i < count; i++) {
+          const ang = (i / count) * Math.PI * 2 + (rand() - 0.5) * jitter;
+          const r = radius * (1 + (rand() - 0.5) * jitter * 0.3);
+          pts.push({
+            pos: [center[0] + Math.cos(ang) * r, center[1], center[2] + Math.sin(ang) * r],
+            scale: 1,
+            sun: 0.6,
+          });
+        }
+        result = { kind: 'points', value: pts };
+        break;
+      }
+      case 'repeatSplit': {
         const src = getCurve('curve');
         if (!src) {
-          result = undefined;
+          result = socketId === 'points' ? { kind: 'points', value: [] } : undefined;
           break;
         }
-        // Cache key per node so both 'curve' and 'points' outputs share the same CurveBundle & _cachedBuild
-        const bundleKey = `${nodeId}:__bundle`;
+        const bundleKey = `${nodeId}:__split_bundle`;
         let bundle = (cache.get(bundleKey) as { kind: 'curve'; value: CurveBundle } | undefined)?.value;
         if (!bundle) {
           bundle = cloneBundle(src);
@@ -840,6 +1451,108 @@ export function evaluateGeometryNodeGraph(
             density: Math.max(0.2, Math.min(2.5, node.density ?? 1.0)),
             leafSize: Math.max(0.15, Math.min(2.0, node.size ?? 0.68)),
             includeTip: node.includeTip !== false,
+            droopCards: Boolean(node.droopCards),
+            seed: getNum('seed', node.seed ?? 1042),
+          };
+          cache.set(bundleKey, { kind: 'curve', value: bundle });
+        }
+        if (socketId === 'points') {
+          result = { kind: 'points', value: realizeCurveBundle(bundle).tips };
+        } else {
+          result = { kind: 'curve', value: bundle };
+        }
+        break;
+      }
+      case 'meshPrimitive': {
+        const shape = node.primitiveShape ?? 'icosphere';
+        const size = Math.max(0.05, getNum('radius', node.size ?? 0.65));
+        const height = Math.max(0.08, getNum('height', node.height ?? 0.85));
+        const seed = getNum('seed', node.seed ?? 1042);
+        result = {
+          kind: 'geometry',
+          value: buildMeshPrimitive(
+            shape,
+            size,
+            height,
+            node.radialSegments ?? 8,
+            node.noise ?? 0.18,
+            seed
+          ),
+        };
+        break;
+      }
+      case 'instanceOnPoints': {
+        const pts = getPts('points');
+        const proto = getGeo('geometry');
+        const scaleFactor = Math.max(0.05, getNum('size', node.size ?? 1.0));
+        const density = Math.max(0.1, Math.min(2.5, getNum('density', node.density ?? 1.0)));
+        const seed = getNum('seed', node.seed ?? 1042);
+        if (socketId === 'points') {
+          result = { kind: 'points', value: pts };
+        } else {
+          result = {
+            kind: 'geometry',
+            value: instanceMeshAtPoints(
+              proto,
+              pts,
+              scaleFactor,
+              density,
+              node.jitter ?? 0.45,
+              seed
+            ),
+          };
+        }
+        break;
+      }
+      case 'rootButtress': {
+        const src = getCurve('curve');
+        if (!src) {
+          result = undefined;
+          break;
+        }
+        const cScatter = findChildNode(node, 'radialScatter');
+        const cDisp = findChildNode(node, 'curveDisplace');
+        const next = cloneBundle(src);
+        next.roots = {
+          count: Math.max(2, Math.min(10, Math.round(cScatter?.count ?? node.count ?? 5))),
+          flare: Math.max(0, getNum('flare', cDisp?.rootFlare ?? node.rootFlare ?? next.spine.rootFlare)),
+          reach: Math.max(0.8, cScatter?.reach ?? node.reach ?? 1.8),
+          sides: Math.max(4, Math.min(8, Math.round(cDisp?.radialSegments ?? node.radialSegments ?? 5))),
+          joinMode: (cDisp?.joinMode ?? node.joinMode) === 'welded' ? 'welded' : 'separate',
+          seed: getNum('seed', node.seed ?? 1042),
+          isPine: next.spine.isPine,
+        };
+        result = { kind: 'curve', value: next };
+        break;
+      }
+      case 'recursiveBranches': {
+        const src = getCurve('curve');
+        if (!src) {
+          result = undefined;
+          break;
+        }
+        const cSplit = findChildNode(node, 'repeatSplit');
+        const cDisp = findChildNode(node, 'curveDisplace');
+        const cTips = findChildNode(node, 'curveToPoints');
+        // Cache key per node so both 'curve' and 'points' outputs share the same CurveBundle & _cachedBuild
+        const bundleKey = `${nodeId}:__bundle`;
+        let bundle = (cache.get(bundleKey) as { kind: 'curve'; value: CurveBundle } | undefined)?.value;
+        if (!bundle) {
+          bundle = cloneBundle(src);
+          bundle.branches = {
+            levels: Math.max(0, Math.min(3, Math.round(cSplit?.levels ?? node.levels ?? 2))),
+            count: Math.max(2, Math.min(8, Math.round(getNum('count', cSplit?.count ?? node.count ?? 5)))),
+            spreadDeg: Math.max(10, Math.min(90, cSplit?.spreadDeg ?? node.spreadDeg ?? 52)),
+            upward: cSplit?.upward ?? node.upward ?? 0.55,
+            droop: cDisp?.droop ?? cSplit?.droop ?? node.droop ?? 0.1,
+            lengthRatio: Math.max(0.3, Math.min(0.95, cSplit?.lengthRatio ?? node.lengthRatio ?? 0.64)),
+            radiusRatio: Math.max(0.3, Math.min(0.95, cSplit?.radiusRatio ?? node.radiusRatio ?? 0.68)),
+            radialSegments: Math.max(5, Math.min(10, Math.round(cDisp?.radialSegments ?? cSplit?.radialSegments ?? node.radialSegments ?? 7))),
+            joinMode: (cDisp?.joinMode ?? cSplit?.joinMode ?? node.joinMode) === 'welded' ? 'welded' : 'separate',
+            fullHeight: Math.max(1, node.height ?? bundle.spine.height / 0.72),
+            density: Math.max(0.2, Math.min(2.5, node.density ?? 1.0)),
+            leafSize: Math.max(0.15, Math.min(2.0, node.size ?? 0.68)),
+            includeTip: (cTips?.includeTip ?? cSplit?.includeTip ?? node.includeTip) !== false,
             droopCards: Boolean(node.droopCards),
             speciesHint: node.speciesHint,
             seed: getNum('seed', node.seed ?? 1042),
@@ -877,14 +1590,17 @@ export function evaluateGeometryNodeGraph(
               : { kind: 'geometry', value: createEmptyMesh() };
           break;
         }
-        const tiers = Math.max(3, Math.min(12, Math.round(getNum('tiers', node.count ?? 7))));
-        const size = Math.max(0.15, getNum('size', node.size ?? 0.58));
-        const density = Math.max(0.2, getNum('density', node.density ?? 1.15));
+        const cSample = findChildNode(node, 'curveToPoints');
+        const cPrim = findChildNode(node, 'meshPrimitive');
+        const cInst = findChildNode(node, 'instanceOnPoints');
+        const tiers = Math.max(3, Math.min(12, Math.round(getNum('tiers', cSample?.count ?? node.count ?? 7))));
+        const size = Math.max(0.15, getNum('size', cInst?.size ?? cPrim?.size ?? node.size ?? 0.58));
+        const density = Math.max(0.2, getNum('density', cInst?.density ?? node.density ?? 1.15));
         const seed = getNum('seed', node.seed ?? 1042);
-        const startT = clamp01(node.startT ?? 0.28);
-        const endT = clamp01(node.endT ?? 0.94);
-        const fullH = Math.max(1, node.height ?? src.spine.height / 0.96);
-        const segs = Math.max(6, Math.round(node.radialSegments ?? 12));
+        const startT = clamp01(cSample?.startT ?? node.startT ?? 0.28);
+        const endT = clamp01(cSample?.endT ?? node.endT ?? 0.94);
+        const fullH = Math.max(1, cPrim?.height ?? node.height ?? src.spine.height / 0.96);
+        const segs = Math.max(6, Math.round(cPrim?.radialSegments ?? node.radialSegments ?? 12));
         const trunkPts = src.spine.points;
         const trunkSegs = Math.max(1, trunkPts.length - 1);
 
@@ -932,7 +1648,7 @@ export function evaluateGeometryNodeGraph(
               [cx, cy, cz],
               Math.max(0.32, tierRadius),
               Math.max(0.45, tierH),
-              tierRadius * 0.22,
+              tierRadius * (cPrim?.noise ?? 0.22),
               segs,
               rand,
               0.25 + frac * 0.62
@@ -994,17 +1710,45 @@ export function evaluateGeometryNodeGraph(
           result = { kind: 'geometry', value: createEmptyMesh() };
           break;
         }
-        const leafSize = Math.max(0.12, getNum('size', node.size ?? 0.68));
-        const leafDensity = Math.max(0.2, Math.min(2.5, getNum('density', node.density ?? 1.0)));
+        const cPrim = findChildNode(node, 'meshPrimitive');
+        const cInst = findChildNode(node, 'instanceOnPoints');
+        const leafSize = Math.max(0.12, getNum('size', cInst?.size ?? node.size ?? 0.68));
+        const leafDensity = Math.max(0.2, Math.min(2.5, getNum('density', cInst?.density ?? node.density ?? 1.0)));
         const seed = getNum('seed', node.seed ?? 1042);
-        const useCards = node.leafStyle === 'cards';
+        const childShape = cPrim?.primitiveShape;
+        const useCustomPrim =
+          childShape === 'cube' || childShape === 'cylinder' || childShape === 'coneSkirt';
+        if (useCustomPrim) {
+          const proto = buildMeshPrimitive(
+            childShape,
+            leafSize * 0.8,
+            cPrim?.height ?? leafSize,
+            cPrim?.radialSegments ?? 8,
+            cPrim?.noise ?? 0.15,
+            seed
+          );
+          result = {
+            kind: 'geometry',
+            value: instanceMeshAtPoints(
+              proto,
+              pts,
+              1,
+              Math.min(1, leafDensity * 0.9),
+              cInst?.jitter ?? 0.45,
+              seed
+            ),
+          };
+          break;
+        }
+        const useCards =
+          childShape === 'planeCard' || (!childShape && node.leafStyle === 'cards');
         const mb = createMeshBuilder();
         const rand = mulberry32((Math.floor(seed) || 1042) + 5501);
         const puffMult = Math.max(1, Math.min(3, Math.round(leafDensity * 1.45)));
 
         for (const tip of pts) {
           const baseR = leafSize * tip.scale;
-          const droop = Boolean(tip.droop || node.droopCards);
+          const droop = Boolean(tip.droop || cInst?.droopCards || node.droopCards);
           if (useCards || droop) {
             const count = Math.max(2, Math.round(puffMult * 2.2));
             for (let i = 0; i < count; i++) {
@@ -1029,7 +1773,7 @@ export function evaluateGeometryNodeGraph(
               baseR * (0.95 + rand() * 0.25),
               rand,
               tip.sun,
-              6,
+              Math.min(10, Math.max(4, Math.round(cPrim?.radialSegments ?? 6))),
               4
             );
             for (let k = 1; k < puffMult; k++) {
@@ -1048,7 +1792,7 @@ export function evaluateGeometryNodeGraph(
                 baseR * subScale * 1.05,
                 rand,
                 clamp01(tip.sun + (rand() - 0.5) * 0.18),
-                6,
+                Math.min(10, Math.max(4, Math.round(cPrim?.radialSegments ?? 6))),
                 3
               );
             }
@@ -1344,9 +2088,12 @@ export function createTreeGeometryNodeGraph(p: TreeGraphParams): GeometryNodeGra
   }
 
   return {
-    nodes,
+    nodes: nodes.map((node) => {
+      const child = createChildGraphForParentedNode(node);
+      return child ? { ...node, childNodes: child.nodes, childLinks: child.links } : node;
+    }),
     links,
-    sourceAddonId: 'tree',
+    sourceAddonId: TREE_ADDON_ID,
     label: `Tree · ${p.species}`,
   };
 }

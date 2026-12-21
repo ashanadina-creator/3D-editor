@@ -64,3 +64,26 @@ export function mergeAddonsState(raw: unknown): EditorAddonsState {
 export function countEnabledAddons(state: EditorAddonsState): number {
   return BUILTIN_ADDONS.reduce((acc, item) => acc + (state[item.id]?.enabled ? 1 : 0), 0);
 }
+
+export function normalizeAddonId(id?: string): string | undefined {
+  if (!id) return undefined;
+  if (id === 'tree') return TREE_ADDON_ID;
+  if (id === 'terrain') return TERRAIN_ADDON_ID;
+  return id;
+}
+
+export function isAddonEnabled(
+  state: EditorAddonsState | undefined,
+  addonId?: string
+): boolean {
+  const normalized = normalizeAddonId(addonId);
+  if (!normalized) return true;
+  if (!state) return true;
+  return Boolean(state[normalized]?.enabled);
+}
+
+export function getAddonLabel(addonId: string): string {
+  const normalized = normalizeAddonId(addonId) ?? addonId;
+  return getAddonManifest(normalized)?.name ?? normalized;
+}
+

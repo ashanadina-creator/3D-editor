@@ -3695,6 +3695,7 @@ export default function App() {
         ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
         ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
         ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+        ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
       };
       pushHistory(objects.map((o) => (o.id === existing.id ? updated : o)));
       if (payload.selectAfter !== false) {
@@ -3724,6 +3725,7 @@ export default function App() {
       ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
       ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
       ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+      ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
       opacity: 1,
       mirror: createDefaultMirror(),
       subdivide: createDefaultSubdivide(),
@@ -3776,6 +3778,7 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
         };
         nextObjects = nextObjects.map((o, i) => (i === existingIdx ? updated : o));
         resultIds.push(existing.id);
@@ -3797,6 +3800,7 @@ export default function App() {
           ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
           ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
           ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
           opacity: 1,
           mirror: createDefaultMirror(),
           subdivide: createDefaultSubdivide(),
@@ -4474,6 +4478,7 @@ export default function App() {
           }}
           onUpdate={handleUpdateObject}
           onClose={() => setMaterialWorkspaceOpen(false)}
+          addonsState={addonsState}
         />
       )}
       {geometryWorkspaceOpen && (
@@ -4489,6 +4494,7 @@ export default function App() {
           onCommitGraph={handleCommitGeometryGraph}
           onClose={() => setGeometryWorkspaceOpen(false)}
           onNotify={showToast}
+          addonsState={addonsState}
         />
       )}
       </div>

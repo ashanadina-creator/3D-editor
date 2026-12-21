@@ -217,6 +217,7 @@ export const TerrainEditorPanel: React.FC<TerrainEditorPanelProps> = ({ ctx }) =
               materialLinks: materialGraph.materialLinks,
             }
           : {}),
+        sourceAddonId: TERRAIN_ADDON_ID,
         selectAfter: true,
         toastMessage: targetId
           ? resetMaterial

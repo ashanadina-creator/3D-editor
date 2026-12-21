@@ -336,8 +336,31 @@ export interface VertexGroup {
 
 export type TextureProjection = 'uv' | 'generated' | 'object' | 'normal' | 'spherical' | 'planar' | 'cubic';
 export type MappingVectorType = 'point' | 'texture' | 'vector';
-export type MixBlendMode = 'mix' | 'multiply' | 'add' | 'overlay';
+export type MixBlendMode = 'mix' | 'multiply' | 'add' | 'overlay' | 'subtract' | 'screen';
 export type WaveDirection = 'y' | 'x' | 'z' | 'diagonal';
+export type GradientType = 'linear' | 'quadratic' | 'spherical' | 'radial';
+export type VectorMathOperation =
+  | 'add'
+  | 'subtract'
+  | 'multiply'
+  | 'scale'
+  | 'normalize'
+  | 'dot'
+  | 'length';
+export type MaterialMathOperation =
+  | 'add'
+  | 'subtract'
+  | 'multiply'
+  | 'divide'
+  | 'power'
+  | 'min'
+  | 'max'
+  | 'modulo'
+  | 'abs'
+  | 'sin'
+  | 'cos';
+export type ClampMode = 'minmax' | 'range';
+export type VertexAttributeName = 'cavity' | 'path' | 'river' | 'height' | 'slope';
 export interface ColorRampStop {
   pos: number;
   color: string;
@@ -347,19 +370,33 @@ export type MaterialNodeType =
   | 'solidColor'
   | 'imageTexture'
   | 'textureCoordinate'
-  | 'mapping'
   | 'geometry'
-  | 'mapRange'
+  | 'fresnel'
+  | 'vertexColor'
+  | 'mapping'
+  | 'vectorMath'
   | 'noiseTexture'
   | 'waveTexture'
-  | 'colorRamp'
+  | 'voronoiTexture'
+  | 'checkerTexture'
+  | 'gradientTexture'
   | 'mixColor'
+  | 'hueSaturation'
+  | 'brightContrast'
+  | 'invertColor'
+  | 'mapRange'
+  | 'colorRamp'
+  | 'math'
+  | 'clamp'
+  | 'separateColor'
+  | 'combineColor'
   | 'value'
   | 'diffuse'
   | 'principled'
+  | 'emission'
+  | 'mixShader'
   | 'bump'
   | 'normalMap'
-  | 'math'
   | 'output';
 
 export interface MaterialNode {
@@ -387,11 +424,16 @@ export interface MaterialNode {
   toMax?: number;
   interpolation?: 'linear' | 'smooth';
   clamp?: boolean;
-  /** Procedural Noise / Wave Texture fields. */
+  /** Procedural Noise / Wave / Voronoi / Checker Texture fields. */
   scaleValue?: number;
   detail?: number;
   distortion?: number;
+  randomness?: number;
   waveDirection?: WaveDirection;
+  gradientType?: GradientType;
+  /** Fresnel & Attribute fields. */
+  ior?: number;
+  attributeName?: VertexAttributeName;
   /** Color Ramp stops sorted by pos [0..1]. */
   rampStops?: ColorRampStop[];
   /** Mix Color fields. */
@@ -399,7 +441,33 @@ export interface MaterialNode {
   factor?: number;
   colorA?: string;
   colorB?: string;
+  /** Hue/Saturation/Value fields. */
+  hue?: number;
+  saturation?: number;
+  valueAdjust?: number;
+  /** Bright/Contrast fields. */
+  brightness?: number;
+  contrast?: number;
+  /** Invert Color factor. */
+  invertFactor?: number;
+  /** Clamp node fields. */
+  clampMin?: number;
+  clampMax?: number;
+  clampType?: ClampMode;
+  /** Combine Color scalar fields. */
+  rgbR?: number;
+  rgbG?: number;
+  rgbB?: number;
+  /** Vector Math fields. */
+  vectorOp?: VectorMathOperation;
+  vectorA?: [number, number, number];
+  vectorB?: [number, number, number];
+  /** Emission BSDF fields. */
+  emissionColor?: string;
+  emissionStrength?: number;
   value?: number;
+  valueA?: number;
+  valueB?: number;
   metallic?: number;
   roughness?: number;
   specular?: number;
@@ -407,11 +475,14 @@ export interface MaterialNode {
   displacementScale?: number;
   strength?: number;
   distance?: number;
-  operation?: 'add' | 'subtract' | 'multiply' | 'divide';
+  operation?: MaterialMathOperation;
   position?: { x: number; y: number };
   stackId?: string;
   linkGroupId?: string;
   linkGroupColor?: string;
+  /** Optional nested child graph for parented (group) nodes. */
+  childNodes?: MaterialNode[];
+  childLinks?: MaterialLink[];
 }
 
 export interface MaterialLink {
@@ -430,6 +501,11 @@ export type GeometryNodeType =
   | 'geometryInput'
   | 'curveLine'
   | 'curveBend'
+  | 'curveDisplace'
+  | 'repeatSplit'
+  | 'radialScatter'
+  | 'meshPrimitive'
+  | 'instanceOnPoints'
   | 'rootButtress'
   | 'recursiveBranches'
   | 'curveToMesh'
@@ -513,12 +589,21 @@ export interface GeometryNode {
   valueB?: number;
   /** Species hint used by pine/willow defaults (purely optional). */
   speciesHint?: string;
+  /** General mesh primitive shape for meshPrimitive node. */
+  primitiveShape?: 'icosphere' | 'planeCard' | 'coneSkirt' | 'cylinder' | 'cube';
+  /** Surface noise distortion (0..1) for meshPrimitive / curveDisplace. */
+  noise?: number;
+  /** Angular/positional jitter (0..1) for radialScatter / instanceOnPoints. */
+  jitter?: number;
   /** Shared UI cascade stack identifier (matches MaterialNode.stackId). */
   stackId?: string;
   /** Shared UI linked-duplicate group identifier (matches MaterialNode.linkGroupId). */
   linkGroupId?: string;
   /** Shared UI linked-duplicate highlight color (matches MaterialNode.linkGroupColor). */
   linkGroupColor?: string;
+  /** Optional nested child graph for parented (group) nodes. */
+  childNodes?: GeometryNode[];
+  childLinks?: GeometryLink[];
 }
 
 export interface GeometryLink {
@@ -567,6 +652,8 @@ export interface SceneObject {
   visible: boolean;
   textureDataUrl?: string;
   vertexGroups?: VertexGroup[];
+  /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
+  sourceAddonId?: string;
 }
 
 export type PrimitiveType = 'cube' | 'cylinder' | 'sphere' | 'torus' | 'plane' | 'archDemo';

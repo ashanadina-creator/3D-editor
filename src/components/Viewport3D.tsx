@@ -3782,6 +3782,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           displacementScale: displacementMapTexture ? materialGraph.displacementScale : 0,
           displacementBias: displacementMapTexture ? -materialGraph.displacementScale * 0.5 : 0,
           specularIntensity: materialGraph.specular,
+          emissive: new THREE.Color(
+            shaderActive && nodeShader?.fragmentEmissiveBody
+              ? '#000000'
+              : materialGraph.emissive
+          ),
+          emissiveIntensity:
+            shaderActive && nodeShader?.fragmentEmissiveBody
+              ? 1.0
+              : materialGraph.emissiveIntensity,
           side: THREE.DoubleSide,
           transparent:
             props.shadingMode === 'xray' ||
@@ -3806,6 +3815,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             shader.fragmentShader = shader.fragmentShader
               .replace('#include <common>', `#include <common>\n${nodeShader.fragmentPars}`)
               .replace('#include <color_fragment>', `#include <color_fragment>\n${nodeShader.fragmentColorBody}`);
+            if (nodeShader.fragmentEmissiveBody) {
+              shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <emissivemap_fragment>',
+                `#include <emissivemap_fragment>\n${nodeShader.fragmentEmissiveBody}`
+              );
+            }
           };
         }
 

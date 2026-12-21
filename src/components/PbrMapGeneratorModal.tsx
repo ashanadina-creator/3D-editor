@@ -22,6 +22,7 @@ import {
   rgbaToDataUrl,
 } from '../engine/pbrGenerator';
 import { MaterialLink, MaterialNode } from '../engine/types';
+import { ColorPicker } from './ColorPicker';
 
 interface Props {
   open: boolean;
@@ -790,17 +791,18 @@ export const PbrMapGeneratorModal: React.FC<Props> = ({
                       </div>
                       {settings.metallic.useColorSample ? (
                         <>
-                          <label className="flex items-center justify-between text-[10px] text-slate-300">
+                          <div className="flex items-center justify-between text-[10px] text-slate-300">
                             <span>Warna Logam</span>
-                            <input
-                              type="color"
+                            <ColorPicker
                               value={settings.metallic.sampleColor}
-                              onChange={(e) =>
-                                updateGroup('metallic', { sampleColor: e.target.value })
+                              onChange={(sampleColor) =>
+                                updateGroup('metallic', { sampleColor })
                               }
-                              className="w-10 h-7 rounded bg-transparent border border-white/15"
+                              ariaLabel="Warna Logam"
+                              swatchClassName="h-7 w-auto"
+                              showHex
                             />
-                          </label>
+                          </div>
                           <SliderRow
                             label="Tolerance"
                             value={settings.metallic.colorTolerance}

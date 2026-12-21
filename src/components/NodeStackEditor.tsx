@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowDownToLine,
   ArrowDownUp,
+  ArrowLeft,
   ArrowUp,
   ArrowUpToLine,
   Box,
@@ -10,7 +11,9 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  FolderTree,
   Plus,
+  Puzzle,
   Split,
   Trash2,
   X,
@@ -24,6 +27,8 @@ export interface SharedNodeBase {
   stackId?: string;
   linkGroupId?: string;
   linkGroupColor?: string;
+  childNodes?: SharedNodeBase[];
+  childLinks?: SharedNodeLink[];
 }
 
 export interface SharedNodeLink {
@@ -42,7 +47,7 @@ export interface SharedNodeSocket {
 
 export interface SharedNodeCategory {
   title: string;
-  items: { type: string; label: string; description: string }[];
+  items: { type: string; label: string; description: string; addonId?: string }[];
 }
 
 export type NodeInsertPlacement = 'above' | 'below' | 'join' | 'top' | 'bottom';
@@ -152,6 +157,16 @@ export interface NodeStackEditorProps<
   getOutputs: (node: TNode) => SharedNodeSocket[];
   getSocketDotClass: (kind: string) => string;
   isSocketCompatible?: (fromKind: string, toKind: string) => boolean;
+  getNodeAddonInfo?: (
+    node: TNode
+  ) => { addonId: string; name: string; disabled: boolean } | null;
+  getObjectAddonInfo?: (
+    obj: SceneObject
+  ) => { addonId: string; name: string; disabled: boolean } | null;
+  /** Returns initial child graph for a node if it behaves as a parented node (even for legacy objects). */
+  onPrepareChildGraph?: (node: TNode) => { nodes: TNode[]; links: TLink[] } | null;
+  /** Optional hook to keep a parented node's child graph in sync when editing its outer controls. */
+  syncParentPatch?: (node: TNode, patch: Partial<TNode>) => Partial<TNode>;
 
   // Slots
   sidebarExtra?: React.ReactNode;
@@ -162,16 +177,73 @@ export interface NodeStackEditorProps<
   renderInputDefault?: (
     node: TNode,
     socket: SharedNodeSocket,
-    hasLink: boolean
+    hasLink: boolean,
+    helpers: {
+      patchNode: (target: TNode, patch: Partial<TNode>) => void;
+    }
   ) => React.ReactNode;
   renderNodeControls?: (
     node: TNode,
     helpers: {
       getLink: (socketId: string) => TLink | undefined;
+      patchNode: (target: TNode, patch: Partial<TNode>) => void;
     }
   ) => React.ReactNode;
   renderOutputsExtra?: (node: TNode) => React.ReactNode;
   footerContent?: React.ReactNode;
+}
+
+function getGraphAtPath<TNode extends SharedNodeBase, TLink extends SharedNodeLink>(
+  rootNodes: TNode[],
+  rootLinks: TLink[],
+  path: string[]
+): { nodes: TNode[]; links: TLink[]; parentNode: TNode | null; crumbs: TNode[] } {
+  let currentNodes = rootNodes;
+  let currentLinks = rootLinks;
+  let parentNode: TNode | null = null;
+  const crumbs: TNode[] = [];
+
+  for (const id of path) {
+    const found = currentNodes.find((n) => n.id === id);
+    if (!found || !Array.isArray(found.childNodes)) break;
+    parentNode = found;
+    crumbs.push(found);
+    currentNodes = found.childNodes as TNode[];
+    currentLinks = (found.childLinks ?? []) as TLink[];
+  }
+
+  return { nodes: currentNodes, links: currentLinks, parentNode, crumbs };
+}
+
+function setGraphAtPath<TNode extends SharedNodeBase, TLink extends SharedNodeLink>(
+  rootNodes: TNode[],
+  rootLinks: TLink[],
+  path: string[],
+  nextNodes: TNode[],
+  nextLinks: TLink[]
+): { nodes: TNode[]; links: TLink[] } {
+  if (path.length === 0) {
+    return { nodes: nextNodes, links: nextLinks };
+  }
+  const [head, ...rest] = path;
+  return {
+    nodes: rootNodes.map((item) => {
+      if (item.id !== head) return item;
+      const updated = setGraphAtPath(
+        (item.childNodes ?? []) as TNode[],
+        (item.childLinks ?? []) as TLink[],
+        rest,
+        nextNodes,
+        nextLinks
+      );
+      return {
+        ...item,
+        childNodes: updated.nodes,
+        childLinks: updated.links,
+      };
+    }),
+    links: rootLinks,
+  };
 }
 
 export function NodeStackEditor<
@@ -209,6 +281,10 @@ export function NodeStackEditor<
   getOutputs,
   getSocketDotClass,
   isSocketCompatible,
+  getNodeAddonInfo,
+  getObjectAddonInfo,
+  onPrepareChildGraph,
+  syncParentPatch,
   sidebarExtra,
   mainHeaderExtra,
   mainTopBanner,
@@ -220,6 +296,7 @@ export function NodeStackEditor<
   footerContent,
 }: NodeStackEditorProps<TNode, TLink>) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [groupPath, setGroupPath] = useState<string[]>([]);
   const [insertPlacement, setInsertPlacement] =
     useState<NodeInsertPlacement>('below');
   const [collapsedNodes, setCollapsedNodes] = useState<string[]>(() => {
@@ -244,16 +321,79 @@ export function NodeStackEditor<
     categories[0]?.title ?? ''
   );
 
-  // Reset open dropdown when switching active object
+  // Reset open dropdown and nested panel path when switching active object
   useEffect(() => {
     setOpenSourceKey(null);
+    setGroupPath([]);
   }, [activeObject?.id]);
 
-  const outputIndex = nodes.findIndex((node) => isOutputNode(node));
-  const maxInsertIndex = outputIndex < 0 ? nodes.length : outputIndex;
+  // Resolve current active level (root graph or inside a parented node's child panel)
+  const scoped = getGraphAtPath<TNode, TLink>(nodes, links, groupPath);
+  const viewNodes = scoped.nodes;
+  const viewLinks = scoped.links;
+  const parentNode = scoped.parentNode;
+  const breadcrumbs = scoped.crumbs;
+  const activeDepthPath = breadcrumbs.map((b) => b.id);
+
+  // If the current parent node disappeared (e.g., deleted/undo), snap back cleanly
+  useEffect(() => {
+    if (groupPath.length > 0 && breadcrumbs.length < groupPath.length) {
+      setGroupPath(breadcrumbs.map((b) => b.id));
+    }
+  }, [groupPath.length, breadcrumbs]);
+
+  const commitScoped = (
+    nextScopedNodes: TNode[],
+    nextScopedLinks: TLink[],
+    toastMessage?: string
+  ) => {
+    const merged = setGraphAtPath(
+      nodes,
+      links,
+      activeDepthPath,
+      nextScopedNodes,
+      nextScopedLinks
+    );
+    onCommitGraph(merged.nodes, merged.links, toastMessage);
+  };
+
+  const patchScopedNode = (target: TNode, patch: Partial<TNode>) => {
+    const fullPatch = syncParentPatch ? syncParentPatch(target, patch) : patch;
+    commitScoped(applyLinkedNodePatch(viewNodes, target, fullPatch), viewLinks);
+  };
+
+  const enterParentedNode = (node: TNode) => {
+    let preparedNodes = viewNodes;
+    if (!Array.isArray(node.childNodes)) {
+      const generated = onPrepareChildGraph?.(node);
+      if (!generated) return;
+      preparedNodes = viewNodes.map((item) =>
+        item.id === node.id
+          ? { ...item, childNodes: generated.nodes, childLinks: generated.links }
+          : item
+      );
+      commitScoped(preparedNodes, viewLinks, `Panel child "${node.name}" dibuka`);
+    }
+    setOpenSourceKey(null);
+    setSelectedNodeId(null);
+    setGroupPath([...activeDepthPath, node.id]);
+  };
+
+  // Keep selected Add Node category valid when add-on categories are hidden/shown
+  useEffect(() => {
+    if (
+      activeAddCategory &&
+      !categories.some((group) => group.title === activeAddCategory)
+    ) {
+      setActiveAddCategory(categories[0]?.title ?? '');
+    }
+  }, [activeAddCategory, categories]);
+
+  const outputIndex = viewNodes.findIndex((node) => isOutputNode(node));
+  const maxInsertIndex = outputIndex < 0 ? viewNodes.length : outputIndex;
 
   const getInsertionIndex = () => {
-    const selectedIndex = nodes.findIndex((item) => item.id === selectedNodeId);
+    const selectedIndex = viewNodes.findIndex((item) => item.id === selectedNodeId);
     if (insertPlacement === 'top') return 0;
     if (insertPlacement === 'bottom' || selectedIndex < 0)
       return maxInsertIndex;
@@ -267,7 +407,7 @@ export function NodeStackEditor<
     if (
       singletonOutputType &&
       type === singletonOutputType &&
-      nodes.some((node) => node.type === singletonOutputType)
+      viewNodes.some((node) => node.type === singletonOutputType)
     ) {
       return;
     }
@@ -277,7 +417,7 @@ export function NodeStackEditor<
     const targetIndex = getInsertionIndex();
     const selectedForJoin =
       insertPlacement === 'join'
-        ? nodes.find(
+        ? viewNodes.find(
             (item) => item.id === selectedNodeId && !isOutputNode(item)
           )
         : undefined;
@@ -287,12 +427,12 @@ export function NodeStackEditor<
     if (joinStackId) created.stackId = joinStackId;
 
     const preparedNodes = joinStackId
-      ? nodes.map((item) =>
+      ? viewNodes.map((item) =>
           item.id === selectedForJoin?.id
             ? { ...item, stackId: joinStackId }
             : item
         )
-      : nodes;
+      : viewNodes;
 
     const nextNodes = isOutputNode(created)
       ? [...preparedNodes.filter((item) => !isOutputNode(item)), created]
@@ -302,9 +442,9 @@ export function NodeStackEditor<
           return next;
         })();
 
-    onCommitGraph(
+    commitScoped(
       nextNodes,
-      links,
+      viewLinks,
       `Node "${created.name}" ditambahkan`
     );
     if (!isOutputNode(created)) setSelectedNodeId(created.id);
@@ -313,11 +453,11 @@ export function NodeStackEditor<
   const connect = (target: TNode, socketId: string, value: string) => {
     const [sourceId, sourceSocket] = value ? value.split('::') : ['', ''];
     const linkedIds = target.linkGroupId
-      ? nodes
+      ? viewNodes
           .filter((item) => item.linkGroupId === target.linkGroupId)
           .map((item) => item.id)
       : [target.id];
-    const next = links.filter(
+    const next = viewLinks.filter(
       (link) =>
         !(linkedIds.includes(link.toNodeId) && link.toSocket === socketId)
     );
@@ -326,7 +466,7 @@ export function NodeStackEditor<
         next.push(makeLink(sourceId, sourceSocket, targetId, socketId))
       );
     }
-    onCommitGraph(nodes, next);
+    commitScoped(viewNodes, next);
   };
 
   const duplicateNode = (node: TNode, linked: boolean) => {
@@ -337,11 +477,11 @@ export function NodeStackEditor<
       ? existingGroup ?? `${linkGroupIdPrefix}${Date.now()}`
       : undefined;
     const linkGroupColor = linked
-      ? nodes.find(
+      ? viewNodes.find(
           (item) => item.linkGroupId === existingGroup && item.linkGroupColor
-        )?.linkGroupColor ?? createUniqueLinkColor(nodes)
+        )?.linkGroupColor ?? createUniqueLinkColor(viewNodes)
       : undefined;
-    const nextNodes = nodes.map((item) =>
+    const nextNodes = viewNodes.map((item) =>
       linked &&
       (item.id === node.id ||
         (existingGroup && item.linkGroupId === existingGroup))
@@ -355,44 +495,44 @@ export function NodeStackEditor<
       linkGroupId,
       linkGroupColor,
     };
-    const nodeIndex = nodes.findIndex((item) => item.id === node.id);
+    const nodeIndex = viewNodes.findIndex((item) => item.id === node.id);
     const next = [...nextNodes];
     next.splice(Math.min(nodeIndex + 1, next.length), 0, clone);
-    const clonedInputs = links
+    const clonedInputs = viewLinks
       .filter((link) => link.toNodeId === node.id)
       .map((link) => makeLink(link.fromNodeId, link.fromSocket, id, link.toSocket));
-    onCommitGraph(next, [...links, ...clonedInputs]);
+    commitScoped(next, [...viewLinks, ...clonedInputs]);
     setSelectedNodeId(id);
     if (linked) setCollapsedNodes((current) => [...current, id]);
   };
 
   const moveNode = (node: TNode, direction: -1 | 1) => {
     if (isOutputNode(node)) return;
-    const index = nodes.findIndex((item) => item.id === node.id);
+    const index = viewNodes.findIndex((item) => item.id === node.id);
     if (index < 0) return;
     const stackId = node.stackId;
     const moving = stackId
-      ? nodes.filter((item) => item.stackId === stackId)
+      ? viewNodes.filter((item) => item.stackId === stackId)
       : [node];
     const movingIndices = moving.map((item) =>
-      nodes.findIndex((entry) => entry.id === item.id)
+      viewNodes.findIndex((entry) => entry.id === item.id)
     );
     const start = Math.min(...movingIndices);
     const end = Math.max(...movingIndices);
     const targetIndex = direction < 0 ? start - 1 : end + 1;
-    if (targetIndex < 0 || targetIndex >= nodes.length) return;
-    const neighbor = nodes[targetIndex];
+    if (targetIndex < 0 || targetIndex >= viewNodes.length) return;
+    const neighbor = viewNodes[targetIndex];
     if (isOutputNode(neighbor)) return;
     const neighborStack = neighbor.stackId
-      ? nodes.filter((item) => item.stackId === neighbor.stackId)
+      ? viewNodes.filter((item) => item.stackId === neighbor.stackId)
       : [neighbor];
-    const next = nodes.filter(
+    const next = viewNodes.filter(
       (item) => !moving.some((entry) => entry.id === item.id)
     );
-    const neighborFirstIndex = nodes.findIndex(
+    const neighborFirstIndex = viewNodes.findIndex(
       (item) => item.id === neighborStack[0].id
     );
-    const insertion = nodes
+    const insertion = viewNodes
       .slice(0, neighborFirstIndex)
       .filter((item) => !moving.some((entry) => entry.id === item.id)).length;
     next.splice(
@@ -400,26 +540,26 @@ export function NodeStackEditor<
       0,
       ...moving
     );
-    onCommitGraph(next, links);
+    commitScoped(next, viewLinks);
   };
 
   const joinNode = (node: TNode, direction: -1 | 1) => {
-    const index = nodes.findIndex((item) => item.id === node.id);
-    const neighbor = nodes[index + direction];
+    const index = viewNodes.findIndex((item) => item.id === node.id);
+    const neighbor = viewNodes[index + direction];
     if (!neighbor || isOutputNode(node) || isOutputNode(neighbor)) return;
     const stackId =
       node.stackId ?? neighbor.stackId ?? `${stackIdPrefix}${Date.now()}`;
     const mergeIds = new Set(
       [node.stackId, neighbor.stackId, stackId].filter(Boolean)
     );
-    const next = nodes.map((item) =>
+    const next = viewNodes.map((item) =>
       mergeIds.has(item.stackId) ||
       item.id === node.id ||
       item.id === neighbor.id
         ? { ...item, stackId }
         : item
     );
-    onCommitGraph(next, links);
+    commitScoped(next, viewLinks);
     const mergedNodeIds = next
       .filter((item) => item.stackId === stackId)
       .map((item) => item.id);
@@ -430,17 +570,17 @@ export function NodeStackEditor<
 
   const ungroupNode = (node: TNode) => {
     if (!node.stackId) return;
-    onCommitGraph(
-      nodes.map((item) =>
+    commitScoped(
+      viewNodes.map((item) =>
         item.stackId === node.stackId ? { ...item, stackId: undefined } : item
       ),
-      links
+      viewLinks
     );
   };
 
   const removeNode = (node: TNode) => {
     if (isOutputNode(node)) return;
-    const remaining = nodes.filter((item) => item.id !== node.id);
+    const remaining = viewNodes.filter((item) => item.id !== node.id);
     const remainingGroup = node.linkGroupId
       ? remaining.filter((item) => item.linkGroupId === node.linkGroupId)
       : [];
@@ -452,9 +592,9 @@ export function NodeStackEditor<
               : item
           )
         : remaining;
-    onCommitGraph(
+    commitScoped(
       normalized,
-      links.filter(
+      viewLinks.filter(
         (link) => link.fromNodeId !== node.id && link.toNodeId !== node.id
       )
     );
@@ -462,7 +602,7 @@ export function NodeStackEditor<
   };
 
   const sourceGroupsFor = (targetIndex: number, targetKind: string) => {
-    const eligible = nodes
+    const eligible = viewNodes
       .slice(0, targetIndex)
       .filter((node) => !isOutputNode(node));
     const consumed = new Set<string>();
@@ -477,7 +617,7 @@ export function NodeStackEditor<
         members.forEach((item) => consumed.add(item.id));
         const nearestIndex = Math.max(
           ...members.map((item) =>
-            nodes.findIndex((entry) => entry.id === item.id)
+            viewNodes.findIndex((entry) => entry.id === item.id)
           )
         );
         const distance = targetIndex - nearestIndex;
@@ -510,7 +650,7 @@ export function NodeStackEditor<
   };
 
   const getLink = (node: TNode, socketId: string) =>
-    links.find((link) => link.toNodeId === node.id && link.toSocket === socketId);
+    viewLinks.find((link) => link.toNodeId === node.id && link.toSocket === socketId);
 
   const placementSelectId = `node-insertion-placement-${title
     .toLowerCase()
@@ -535,11 +675,20 @@ export function NodeStackEditor<
           onChange={(e) => onSelectObject(e.target.value)}
           className="max-w-[38vw] min-h-[38px] bg-[#252c37] border border-white/10 rounded-lg px-2 text-xs"
         >
-          {objects.map((item) => (
-            <option key={item.id} value={item.id}>
-              {renderObjectOptionLabel ? renderObjectOptionLabel(item) : item.name}
-            </option>
-          ))}
+          {objects.map((item) => {
+            const objAddon = getObjectAddonInfo?.(item) ?? null;
+            const baseLabel = renderObjectOptionLabel
+              ? renderObjectOptionLabel(item)
+              : item.name;
+            const optionLabel = objAddon
+              ? `🧩 ${baseLabel}${objAddon.disabled ? ' (Nonaktif)' : ''}`
+              : baseLabel;
+            return (
+              <option key={item.id} value={item.id}>
+                {optionLabel}
+              </option>
+            );
+          })}
         </select>
         <button
           type="button"
@@ -636,14 +785,22 @@ export function NodeStackEditor<
                               !activeObject ||
                               (Boolean(singletonOutputType) &&
                                 item.type === singletonOutputType &&
-                                nodes.some((n) => n.type === singletonOutputType))
+                                viewNodes.some((n) => n.type === singletonOutputType))
                             }
                             className="min-h-[43px] rounded-lg px-2.5 py-2 bg-[#222a35] hover:bg-[#2c3542] disabled:opacity-40 border border-white/5 text-left flex items-center gap-2"
                           >
                             <Plus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                            <span className="min-w-0">
-                              <span className="block text-[11px] font-semibold truncate">
-                                {item.label}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1 text-[11px] font-semibold truncate">
+                                <span className="truncate">{item.label}</span>
+                                {item.addonId && (
+                                  <span
+                                    title="Node dari add-on"
+                                    className="inline-flex items-center text-emerald-300 shrink-0"
+                                  >
+                                    <Puzzle className="w-3 h-3" />
+                                  </span>
+                                )}
                               </span>
                               <span className="block text-[9px] text-slate-500 truncate">
                                 {item.description}
@@ -661,16 +818,105 @@ export function NodeStackEditor<
           {sidebarExtra}
         </aside>
 
-        <main className="flex-1 min-h-0 overflow-auto p-3 sm:p-5">
+        <main
+          className={`flex-1 min-h-0 overflow-auto p-3 sm:p-5 ${
+            parentNode
+              ? 'bg-[radial-gradient(circle_at_top,rgba(34,211,238,0.08),transparent_55%)]'
+              : ''
+          }`}
+        >
           {!activeObject ? (
             <div className="text-sm text-slate-400">{emptySelectionMessage}</div>
           ) : (
             <>
+              {parentNode && (
+                <div className="mb-3 rounded-xl border-2 border-dashed border-cyan-300/65 bg-cyan-500/10 shadow-[0_0_22px_rgba(34,211,238,0.22)] px-3 py-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenSourceKey(null);
+                      setSelectedNodeId(parentNode.id);
+                      setGroupPath(activeDepthPath.slice(0, -1));
+                    }}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-300/40 text-cyan-100 text-[10px] font-bold flex items-center gap-1"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Kembali
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1 text-[10px] min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenSourceKey(null);
+                        setSelectedNodeId(null);
+                        setGroupPath([]);
+                      }}
+                      className="text-slate-300 hover:text-white font-semibold"
+                    >
+                      Root Graph
+                    </button>
+                    {breadcrumbs.map((crumb, idx) => (
+                      <React.Fragment key={crumb.id}>
+                        <ChevronRight className="w-3 h-3 text-cyan-300/60 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenSourceKey(null);
+                            setSelectedNodeId(null);
+                            setGroupPath(activeDepthPath.slice(0, idx + 1));
+                          }}
+                          className={`truncate ${
+                            idx === breadcrumbs.length - 1
+                              ? 'text-cyan-200 font-bold'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {crumb.name}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <span className="text-[9px] text-cyan-200/80 font-semibold shrink-0">
+                    Parented Child Panel · {viewNodes.length} nodes
+                  </span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                 <div>
-                  <div className="text-sm font-semibold">{activeObject.name}</div>
+                  {(() => {
+                    const activeObjAddon = getObjectAddonInfo?.(activeObject) ?? null;
+                    return (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-semibold">
+                          {parentNode ? parentNode.name : activeObject.name}
+                        </span>
+                        {parentNode && (
+                          <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-semibold border border-dashed border-cyan-300/60 bg-cyan-500/15 text-cyan-200">
+                            <FolderTree className="w-3 h-3" />
+                            Isi Node Parented
+                          </span>
+                        )}
+                        {!parentNode && activeObjAddon && (
+                          <span
+                            title={`Dibuat oleh add-on: ${activeObjAddon.name}${
+                              activeObjAddon.disabled ? ' (Nonaktif)' : ''
+                            }`}
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-semibold border ${
+                              activeObjAddon.disabled
+                                ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                                : 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                            }`}
+                          >
+                            <Puzzle className="w-3 h-3" />
+                            {activeObjAddon.disabled ? 'Add-on nonaktif' : activeObjAddon.name}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="text-[10px] text-slate-500">
-                    {nodes.length} nodes · {links.length} connections
+                    {viewNodes.length} nodes · {viewLinks.length} connections
                   </div>
                 </div>
                 {mainHeaderExtra ?? (
@@ -680,19 +926,19 @@ export function NodeStackEditor<
                 )}
               </div>
 
-              {mainTopBanner}
+              {!parentNode && mainTopBanner}
 
-              {nodes.length === 0 && emptyState ? (
+              {viewNodes.length === 0 && !parentNode && emptyState ? (
                 emptyState
               ) : (
                 <>
                   <div className="grid grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
-                    {nodes.map((node, nodeIndex) => {
+                    {viewNodes.map((node, nodeIndex) => {
                       const nodeInputs = getInputs(node);
                       const nodeOutputs = getOutputs(node);
                       const isOutput = isOutputNode(node);
                       const stackMembers = node.stackId
-                        ? nodes.filter((item) => item.stackId === node.stackId)
+                        ? viewNodes.filter((item) => item.stackId === node.stackId)
                         : [];
                       const stackPosition = stackMembers.findIndex(
                         (item) => item.id === node.id
@@ -700,7 +946,7 @@ export function NodeStackEditor<
                       const isStacked = stackMembers.length > 1;
                       const isLinkedTwin = Boolean(
                         node.linkGroupId &&
-                          nodes.some(
+                          viewNodes.some(
                             (item) =>
                               item.id !== node.id &&
                               item.linkGroupId === node.linkGroupId
@@ -708,7 +954,7 @@ export function NodeStackEditor<
                       );
                       const linkedTwinActive =
                         isLinkedTwin &&
-                        nodes.some(
+                        viewNodes.some(
                           (item) =>
                             item.id === selectedNodeId &&
                             item.linkGroupId === node.linkGroupId
@@ -716,14 +962,14 @@ export function NodeStackEditor<
                       const stackStart = isStacked
                         ? Math.min(
                             ...stackMembers.map((item) =>
-                              nodes.findIndex((entry) => entry.id === item.id)
+                              viewNodes.findIndex((entry) => entry.id === item.id)
                             )
                           )
                         : nodeIndex;
                       const stackEnd = isStacked
                         ? Math.max(
                             ...stackMembers.map((item) =>
-                              nodes.findIndex((entry) => entry.id === item.id)
+                              viewNodes.findIndex((entry) => entry.id === item.id)
                             )
                           )
                         : nodeIndex;
@@ -731,16 +977,34 @@ export function NodeStackEditor<
                       const hasOpenDropdown = openSourceKey?.startsWith(
                         `${node.id}::`
                       );
+                      const nodeAddon = getNodeAddonInfo?.(node) ?? null;
+                      const isNodeAddonDisabled = Boolean(nodeAddon?.disabled);
+                      const preparedChild = !Array.isArray(node.childNodes)
+                        ? onPrepareChildGraph?.(node) ?? null
+                        : null;
+                      const isParented =
+                        Array.isArray(node.childNodes) || Boolean(preparedChild);
+                      const childCount = Array.isArray(node.childNodes)
+                        ? node.childNodes.length
+                        : preparedChild?.nodes.length ?? 0;
 
                       return (
                         <article
                           key={node.id}
                           onClick={() => setSelectedNodeId(node.id)}
-                          className={`relative rounded-xl border bg-[#1b222c] shadow-lg overflow-visible transition-all duration-300 ${getNodeBorderClass(
-                            node
-                          )} ${
+                          className={`relative rounded-xl bg-[#1b222c] overflow-visible transition-all duration-300 ${
+                            isNodeAddonDisabled
+                              ? isParented
+                                ? 'border-2 border-dashed border-amber-400/55 shadow-[0_0_16px_rgba(251,191,36,0.16)] opacity-65'
+                                : 'border border-amber-500/35 opacity-65'
+                              : isParented
+                              ? 'border-2 border-dashed border-cyan-300/85 shadow-[0_0_24px_rgba(34,211,238,0.28)] hover:shadow-[0_0_30px_rgba(34,211,238,0.42)]'
+                              : `border shadow-lg ${getNodeBorderClass(node)}`
+                          } ${
                             selectedNodeId === node.id
-                              ? 'ring-2 ring-amber-400/70'
+                              ? isParented
+                                ? 'ring-2 ring-cyan-300/80'
+                                : 'ring-2 ring-amber-400/70'
                               : ''
                           } ${
                             linkedTwinActive
@@ -783,6 +1047,11 @@ export function NodeStackEditor<
                                 ? {
                                     backgroundColor: `color-mix(in srgb, ${node.linkGroupColor} 28%, #252e3a)`,
                                   }
+                                : isParented && !isNodeAddonDisabled
+                                ? {
+                                    background:
+                                      'linear-gradient(90deg, rgba(8,145,178,0.28), rgba(37,46,58,0.95))',
+                                  }
                                 : { backgroundColor: '#252e3a' }
                             }
                           >
@@ -818,19 +1087,49 @@ export function NodeStackEditor<
                                 <ChevronDown className="w-4 h-4" />
                               )}
                             </button>
-                            <Box className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                            {isParented ? (
+                              <FolderTree
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isNodeAddonDisabled
+                                    ? 'text-amber-300'
+                                    : 'text-cyan-300'
+                                }`}
+                              />
+                            ) : (
+                              <Box className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                            )}
                             {allowRename && onRenameNode ? (
                               <input
                                 value={node.name}
+                                disabled={isNodeAddonDisabled}
                                 onClick={(e) => e.stopPropagation()}
                                 onChange={(e) =>
-                                  onRenameNode(node, e.target.value)
+                                  parentNode
+                                    ? patchScopedNode(node, {
+                                        name: e.target.value,
+                                      } as Partial<TNode>)
+                                    : onRenameNode(node, e.target.value)
                                 }
-                                className="min-w-0 flex-1 bg-transparent text-[11px] font-bold text-slate-100 focus:outline-none truncate"
+                                className="min-w-0 flex-1 bg-transparent text-[11px] font-bold text-slate-100 disabled:text-slate-400 focus:outline-none truncate"
                               />
                             ) : (
                               <span className="text-[11px] font-bold flex-1 truncate">
                                 {node.name}
+                              </span>
+                            )}
+                            {nodeAddon && (
+                              <span
+                                title={`Dari add-on: ${nodeAddon.name}${
+                                  nodeAddon.disabled ? ' (Nonaktif)' : ''
+                                }`}
+                                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[8px] font-semibold shrink-0 border ${
+                                  nodeAddon.disabled
+                                    ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                                    : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                                }`}
+                              >
+                                <Puzzle className="w-2.5 h-2.5" />
+                                {nodeAddon.disabled && <span>Nonaktif</span>}
                               </span>
                             )}
                             {isStacked && (
@@ -863,7 +1162,7 @@ export function NodeStackEditor<
                                   stackEnd >=
                                     (outputIndex >= 0
                                       ? outputIndex - 1
-                                      : nodes.length - 1)
+                                      : viewNodes.length - 1)
                                 }
                                 className="w-6 h-7 rounded hover:bg-white/10 disabled:opacity-20 flex items-center justify-center"
                               >
@@ -879,7 +1178,7 @@ export function NodeStackEditor<
                                 disabled={
                                   isOutput ||
                                   nodeIndex === 0 ||
-                                  isOutputNode(nodes[nodeIndex - 1])
+                                  isOutputNode(viewNodes[nodeIndex - 1])
                                 }
                                 className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"
                               >
@@ -894,8 +1193,8 @@ export function NodeStackEditor<
                                 aria-label={`Join ${node.name} down`}
                                 disabled={
                                   isOutput ||
-                                  nodeIndex === nodes.length - 1 ||
-                                  isOutputNode(nodes[nodeIndex + 1])
+                                  nodeIndex === viewNodes.length - 1 ||
+                                  isOutputNode(viewNodes[nodeIndex + 1])
                                 }
                                 className="w-6 h-7 rounded hover:bg-violet-500/15 text-violet-200 disabled:opacity-20 flex items-center justify-center"
                               >
@@ -905,25 +1204,27 @@ export function NodeStackEditor<
                                 <>
                                   <button
                                     type="button"
+                                    disabled={isNodeAddonDisabled}
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       duplicateNode(node, true);
                                     }}
                                     aria-label={`Duplicate linked ${node.name}`}
                                     title="Duplicate-Link · shared value"
-                                    className="w-6 h-7 rounded hover:bg-sky-500/15 text-sky-200 flex items-center justify-center text-[9px] font-bold"
+                                    className="w-6 h-7 rounded hover:bg-sky-500/15 text-sky-200 disabled:opacity-20 flex items-center justify-center text-[9px] font-bold"
                                   >
                                     DL
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={isNodeAddonDisabled}
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       duplicateNode(node, false);
                                     }}
                                     aria-label={`Duplicate ${node.name}`}
                                     title="Duplicate · independent copy"
-                                    className="w-6 h-7 rounded hover:bg-white/10 text-slate-300 flex items-center justify-center"
+                                    className="w-6 h-7 rounded hover:bg-white/10 text-slate-300 disabled:opacity-20 flex items-center justify-center"
                                   >
                                     <Plus className="w-3 h-3" />
                                   </button>
@@ -958,6 +1259,36 @@ export function NodeStackEditor<
                               )}
                             </div>
                           </div>
+
+                          {isParented && (
+                            <button
+                              type="button"
+                              disabled={isNodeAddonDisabled}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                enterParentedNode(node);
+                              }}
+                              aria-label={`Buka isi ${node.name}`}
+                              className={`w-full px-3 py-1.5 border-b border-dashed flex items-center justify-between gap-2 text-[10px] font-semibold transition-colors ${
+                                isCollapsed ? 'rounded-b-xl border-b-0' : ''
+                              } ${
+                                isNodeAddonDisabled
+                                  ? 'border-amber-400/25 bg-amber-500/10 text-amber-200/70 cursor-not-allowed'
+                                  : 'border-cyan-300/40 bg-cyan-500/10 hover:bg-cyan-400/20 text-cyan-200'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <FolderTree className="w-3 h-3 shrink-0" />
+                                <span>Parented Node · {childCount} child nodes</span>
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 text-[9px] uppercase tracking-wider">
+                                {isNodeAddonDisabled ? 'Terkunci' : 'Buka Isi'}
+                                {!isNodeAddonDisabled && (
+                                  <ChevronRight className="w-3 h-3" />
+                                )}
+                              </span>
+                            </button>
+                          )}
 
                           {!isCollapsed && (
                             <div className="p-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
@@ -995,6 +1326,7 @@ export function NodeStackEditor<
                                         <div className="relative">
                                           <button
                                             type="button"
+                                            disabled={isNodeAddonDisabled}
                                             aria-label={`${node.name} ${socket.label} connection`}
                                             aria-expanded={isOpen}
                                             onClick={() =>
@@ -1004,14 +1336,14 @@ export function NodeStackEditor<
                                                   : dropdownKey
                                               )
                                             }
-                                            className="w-full min-h-[30px] bg-[#111720] border border-white/10 rounded-md px-2 text-[9px] text-slate-300 flex items-center justify-between gap-2 text-left"
+                                            className="w-full min-h-[30px] bg-[#111720] border border-white/10 rounded-md px-2 text-[9px] text-slate-300 disabled:opacity-45 flex items-center justify-between gap-2 text-left"
                                           >
                                             <span className="truncate">
                                               {selected
                                                 ? (() => {
                                                     const [srcId, srcSock] =
                                                       selected.split('::');
-                                                    const srcNode = nodes.find(
+                                                    const srcNode = viewNodes.find(
                                                       (item) => item.id === srcId
                                                     );
                                                     return srcNode
@@ -1139,16 +1471,32 @@ export function NodeStackEditor<
                                         {renderInputDefault?.(
                                           node,
                                           socket,
-                                          Boolean(link)
+                                          Boolean(link),
+                                          { patchNode: patchScopedNode }
                                         )}
                                       </div>
                                     );
                                   })
                                 )}
 
-                                {renderNodeControls?.(node, {
-                                  getLink: (socketId) => getLink(node, socketId),
-                                })}
+                                {isNodeAddonDisabled ? (
+                                  <div className="space-y-1.5">
+                                    <div className="rounded-md border border-amber-400/25 bg-amber-500/10 px-2 py-1 text-[9px] text-amber-200 leading-snug">
+                                      Add-on {nodeAddon?.name} nonaktif. Aktifkan kembali untuk mengedit node ini.
+                                    </div>
+                                    <div className="pointer-events-none opacity-45">
+                                      {renderNodeControls?.(node, {
+                                        getLink: (socketId) => getLink(node, socketId),
+                                        patchNode: patchScopedNode,
+                                      })}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  renderNodeControls?.(node, {
+                                    getLink: (socketId) => getLink(node, socketId),
+                                    patchNode: patchScopedNode,
+                                  })
+                                )}
                               </div>
 
                               <div className="min-w-0 space-y-2 border-l border-white/5 pl-2">
@@ -1194,16 +1542,16 @@ export function NodeStackEditor<
                     <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-2">
                       Connections · Socket labels
                     </div>
-                    {links.length === 0 ? (
+                    {viewLinks.length === 0 ? (
                       <div className="text-[10px] text-slate-600">
                         No connections yet.
                       </div>
                     ) : (
-                      links.map((link) => {
-                        const source = nodes.find(
+                      viewLinks.map((link) => {
+                        const source = viewNodes.find(
                           (n) => n.id === link.fromNodeId
                         );
-                        const target = nodes.find((n) => n.id === link.toNodeId);
+                        const target = viewNodes.find((n) => n.id === link.toNodeId);
                         const sourceSocket = source
                           ? getOutputs(source).find(
                               (s) => s.id === link.fromSocket

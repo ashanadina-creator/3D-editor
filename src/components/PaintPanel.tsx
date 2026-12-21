@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ColorPicker } from './ColorPicker';
 import {
   Brush,
   Download,
@@ -799,10 +800,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                         className={`w-7 h-7 shrink-0 rounded-md border ${paintSettings.color.toLowerCase() === hex ? 'border-white ring-1 ring-white/50' : 'border-white/20'}`}
                         style={{ backgroundColor: hex }} />
                     ))}
-                    <label title="Warna kustom" className="w-7 h-7 shrink-0 rounded-md border border-white/20 overflow-hidden cursor-pointer">
-                      <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })}
-                        className="w-9 h-9 -m-1 cursor-pointer border-0 bg-transparent p-0" />
-                    </label>
+                    <ColorPicker
+                      value={paintSettings.color}
+                      onChange={(color) => onUpdatePaintSettings({ color })}
+                      ariaLabel="Warna kustom"
+                      title="Warna kustom"
+                      swatchClassName="w-7 h-7 shrink-0"
+                      borderClassName="border-white/25"
+                    />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
                     <label className="flex items-center gap-3 text-xs text-slate-300">
@@ -830,7 +835,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
                   saveActiveLayer();
                 }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
-                <input type="color" value={paintSettings.color} onChange={(e) => onUpdatePaintSettings({ color: e.target.value })} aria-label="Fill color" />
+                <ColorPicker
+                  value={paintSettings.color}
+                  onChange={(color) => onUpdatePaintSettings({ color })}
+                  ariaLabel="Fill color"
+                  swatchClassName="h-9 w-auto"
+                  showHex
+                />
               </div>}
               {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
               {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}

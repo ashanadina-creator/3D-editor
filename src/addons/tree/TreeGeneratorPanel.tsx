@@ -23,6 +23,7 @@ import {
   createLeafProceduralMaterialGraph,
 } from '../../engine/materialGraph';
 import { AddonObjectPayload, EditorAddonContext } from '../types';
+import { TREE_ADDON_ID } from '../registry';
 import {
   createPresetTreeDoc,
   generateSampleLeafTextureDataUrl,
@@ -380,6 +381,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         geometryLinks: geoGraph.links,
         geometryNodeBlockId: geoBlockId,
         geometryOutputRole: 'primary',
+        sourceAddonId: TREE_ADDON_ID,
         selectAfter: false,
       };
 
@@ -404,6 +406,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         geometryLinks: geoGraph.links,
         geometryNodeBlockId: geoBlockId,
         geometryOutputRole: 'secondary',
+        sourceAddonId: TREE_ADDON_ID,
         selectAfter: true,
         toastMessage:
           trunkTargetId || leavesTargetId

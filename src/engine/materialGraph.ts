@@ -32,6 +32,8 @@ export interface MaterialEvaluation {
   bumpStrength: number;
   normalMap?: string;
   normalStrength: number;
+  emissive: string;
+  emissiveIntensity: number;
   uvMapping: TextureProjection;
   textureTransform: TextureVectorTransform;
   roughnessTransform: TextureVectorTransform;
@@ -41,6 +43,102 @@ export interface MaterialEvaluation {
   alphaTransform: TextureVectorTransform;
   bumpTransform: TextureVectorTransform;
   normalTransform: TextureVectorTransform;
+}
+
+type RgbTuple = [number, number, number];
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+}
+
+function hexToRgb01(hex: string | undefined, fallback: RgbTuple = [0.796, 0.835, 0.882]): RgbTuple {
+  if (!hex) return fallback;
+  const cleaned = hex.trim().replace(/^#/, '');
+  const full =
+    cleaned.length === 3
+      ? `${cleaned[0]}${cleaned[0]}${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}`
+      : cleaned;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback;
+  return [
+    parseInt(full.slice(0, 2), 16) / 255,
+    parseInt(full.slice(2, 4), 16) / 255,
+    parseInt(full.slice(4, 6), 16) / 255,
+  ];
+}
+
+function rgb01ToHex([r, g, b]: RgbTuple): string {
+  const toByte = (v: number) => Math.round(clamp01(v) * 255).toString(16).padStart(2, '0');
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function rgbToHsv([r, g, b]: RgbTuple): [number, number, number] {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 1e-6) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+  const s = max <= 1e-6 ? 0 : d / max;
+  return [h, s, max];
+}
+
+function hsvToRgb([h, s, v]: [number, number, number]): RgbTuple {
+  const hh = ((h % 1) + 1) % 1;
+  const i = Math.floor(hh * 6);
+  const f = hh * 6 - i;
+  const p = v * (1 - s);
+  const q = v * (1 - f * s);
+  const t = v * (1 - (1 - f) * s);
+  switch (i % 6) {
+    case 0: return [v, t, p];
+    case 1: return [q, v, p];
+    case 2: return [p, v, t];
+    case 3: return [p, q, v];
+    case 4: return [t, p, v];
+    default: return [v, p, q];
+  }
+}
+
+function mixRgbMode(a: RgbTuple, b: RgbTuple, fac: number, mode: MaterialNode['blendMode']): RgbTuple {
+  const k = clamp01(fac);
+  const blendChannel = (ca: number, cb: number): number => {
+    switch (mode) {
+      case 'multiply': return ca * cb;
+      case 'add': return ca + cb;
+      case 'subtract': return ca - cb;
+      case 'screen': return 1 - (1 - ca) * (1 - cb);
+      case 'overlay': return ca < 0.5 ? 2 * ca * cb : 1 - 2 * (1 - ca) * (1 - cb);
+      case 'mix':
+      default:
+        return cb;
+    }
+  };
+  return [
+    clamp01(a[0] * (1 - k) + blendChannel(a[0], b[0]) * k),
+    clamp01(a[1] * (1 - k) + blendChannel(a[1], b[1]) * k),
+    clamp01(a[2] * (1 - k) + blendChannel(a[2], b[2]) * k),
+  ];
+}
+
+function evalMaterialMathOp(op: MaterialNode['operation'], a: number, b: number): number {
+  switch (op) {
+    case 'add': return a + b;
+    case 'subtract': return a - b;
+    case 'divide': return Math.abs(b) < 1e-8 ? 0 : a / b;
+    case 'power': return Math.pow(Math.max(0, a), b);
+    case 'min': return Math.min(a, b);
+    case 'max': return Math.max(a, b);
+    case 'modulo': return Math.abs(b) < 1e-8 ? 0 : ((a % b) + b) % b;
+    case 'abs': return Math.abs(a);
+    case 'sin': return Math.sin(a);
+    case 'cos': return Math.cos(a);
+    case 'multiply':
+    default:
+      return a * b;
+  }
 }
 
 export function createDefaultTextureTransform(
@@ -670,12 +768,23 @@ export function getMaterialColorInput(nodes: MaterialNode[], links: MaterialLink
   const outputNode = nodes.find((node) => node.type === 'output');
   const surfaceLink = outputNode ? links.find((link) => link.toNodeId === outputNode.id && link.toSocket === 'surface') : undefined;
   const linkedShader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
-  const shader = linkedShader && (linkedShader.type === 'principled' || linkedShader.type === 'diffuse')
+  const isSurfaceShader = (n?: MaterialNode) =>
+    Boolean(n && (n.type === 'principled' || n.type === 'diffuse' || n.type === 'emission' || n.type === 'mixShader'));
+  let shader = isSurfaceShader(linkedShader)
     ? linkedShader
-    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
+    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse' || node.type === 'emission');
+  if (shader?.type === 'mixShader') {
+    const aLink = links.find((item) => item.toNodeId === shader!.id && item.toSocket === 'shaderA');
+    const bLink = links.find((item) => item.toNodeId === shader!.id && item.toSocket === 'shaderB');
+    const fac = shader.factor ?? 0.5;
+    shader = (fac >= 0.5 ? (bLink && byId.get(bLink.fromNodeId)) : (aLink && byId.get(aLink.fromNodeId)))
+      ?? (aLink && byId.get(aLink.fromNodeId))
+      ?? (bLink && byId.get(bLink.fromNodeId))
+      ?? nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
+  }
   if (!shader) return undefined;
   const socket = shader.type === 'principled' ? 'baseColor' : 'color';
-  const link = links.find((item) => item.toNodeId === shader.id && item.toSocket === socket);
+  const link = links.find((item) => item.toNodeId === shader!.id && item.toSocket === socket);
   return link ? nodes.find((node) => node.id === link.fromNodeId) : undefined;
 }
 
@@ -684,36 +793,203 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
   const nodes = object.materialNodes?.length ? object.materialNodes : fallback.materialNodes;
   const links = object.materialLinks ?? fallback.materialLinks;
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const inputLink = (node: MaterialNode, socket: string) =>
+    links.find((item) => item.toNodeId === node.id && item.toSocket === socket);
   const input = (node: MaterialNode, socket: string) => {
-    const link = links.find((item) => item.toNodeId === node.id && item.toSocket === socket);
+    const link = inputLink(node, socket);
     return link ? byId.get(link.fromNodeId) : undefined;
   };
   const outputNode = nodes.find((node) => node.type === 'output');
   const surfaceLink = outputNode ? links.find((link) => link.toNodeId === outputNode.id && link.toSocket === 'surface') : undefined;
   const linkedShader = surfaceLink ? byId.get(surfaceLink.fromNodeId) : undefined;
-  const shader = linkedShader && (linkedShader.type === 'principled' || linkedShader.type === 'diffuse')
-    ? linkedShader
-    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse');
-  const resolveColor = (node?: MaterialNode): { color?: string; map?: string } => {
-    if (!node) return { color: object.color };
-    if (node.type === 'solidColor') return { color: node.color ?? object.color };
-    if (node.type === 'imageTexture') return { map: node.imageDataUrl };
-    return { color: object.color };
-  };
-  const resolveTexture = (node?: MaterialNode) => (node?.type === 'imageTexture' ? node.imageDataUrl : undefined);
-  const resolveNumber = (node: MaterialNode | undefined, fallbackValue: number): number => {
-    if (!node) return fallbackValue;
+
+  const resolveNumber = (
+    node: MaterialNode | undefined,
+    fallbackValue: number,
+    socket = 'value',
+    visited = new Set<string>()
+  ): number => {
+    if (!node || visited.has(node.id)) return fallbackValue;
+    visited.add(node.id);
     if (node.type === 'value') return node.value ?? fallbackValue;
+    if (node.type === 'separateColor') {
+      const rgb = hexToRgb01(resolveColor(input(node, 'color'), undefined, new Set(visited)).color);
+      if (socket === 'g') return rgb[1];
+      if (socket === 'b') return rgb[2];
+      return rgb[0];
+    }
+    if (node.type === 'mapRange') {
+      const rawVal = resolveNumber(input(node, 'value'), node.value ?? 0.5, inputLink(node, 'value')?.fromSocket, new Set(visited));
+      const fMin = node.fromMin ?? 0;
+      const fMax = node.fromMax ?? 1;
+      const tMin = node.toMin ?? 0;
+      const tMax = node.toMax ?? 1;
+      const denom = Math.abs(fMax - fMin) < 1e-6 ? 1e-6 : fMax - fMin;
+      let t = (rawVal - fMin) / denom;
+      if (node.clamp !== false) {
+        t = clamp01(t);
+        if ((node.interpolation ?? 'smooth') === 'smooth') {
+          t = t * t * (3 - 2 * t);
+        }
+      }
+      return tMin + (tMax - tMin) * t;
+    }
+    if (node.type === 'clamp') {
+      const v = resolveNumber(input(node, 'value'), node.value ?? 0.5, inputLink(node, 'value')?.fromSocket, new Set(visited));
+      const a = node.clampMin ?? 0;
+      const b = node.clampMax ?? 1;
+      const lo = node.clampType === 'range' ? Math.min(a, b) : a;
+      const hi = node.clampType === 'range' ? Math.max(a, b) : b;
+      return Math.max(lo, Math.min(hi, v));
+    }
     if (node.type === 'math') {
-      const a = resolveNumber(input(node, 'valueA'), 0);
-      const b = resolveNumber(input(node, 'valueB'), 0);
-      if (node.operation === 'add') return a + b;
-      if (node.operation === 'subtract') return a - b;
-      if (node.operation === 'divide') return Math.abs(b) < 1e-8 ? 0 : a / b;
-      return a * b;
+      const aLink = inputLink(node, 'valueA');
+      const bLink = inputLink(node, 'valueB');
+      const a = resolveNumber(aLink ? byId.get(aLink.fromNodeId) : undefined, node.valueA ?? node.value ?? 0, aLink?.fromSocket, new Set(visited));
+      const b = resolveNumber(bLink ? byId.get(bLink.fromNodeId) : undefined, node.valueB ?? 1, bLink?.fromSocket, new Set(visited));
+      return evalMaterialMathOp(node.operation, a, b);
+    }
+    if (node.type === 'solidColor') {
+      const [r, g, b] = hexToRgb01(node.color ?? object.color);
+      return 0.299 * r + 0.587 * g + 0.114 * b;
     }
     return fallbackValue;
   };
+
+  const resolveColor = (
+    node: MaterialNode | undefined,
+    fallbackHex?: string,
+    visited = new Set<string>()
+  ): { color?: string; map?: string } => {
+    const fb = fallbackHex ?? object.color;
+    if (!node || visited.has(node.id)) return { color: fb };
+    visited.add(node.id);
+    if (node.type === 'solidColor') return { color: node.color ?? fb };
+    if (node.type === 'imageTexture') return { map: node.imageDataUrl, color: fb };
+    if (node.type === 'combineColor') {
+      const r = resolveNumber(input(node, 'r'), node.rgbR ?? 0.5, inputLink(node, 'r')?.fromSocket, new Set(visited));
+      const g = resolveNumber(input(node, 'g'), node.rgbG ?? 0.5, inputLink(node, 'g')?.fromSocket, new Set(visited));
+      const b = resolveNumber(input(node, 'b'), node.rgbB ?? 0.5, inputLink(node, 'b')?.fromSocket, new Set(visited));
+      return { color: rgb01ToHex([r, g, b]) };
+    }
+    if (node.type === 'colorRamp') {
+      const stops = (node.rampStops?.length ? node.rampStops : [{ pos: 0, color: '#2d3748' }, { pos: 1, color: '#e2e8f0' }])
+        .slice()
+        .sort((a, b) => a.pos - b.pos);
+      const fac = clamp01(resolveNumber(input(node, 'fac'), node.factor ?? 0.5, inputLink(node, 'fac')?.fromSocket, new Set(visited)));
+      if (fac <= stops[0].pos) return { color: stops[0].color };
+      for (let i = 1; i < stops.length; i++) {
+        if (fac <= stops[i].pos) {
+          const t = (fac - stops[i - 1].pos) / Math.max(stops[i].pos - stops[i - 1].pos, 1e-6);
+          return { color: rgb01ToHex(mixRgbMode(hexToRgb01(stops[i - 1].color), hexToRgb01(stops[i].color), t, 'mix')) };
+        }
+      }
+      return { color: stops[stops.length - 1].color };
+    }
+    if (node.type === 'mixColor') {
+      const fac = resolveNumber(input(node, 'fac'), node.factor ?? 0.5, inputLink(node, 'fac')?.fromSocket, new Set(visited));
+      const aCol = resolveColor(input(node, 'colorA'), node.colorA ?? '#72ad44', new Set(visited));
+      const bCol = resolveColor(input(node, 'colorB'), node.colorB ?? '#c4a47b', new Set(visited));
+      return { color: rgb01ToHex(mixRgbMode(hexToRgb01(aCol.color), hexToRgb01(bCol.color), fac, node.blendMode)) };
+    }
+    if (node.type === 'hueSaturation') {
+      const base = hexToRgb01(resolveColor(input(node, 'color'), node.color ?? fb, new Set(visited)).color);
+      const fac = clamp01(resolveNumber(input(node, 'fac'), node.factor ?? 1, inputLink(node, 'fac')?.fromSocket, new Set(visited)));
+      const hueShift = (resolveNumber(input(node, 'hue'), node.hue ?? 0.5, inputLink(node, 'hue')?.fromSocket, new Set(visited)) - 0.5);
+      const satMult = Math.max(0, resolveNumber(input(node, 'saturation'), node.saturation ?? 1, inputLink(node, 'saturation')?.fromSocket, new Set(visited)));
+      const valMult = Math.max(0, resolveNumber(input(node, 'value'), node.valueAdjust ?? 1, inputLink(node, 'value')?.fromSocket, new Set(visited)));
+      const [h, s, v] = rgbToHsv(base);
+      const adjusted = hsvToRgb([h + hueShift, clamp01(s * satMult), clamp01(v * valMult)]);
+      return { color: rgb01ToHex(mixRgbMode(base, adjusted, fac, 'mix')) };
+    }
+    if (node.type === 'brightContrast') {
+      const base = hexToRgb01(resolveColor(input(node, 'color'), node.color ?? fb, new Set(visited)).color);
+      const bright = resolveNumber(input(node, 'bright'), node.brightness ?? 0, inputLink(node, 'bright')?.fromSocket, new Set(visited));
+      const contrast = resolveNumber(input(node, 'contrast'), node.contrast ?? 0, inputLink(node, 'contrast')?.fromSocket, new Set(visited));
+      const factor = 1 + contrast;
+      const out: RgbTuple = [
+        clamp01((base[0] - 0.5) * factor + 0.5 + bright),
+        clamp01((base[1] - 0.5) * factor + 0.5 + bright),
+        clamp01((base[2] - 0.5) * factor + 0.5 + bright),
+      ];
+      return { color: rgb01ToHex(out) };
+    }
+    if (node.type === 'invertColor') {
+      const base = hexToRgb01(resolveColor(input(node, 'color'), node.color ?? fb, new Set(visited)).color);
+      const fac = clamp01(resolveNumber(input(node, 'fac'), node.invertFactor ?? 1, inputLink(node, 'fac')?.fromSocket, new Set(visited)));
+      return { color: rgb01ToHex(mixRgbMode(base, [1 - base[0], 1 - base[1], 1 - base[2]], fac, 'mix')) };
+    }
+    if (node.type === 'value') {
+      const v = clamp01(node.value ?? 0.5);
+      return { color: rgb01ToHex([v, v, v]) };
+    }
+    return { color: fb };
+  };
+
+  const isSurfaceShader = (n?: MaterialNode) =>
+    Boolean(n && (n.type === 'principled' || n.type === 'diffuse' || n.type === 'emission' || n.type === 'mixShader'));
+
+  let activeShader = isSurfaceShader(linkedShader)
+    ? linkedShader
+    : nodes.find((node) => node.type === 'principled' || node.type === 'diffuse' || node.type === 'emission');
+
+  let mixWeightB = 0;
+  let mixedEmissionColor: string | undefined;
+  let mixedEmissionStrength = 0;
+  let emissiveColor = '#000000';
+  let emissiveIntensity = 0;
+
+  // Resolve a single level or chain of Mix Shader nodes for scalar fallback properties
+  if (activeShader?.type === 'mixShader') {
+    const shaderA = input(activeShader, 'shaderA');
+    const shaderB = input(activeShader, 'shaderB');
+    const fac = clamp01(resolveNumber(input(activeShader, 'fac'), activeShader.factor ?? 0.5));
+    mixWeightB = fac;
+    if (shaderA?.type === 'emission') {
+      const c = resolveColor(input(shaderA, 'color'), shaderA.emissionColor ?? '#38bdf8').color ?? '#38bdf8';
+      const s = resolveNumber(input(shaderA, 'strength'), shaderA.emissionStrength ?? 1.5);
+      mixedEmissionColor = c;
+      mixedEmissionStrength += s * (1 - fac);
+    }
+    if (shaderB?.type === 'emission') {
+      const c = resolveColor(input(shaderB, 'color'), shaderB.emissionColor ?? '#38bdf8').color ?? '#38bdf8';
+      const s = resolveNumber(input(shaderB, 'strength'), shaderB.emissionStrength ?? 1.5);
+      if (!mixedEmissionColor || fac >= 0.5) mixedEmissionColor = c;
+      mixedEmissionStrength += s * fac;
+    }
+    if (shaderA && shaderA.type !== 'emission') {
+      activeShader = shaderA;
+    } else if (shaderB && shaderB.type !== 'emission') {
+      activeShader = shaderB;
+    } else if (shaderB?.type === 'emission') {
+      activeShader = shaderB;
+    } else if (shaderA?.type === 'emission') {
+      activeShader = shaderA;
+    } else {
+      activeShader = nodes.find((node) => node.type === 'principled' || node.type === 'diffuse' || node.type === 'emission');
+    }
+  }
+
+  const shader =
+    activeShader && (activeShader.type === 'principled' || activeShader.type === 'diffuse' || activeShader.type === 'emission')
+      ? activeShader
+      : undefined;
+
+  if (mixedEmissionColor && mixedEmissionStrength > 0) {
+    emissiveColor = mixedEmissionColor;
+    emissiveIntensity = mixedEmissionStrength;
+  } else if (shader?.type === 'emission') {
+    emissiveColor = resolveColor(input(shader, 'color'), shader.emissionColor ?? '#38bdf8').color ?? '#38bdf8';
+    emissiveIntensity = Math.max(0, resolveNumber(input(shader, 'strength'), shader.emissionStrength ?? 1.5));
+  } else if (shader?.type === 'principled') {
+    const emColNode = input(shader, 'emission');
+    if (emColNode) {
+      emissiveColor = resolveColor(emColNode, shader.emissionColor ?? '#38bdf8').color ?? '#38bdf8';
+      emissiveIntensity = Math.max(0, resolveNumber(input(shader, 'emissionStrength'), shader.emissionStrength ?? 1));
+    }
+  }
+
+  const resolveTexture = (node?: MaterialNode) => (node?.type === 'imageTexture' ? node.imageDataUrl : undefined);
   const defaultTx = createDefaultTextureTransform('uv');
   if (!shader) {
     return {
@@ -734,6 +1010,8 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       bumpStrength: object.bumpScale ?? 0.08,
       normalMap: undefined,
       normalStrength: 1,
+      emissive: emissiveColor,
+      emissiveIntensity,
       uvMapping: 'uv',
       textureTransform: defaultTx,
       roughnessTransform: defaultTx,
@@ -745,8 +1023,12 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       normalTransform: defaultTx,
     };
   }
-  const colorInputNode = input(shader, shader.type === 'principled' ? 'baseColor' : 'color');
-  const base = resolveColor(colorInputNode);
+  const colorSocket = shader.type === 'principled' ? 'baseColor' : 'color';
+  const colorInputNode = input(shader, colorSocket);
+  const base =
+    shader.type === 'emission'
+      ? { color: '#0b0e14' }
+      : resolveColor(colorInputNode);
   const normalSource = input(shader, 'normal');
   const bumpNode = normalSource?.type === 'bump' ? normalSource : undefined;
   const alphaLink = links.find(
@@ -756,7 +1038,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     ? byId.get(alphaLink.fromNodeId)
     : undefined;
   const alphaSourceIsAlphaChannel = Boolean(alphaLink && alphaLink.fromSocket === 'alpha' && alphaNode);
-  const roughnessInputNode = input(shader, 'roughness');
+  const roughnessInputNode = shader.type === 'emission' ? undefined : input(shader, 'roughness');
   const metallicInputNode = shader.type === 'principled' ? input(shader, 'metallic') : undefined;
   const aoInputNode = shader.type === 'principled' ? input(shader, 'ao') : undefined;
   const heightInputNode = shader.type === 'principled' ? input(shader, 'height') : undefined;
@@ -815,14 +1097,16 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     ? alphaTransform.projection
     : 'uv';
 
+  void mixWeightB;
+
   return {
     color: base.color ?? object.color,
     map: base.map ?? (shader.type === 'diffuse' ? object.textureDataUrl : undefined),
-    roughness: resolveNumber(roughnessInputNode, shader.roughness ?? object.roughness),
+    roughness: shader.type === 'emission' ? 1 : resolveNumber(roughnessInputNode, shader.roughness ?? object.roughness),
     roughnessMap,
     metallic: shader.type === 'principled' ? resolveNumber(metallicInputNode, shader.metallic ?? object.metalness) : 0,
     metalnessMap,
-    specular: resolveNumber(input(shader, 'specular'), shader.specular ?? 0.5),
+    specular: shader.type === 'emission' ? 0 : resolveNumber(input(shader, 'specular'), shader.specular ?? 0.5),
     aoMap,
     aoIntensity: shader.aoIntensity ?? 1,
     displacementMap,
@@ -833,6 +1117,8 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     bumpStrength: strength * (bumpNode?.distance ?? 1),
     normalMap: resolveTexture(normalMapSource),
     normalStrength: normalMapNode?.strength ?? 1,
+    emissive: emissiveColor,
+    emissiveIntensity,
     uvMapping,
     textureTransform: colorTransform,
     roughnessTransform,

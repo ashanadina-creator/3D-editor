@@ -45,6 +45,8 @@ export interface AddonObjectPayload {
   geometryLinks?: SceneObject['geometryLinks'];
   geometryNodeBlockId?: SceneObject['geometryNodeBlockId'];
   geometryOutputRole?: SceneObject['geometryOutputRole'];
+  /** Optional owning add-on ID persisted on the created/updated SceneObject. */
+  sourceAddonId?: string;
   selectAfter?: boolean;
   /** Optional metadata label for undo/redo toast messaging. */
   toastMessage?: string;

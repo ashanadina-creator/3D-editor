@@ -8,6 +8,7 @@ import {
   Move,
   Pencil,
   Plus,
+  Puzzle,
   RotateCcw,
   Settings,
   Sparkles,
@@ -44,6 +45,8 @@ import { AddonsPanel } from './AddonsPanel';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
+import { getAddonLabel, isAddonEnabled } from '../addons/registry';
+import { resolveObjectAddonId } from '../engine/geometryNodes';
 
 export type DrawerTab = 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
 
@@ -1465,6 +1468,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           <div className="space-y-1.5">
             {objects.map((obj) => {
               const isSel = activeObject?.id === obj.id;
+              const ownerAddonId = resolveObjectAddonId(obj);
+              const ownerAddonEnabled = isAddonEnabled(addonsState, ownerAddonId);
               return (
                 <div
                   key={obj.id}
@@ -1477,7 +1482,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectObject(obj.id)}
-                    className="flex-1 text-left min-h-[36px] flex items-center gap-2"
+                    className="flex-1 text-left min-h-[36px] flex items-center gap-2 min-w-0"
                   >
                     <span
                       className="w-3.5 h-3.5 rounded-sm shrink-0 border border-white/20"
@@ -1486,7 +1491,21 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     <span className="text-xs font-semibold text-slate-100 truncate">
                       {obj.name}
                     </span>
-                    <span className="text-[11px] text-slate-400 font-mono-num">
+                    {ownerAddonId && (
+                      <span
+                        title={`Dibuat oleh add-on: ${getAddonLabel(ownerAddonId)}${
+                          ownerAddonEnabled ? '' : ' (Nonaktif)'
+                        }`}
+                        className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border ${
+                          ownerAddonEnabled
+                            ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                            : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                        }`}
+                      >
+                        <Puzzle className="w-2.5 h-2.5" />
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-400 font-mono-num shrink-0">
                       {obj.mesh.vertices.length}v · {obj.mesh.faces.length}f
                     </span>
                   </button>

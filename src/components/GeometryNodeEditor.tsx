@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Database, GitBranch, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
+import { Database, GitBranch, Puzzle, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
 import {
   GeometryLink,
   GeometryNode,
@@ -10,16 +10,28 @@ import {
 } from '../engine/types';
 import {
   createBlankGeometryNodeGraph,
+  createChildGraphForParentedNode,
   createDefaultGeometryNode,
   createTreeGeometryNodeGraph,
   evaluateGeometryNodeGraph,
+  GEOMETRY_NODE_ADDON_OWNER,
   GEOMETRY_NODE_COLORS,
   GEOMETRY_NODE_GROUPS,
   GEOMETRY_NODE_INPUTS,
   GEOMETRY_NODE_OUTPUTS,
   GEOMETRY_SOCKET_DOT_CLASS,
+  resolveGraphAddonId,
+  resolveObjectAddonId,
+  syncParentPatchToChildNodes,
 } from '../engine/geometryNodes';
 import { useDataBlockActions, useDataBlocks } from '../engine/dataBlocks';
+import {
+  getAddonLabel,
+  isAddonEnabled,
+  normalizeAddonId,
+  TREE_ADDON_ID,
+} from '../addons/registry';
+import { EditorAddonsState } from '../addons/types';
 import {
   DEFAULT_TREE_PARAMS,
   TREE_PRESETS,
@@ -44,6 +56,7 @@ interface Props {
   ) => void;
   onClose: () => void;
   onNotify?: (message: string) => void;
+  addonsState: EditorAddonsState;
 }
 
 const KIND_COMPAT: Record<GeometrySocketKind, GeometrySocketKind[]> = {
@@ -70,12 +83,22 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   onCommitGraph,
   onClose,
   onNotify,
+  addonsState,
 }) => {
   const dataBlockActions = useDataBlockActions();
   const allBlocks = useDataBlocks();
   const savedGeoBlocks = useMemo(
     () => allBlocks.filter((b) => b.type === 'geometryNodes'),
     [allBlocks]
+  );
+  const treeEnabled = isAddonEnabled(addonsState, TREE_ADDON_ID);
+  const visibleCategories = useMemo(
+    () =>
+      GEOMETRY_NODE_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => isAddonEnabled(addonsState, item.addonId)),
+      })).filter((group) => group.items.length > 0),
+    [addonsState]
   );
 
   const [blocksOpen, setBlocksOpen] = useState(false);
@@ -170,6 +193,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     const data: GeometryNodeGraphData = {
       nodes,
       links,
+      sourceAddonId: resolveGraphAddonId(nodes),
       label: name,
     };
     await dataBlockActions.upsert({
@@ -207,7 +231,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     commit(nextNodes, links, { toastMessage: `Seed diubah ke #${nextSeed % 1000}` });
   };
 
-  const renderNodeControls = (node: GeometryNode) => {
+  const renderNodeControls = (
+    node: GeometryNode,
+    setNode: (target: GeometryNode, patch: Partial<GeometryNode>) => void
+  ) => {
     const anim = `geonode:${object?.id ?? 'obj'}:${node.id}`;
     switch (node.type) {
       case 'groupInput':
@@ -844,6 +871,318 @@ export const GeometryNodeEditor: React.FC<Props> = ({
         );
       }
 
+      case 'curveDisplace':
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(['separate', 'welded'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setNode(node, { joinMode: mode })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
+                    (node.joinMode ?? 'separate') === mode
+                      ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
+                  }`}
+                >
+                  {mode === 'separate' ? 'Terpisah' : 'Boolean'}
+                </button>
+              ))}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.rootFlare`}
+              label="Flare"
+              value={readNodeField(node, 'rootFlare', 0.65)}
+              min={0}
+              max={1.5}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { rootFlare: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.droop`}
+              label="Sag / Droop"
+              value={readNodeField(node, 'droop', 0.1)}
+              min={-0.35}
+              max={0.35}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { droop: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.radialSegments`}
+              label="Sides"
+              value={readNodeField(node, 'radialSegments', 6)}
+              min={4}
+              max={12}
+              step={1}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.noise`}
+              label="Noise"
+              value={readNodeField(node, 'noise', 0.15)}
+              min={0}
+              max={0.6}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { noise: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'repeatSplit':
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(['separate', 'welded'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setNode(node, { joinMode: mode })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
+                    (node.joinMode ?? 'separate') === mode
+                      ? 'bg-orange-500/25 border-orange-400/50 text-orange-100'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
+                  }`}
+                >
+                  {mode === 'separate' ? 'Terpisah' : 'Boolean'}
+                </button>
+              ))}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.levels`}
+              label="Levels"
+              value={readNodeField(node, 'levels', 2)}
+              min={0}
+              max={3}
+              step={1}
+              onChangeLive={(v) => setNode(node, { levels: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.count`}
+              label="Count"
+              value={readNodeField(node, 'count', 5)}
+              min={2}
+              max={8}
+              step={1}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.spreadDeg`}
+              label="Spread"
+              value={readNodeField(node, 'spreadDeg', 52)}
+              min={15}
+              max={88}
+              step={1}
+              onChangeLive={(v) => setNode(node, { spreadDeg: v })}
+              formatValue={(v) => `${Math.round(v)}°`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.upward`}
+              label="Upward"
+              value={readNodeField(node, 'upward', 0.55)}
+              min={-0.3}
+              max={1.1}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { upward: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.lengthRatio`}
+              label="Len Ratio"
+              value={readNodeField(node, 'lengthRatio', 0.64)}
+              min={0.35}
+              max={0.9}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { lengthRatio: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.radiusRatio`}
+              label="Rad Ratio"
+              value={readNodeField(node, 'radiusRatio', 0.68)}
+              min={0.35}
+              max={0.95}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { radiusRatio: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'radialScatter':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.count`}
+              label="Count"
+              value={readNodeField(node, 'count', 5)}
+              min={2}
+              max={20}
+              step={1}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.reach`}
+              label="Radius"
+              value={readNodeField(node, 'reach', 1.8)}
+              min={0.2}
+              max={5}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { reach: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.jitter`}
+              label="Jitter"
+              value={readNodeField(node, 'jitter', 0.35)}
+              min={0}
+              max={1}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { jitter: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'meshPrimitive':
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={node.primitiveShape ?? 'icosphere'}
+              onChange={(e) =>
+                setNode(node, {
+                  primitiveShape: e.target.value as GeometryNode['primitiveShape'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="icosphere">Icosphere / Puff</option>
+              <option value="planeCard">Plane Card (UV)</option>
+              <option value="coneSkirt">Cone Skirt</option>
+              <option value="cylinder">Cylinder</option>
+              <option value="cube">Cube</option>
+            </select>
+            <AnimatableSlider
+              id={`${anim}.size`}
+              label="Size"
+              value={readNodeField(node, 'size', 0.65)}
+              min={0.1}
+              max={2.5}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { size: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.height`}
+              label="Height"
+              value={readNodeField(node, 'height', 0.85)}
+              min={0.2}
+              max={8}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { height: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.radialSegments`}
+              label="Segments"
+              value={readNodeField(node, 'radialSegments', 8)}
+              min={4}
+              max={20}
+              step={1}
+              onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.noise`}
+              label="Noise"
+              value={readNodeField(node, 'noise', 0.18)}
+              min={0}
+              max={0.6}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { noise: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'instanceOnPoints':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.size`}
+              label="Scale"
+              value={readNodeField(node, 'size', 0.68)}
+              min={0.1}
+              max={2.0}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { size: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.density`}
+              label="Density"
+              value={readNodeField(node, 'density', 1.0)}
+              min={0.1}
+              max={2.2}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { density: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.jitter`}
+              label="Jitter"
+              value={readNodeField(node, 'jitter', 0.45)}
+              min={0}
+              max={1}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { jitter: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={Boolean(node.droopCards)}
+                onChange={(e) => setNode(node, { droopCards: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Miring ke bawah (droop)
+            </label>
+          </div>
+        );
+
       default:
         return null;
     }
@@ -916,32 +1255,63 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             </div>
             {savedGeoBlocks.length > 0 && (
               <div className="max-h-36 overflow-y-auto space-y-1">
-                {savedGeoBlocks.map((b) => (
-                  <div
-                    key={b.id}
-                    className="flex items-center gap-2 rounded-lg bg-[#19202b] border border-white/10 px-2.5 py-1.5"
-                  >
-                    <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                    <span className="text-[11px] text-slate-200 truncate flex-1">
-                      {b.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleLoadDataBlock(b.id, b.name, b.data)}
-                      className="min-h-[26px] px-2 rounded bg-cyan-500/20 text-cyan-200 text-[10px] font-semibold"
+                {savedGeoBlocks.map((b) => {
+                  const blockData = b.data as Partial<GeometryNodeGraphData> | undefined;
+                  const ownerId =
+                    normalizeAddonId(blockData?.sourceAddonId) ??
+                    (Array.isArray(blockData?.nodes)
+                      ? resolveGraphAddonId(blockData.nodes)
+                      : undefined);
+                  const ownerDisabled = ownerId
+                    ? !isAddonEnabled(addonsState, ownerId)
+                    : false;
+                  return (
+                    <div
+                      key={b.id}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                        ownerDisabled
+                          ? 'bg-[#19202b]/60 border-amber-400/25 opacity-70'
+                          : 'bg-[#19202b] border-white/10'
+                      }`}
                     >
-                      Pakai
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void dataBlockActions.remove(b.id)}
-                      aria-label={`Hapus ${b.name}`}
-                      className="w-7 h-7 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
+                      <GitBranch className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      <span className="text-[11px] text-slate-200 truncate flex-1 flex items-center gap-1.5">
+                        <span className="truncate">{b.name}</span>
+                        {ownerId && (
+                          <span
+                            title={`Dari add-on: ${getAddonLabel(ownerId)}${
+                              ownerDisabled ? ' (Nonaktif)' : ''
+                            }`}
+                            className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[8px] font-semibold shrink-0 border ${
+                              ownerDisabled
+                                ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                                : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                            }`}
+                          >
+                            <Puzzle className="w-2.5 h-2.5" />
+                            {ownerDisabled && <span>Nonaktif</span>}
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={ownerDisabled}
+                        onClick={() => handleLoadDataBlock(b.id, b.name, b.data)}
+                        className="min-h-[26px] px-2 rounded bg-cyan-500/20 text-cyan-200 disabled:opacity-35 disabled:cursor-not-allowed text-[10px] font-semibold"
+                      >
+                        Pakai
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void dataBlockActions.remove(b.id)}
+                        aria-label={`Hapus ${b.name}`}
+                        className="w-7 h-7 rounded hover:bg-red-500/20 text-slate-400 hover:text-red-300 flex items-center justify-center"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -967,7 +1337,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       })}
       allowRename
       onRenameNode={(node, nextName) => setNode(node, { name: nextName })}
-      categories={GEOMETRY_NODE_GROUPS}
+      categories={visibleCategories}
       getNodeBorderClass={(node) => GEOMETRY_NODE_COLORS[node.type]}
       getInputs={(node) => GEOMETRY_NODE_INPUTS[node.type] ?? []}
       getOutputs={(node) => GEOMETRY_NODE_OUTPUTS[node.type] ?? []}
@@ -977,27 +1347,56 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       isSocketCompatible={(fromKind, toKind) =>
         Boolean(KIND_COMPAT[toKind as GeometrySocketKind]?.includes(fromKind as GeometrySocketKind))
       }
+      getNodeAddonInfo={(node) => {
+        const ownerId = GEOMETRY_NODE_ADDON_OWNER[node.type];
+        if (!ownerId) return null;
+        return {
+          addonId: ownerId,
+          name: getAddonLabel(ownerId),
+          disabled: !isAddonEnabled(addonsState, ownerId),
+        };
+      }}
+      getObjectAddonInfo={(obj) => {
+        const ownerId = resolveObjectAddonId(obj);
+        if (!ownerId) return null;
+        return {
+          addonId: ownerId,
+          name: getAddonLabel(ownerId),
+          disabled: !isAddonEnabled(addonsState, ownerId),
+        };
+      }}
+      onPrepareChildGraph={createChildGraphForParentedNode}
+      syncParentPatch={syncParentPatchToChildNodes}
       sidebarExtra={
         <section className="mt-2.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 p-2 space-y-1.5">
-          <div className="text-[9px] uppercase tracking-wider text-emerald-200 font-bold">
-            Preset Pohon (Nodes)
+          <div className="text-[9px] uppercase tracking-wider text-emerald-200 font-bold flex items-center gap-1">
+            {treeEnabled ? (
+              <>
+                <Puzzle className="w-3 h-3 shrink-0" />
+                <span>Preset Pohon (Nodes)</span>
+              </>
+            ) : (
+              <span>Graph Template</span>
+            )}
           </div>
           <div className="grid grid-cols-2 lg:grid-cols-1 gap-1.5">
-            {TREE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                disabled={!object}
-                onClick={() => applyTreePreset(preset.id)}
-                className="min-h-[34px] rounded-md bg-[#1c2330] hover:bg-[#252f40] border border-white/10 text-slate-200 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: preset.swatch }}
-                />
-                <span className="truncate">{preset.label}</span>
-              </button>
-            ))}
+            {treeEnabled &&
+              TREE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={!object}
+                  onClick={() => applyTreePreset(preset.id)}
+                  className="min-h-[34px] rounded-md bg-[#1c2330] hover:bg-[#252f40] border border-white/10 text-slate-200 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: preset.swatch }}
+                  />
+                  <span className="truncate flex-1 text-left">{preset.label}</span>
+                  <Puzzle className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+                </button>
+              ))}
             <button
               type="button"
               disabled={!object}
@@ -1033,18 +1432,22 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               Objek ini belum memiliki Geometry Nodes
             </h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Muat contoh pohon prosedural (sudah terpecah menjadi node kurva, akar, cabang,
-              &amp; daun) atau mulai dari graph kosong.
+              {treeEnabled
+                ? 'Muat contoh pohon prosedural (sudah terpecah menjadi node kurva, akar, cabang, & daun) atau mulai dari graph kosong.'
+                : 'Mulai membangun node geometry prosedural dari graph kosong.'}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => applyTreePreset('fantasy_oak')}
-              className="min-h-[38px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
-            >
-              Muat Tree Oak (Nodes)
-            </button>
+            {treeEnabled && (
+              <button
+                type="button"
+                onClick={() => applyTreePreset('fantasy_oak')}
+                className="min-h-[38px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Puzzle className="w-3.5 h-3.5" />
+                Muat Tree Oak (Nodes)
+              </button>
+            )}
             <button
               type="button"
               onClick={applyBlankGraph}
@@ -1055,7 +1458,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
           </div>
         </div>
       }
-      renderNodeControls={(node) => renderNodeControls(node)}
+      renderNodeControls={(node, { patchNode }) => renderNodeControls(node, patchNode)}
       footerContent={
         <div className="shrink-0 px-3 py-2 border-t border-white/10 bg-[#181d26] flex items-center justify-between gap-2 text-[10px] text-slate-400">
           <div className="truncate">
