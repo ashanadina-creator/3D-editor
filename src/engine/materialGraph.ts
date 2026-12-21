@@ -27,6 +27,7 @@ export interface MaterialEvaluation {
   displacementMap?: string;
   displacementScale: number;
   alpha?: string;
+  alphaSourceIsAlphaChannel: boolean;
   bump?: string;
   bumpStrength: number;
   normalMap?: string;
@@ -345,6 +346,165 @@ export function createTreeMaterialGraph(colors?: {
   return { materialNodes: nodes, materialLinks: links };
 }
 
+/**
+ * Dedicated procedural Bark material graph for the separate tree trunk/branches object.
+ * Uses Texture Coordinate [UV] -> Mapping -> Wave Texture (X) so bark ridges wrap seamlessly
+ * around every tube and follow each branch/root's exact 3D direction instead of staying vertical.
+ */
+export function createBarkMaterialGraph(colors?: {
+  barkDark?: string;
+  barkLight?: string;
+  roughness?: number;
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  const barkDark = colors?.barkDark ?? '#4a3525';
+  const barkLight = colors?.barkLight ?? '#856242';
+  return {
+    materialNodes: [
+      { id: 'bk-coord', type: 'textureCoordinate', name: 'Texture Coordinate' },
+      {
+        id: 'bk-map',
+        type: 'mapping',
+        name: 'Mapping',
+        mappingType: 'point',
+        location: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+      },
+      // 6 * 2π = 37.699 gives 6 complete seamless bark ridges wrapping around u=[0..1]
+      { id: 'bk-wave', type: 'waveTexture', name: 'Bark Grain (Follow UV)', waveDirection: 'x', scaleValue: 37.7, distortion: 2.2 },
+      {
+        id: 'bk-ramp',
+        type: 'colorRamp',
+        name: 'Bark Palette',
+        rampStops: [
+          { pos: 0.15, color: barkDark },
+          { pos: 0.85, color: barkLight },
+        ],
+      },
+      { id: 'bk-geo', type: 'geometry', name: 'Geometry (Cavity)' },
+      { id: 'bk-cav', type: 'mapRange', name: 'Cavity Shadow', fromMin: 0, fromMax: 1, toMin: 0.65, toMax: 1, interpolation: 'smooth', clamp: true },
+      { id: 'bk-ao', type: 'mixColor', name: 'Apply Cavity AO', blendMode: 'multiply', factor: 0.65, colorA: '#ffffff', colorB: '#cbd5e1' },
+      { id: 'bk-bsdf', type: 'principled', name: 'Principled BSDF', roughness: colors?.roughness ?? 0.9, metallic: 0, specular: 0.25 },
+      { id: 'bk-out', type: 'output', name: 'Material Output' },
+    ],
+    materialLinks: [
+      { id: 'bkl-coord', fromNodeId: 'bk-coord', fromSocket: 'uv', toNodeId: 'bk-map', toSocket: 'vector' },
+      { id: 'bkl-1', fromNodeId: 'bk-map', fromSocket: 'vector', toNodeId: 'bk-wave', toSocket: 'vector' },
+      { id: 'bkl-2', fromNodeId: 'bk-wave', fromSocket: 'fac', toNodeId: 'bk-ramp', toSocket: 'fac' },
+      { id: 'bkl-3', fromNodeId: 'bk-geo', fromSocket: 'cavity', toNodeId: 'bk-cav', toSocket: 'value' },
+      { id: 'bkl-4', fromNodeId: 'bk-ramp', fromSocket: 'color', toNodeId: 'bk-ao', toSocket: 'colorA' },
+      { id: 'bkl-5', fromNodeId: 'bk-cav', fromSocket: 'result', toNodeId: 'bk-ao', toSocket: 'colorB' },
+      { id: 'bkl-6', fromNodeId: 'bk-ao', fromSocket: 'color', toNodeId: 'bk-bsdf', toSocket: 'baseColor' },
+      { id: 'bkl-7', fromNodeId: 'bk-bsdf', fromSocket: 'bsdf', toNodeId: 'bk-out', toSocket: 'surface' },
+    ],
+  };
+}
+
+/** Dedicated procedural Foliage material graph for the separate tree leaves object. */
+export function createLeafProceduralMaterialGraph(colors?: {
+  leafDark?: string;
+  leafMid?: string;
+  leafTip?: string;
+  roughness?: number;
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  const leafDark = colors?.leafDark ?? '#2f5f29';
+  const leafMid = colors?.leafMid ?? '#5fa33c';
+  const leafTip = colors?.leafTip ?? '#a8da5d';
+  return {
+    materialNodes: [
+      { id: 'lf-geo', type: 'geometry', name: 'Geometry (Leaves)' },
+      { id: 'lf-noise', type: 'noiseTexture', name: 'Leaf Variation', scaleValue: 2.8, detail: 3 },
+      {
+        id: 'lf-ramp',
+        type: 'colorRamp',
+        name: 'Foliage Palette',
+        rampStops: [
+          { pos: 0.2, color: leafDark },
+          { pos: 0.58, color: leafMid },
+          { pos: 0.9, color: leafTip },
+        ],
+      },
+      { id: 'lf-sun-range', type: 'mapRange', name: 'Canopy Sunlight', fromMin: 0.2, fromMax: 0.95, toMin: 0, toMax: 0.55, interpolation: 'smooth', clamp: true },
+      { id: 'lf-sun-mix', type: 'mixColor', name: 'Sunlit Tips', blendMode: 'mix', factor: 0.35, colorA: leafMid, colorB: leafTip },
+      { id: 'lf-cav', type: 'mapRange', name: 'Leaf Cavity AO', fromMin: 0, fromMax: 1, toMin: 0.68, toMax: 1, interpolation: 'smooth', clamp: true },
+      { id: 'lf-ao', type: 'mixColor', name: 'Apply Cavity AO', blendMode: 'multiply', factor: 0.62, colorA: '#ffffff', colorB: '#cbd5e1' },
+      { id: 'lf-bsdf', type: 'principled', name: 'Principled BSDF', roughness: colors?.roughness ?? 0.78, metallic: 0, specular: 0.28 },
+      { id: 'lf-out', type: 'output', name: 'Material Output' },
+    ],
+    materialLinks: [
+      { id: 'lfl-1', fromNodeId: 'lf-geo', fromSocket: 'position', toNodeId: 'lf-noise', toSocket: 'vector' },
+      { id: 'lfl-2', fromNodeId: 'lf-noise', fromSocket: 'fac', toNodeId: 'lf-ramp', toSocket: 'fac' },
+      { id: 'lfl-3', fromNodeId: 'lf-geo', fromSocket: 'height', toNodeId: 'lf-sun-range', toSocket: 'value' },
+      { id: 'lfl-4', fromNodeId: 'lf-sun-range', fromSocket: 'result', toNodeId: 'lf-sun-mix', toSocket: 'fac' },
+      { id: 'lfl-5', fromNodeId: 'lf-ramp', fromSocket: 'color', toNodeId: 'lf-sun-mix', toSocket: 'colorA' },
+      { id: 'lfl-6', fromNodeId: 'lf-geo', fromSocket: 'cavity', toNodeId: 'lf-cav', toSocket: 'value' },
+      { id: 'lfl-7', fromNodeId: 'lf-sun-mix', fromSocket: 'color', toNodeId: 'lf-ao', toSocket: 'colorA' },
+      { id: 'lfl-8', fromNodeId: 'lf-cav', fromSocket: 'result', toNodeId: 'lf-ao', toSocket: 'colorB' },
+      { id: 'lfl-9', fromNodeId: 'lf-ao', fromSocket: 'color', toNodeId: 'lf-bsdf', toSocket: 'baseColor' },
+      { id: 'lfl-10', fromNodeId: 'lf-bsdf', fromSocket: 'bsdf', toNodeId: 'lf-out', toSocket: 'surface' },
+    ],
+  };
+}
+
+/**
+ * Dedicated Blender-style transparent leaf cutout graph:
+ * Texture Coordinate [UV] -> Mapping -> Image Texture [Color -> Base Color, Alpha -> Alpha] -> Principled BSDF -> Material Output.
+ */
+export function createLeafCutoutMaterialGraph(params: {
+  imageBlockId: string;
+  imageName: string;
+  imageDataUrl: string;
+  roughness?: number;
+}): {
+  materialNodes: MaterialNode[];
+  materialLinks: MaterialLink[];
+} {
+  return {
+    materialNodes: [
+      { id: 'lfc-coord', type: 'textureCoordinate', name: 'Texture Coordinate' },
+      {
+        id: 'lfc-map',
+        type: 'mapping',
+        name: 'Mapping',
+        mappingType: 'point',
+        location: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+      },
+      {
+        id: 'lfc-img',
+        type: 'imageTexture',
+        name: 'Leaf Sprig (PNG Transparan)',
+        imageBlockId: params.imageBlockId,
+        imageName: params.imageName,
+        imageDataUrl: params.imageDataUrl,
+      },
+      {
+        id: 'lfc-bsdf',
+        type: 'principled',
+        name: 'Principled BSDF',
+        roughness: params.roughness ?? 0.72,
+        metallic: 0,
+        specular: 0.25,
+      },
+      { id: 'lfc-out', type: 'output', name: 'Material Output' },
+    ],
+    materialLinks: [
+      { id: 'lfcl-1', fromNodeId: 'lfc-coord', fromSocket: 'uv', toNodeId: 'lfc-map', toSocket: 'vector' },
+      { id: 'lfcl-2', fromNodeId: 'lfc-map', fromSocket: 'vector', toNodeId: 'lfc-img', toSocket: 'vector' },
+      { id: 'lfcl-3', fromNodeId: 'lfc-img', fromSocket: 'color', toNodeId: 'lfc-bsdf', toSocket: 'baseColor' },
+      { id: 'lfcl-4', fromNodeId: 'lfc-img', fromSocket: 'alpha', toNodeId: 'lfc-bsdf', toSocket: 'alpha' },
+      { id: 'lfcl-5', fromNodeId: 'lfc-bsdf', fromSocket: 'bsdf', toNodeId: 'lfc-out', toSocket: 'surface' },
+    ],
+  };
+}
+
 function legacyUvMappingToSocket(
   mapping: MaterialNode['uvMapping']
 ): 'uv' | 'generated' | 'object' | 'spherical' {
@@ -569,6 +729,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
       displacementMap: undefined,
       displacementScale: 0,
       alpha: object.alphaMaskDataUrl,
+      alphaSourceIsAlphaChannel: false,
       bump: object.bumpMapDataUrl,
       bumpStrength: object.bumpScale ?? 0.08,
       normalMap: undefined,
@@ -588,11 +749,13 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
   const base = resolveColor(colorInputNode);
   const normalSource = input(shader, 'normal');
   const bumpNode = normalSource?.type === 'bump' ? normalSource : undefined;
-  const alphaNode = nodes.find(
-    (node) =>
-      node.type === 'imageTexture' &&
-      links.some((link) => link.fromNodeId === node.id && link.toNodeId === shader.id && link.toSocket === 'alpha')
+  const alphaLink = links.find(
+    (link) => link.toNodeId === shader.id && link.toSocket === 'alpha'
   );
+  const alphaNode = alphaLink && byId.get(alphaLink.fromNodeId)?.type === 'imageTexture'
+    ? byId.get(alphaLink.fromNodeId)
+    : undefined;
+  const alphaSourceIsAlphaChannel = Boolean(alphaLink && alphaLink.fromSocket === 'alpha' && alphaNode);
   const roughnessInputNode = input(shader, 'roughness');
   const metallicInputNode = shader.type === 'principled' ? input(shader, 'metallic') : undefined;
   const aoInputNode = shader.type === 'principled' ? input(shader, 'ao') : undefined;
@@ -665,6 +828,7 @@ export function evaluateMaterialGraph(object: SceneObject): MaterialEvaluation {
     displacementMap,
     displacementScale: shader.displacementScale ?? 0.04,
     alpha: resolveTexture(alphaSource) ?? object.alphaMaskDataUrl,
+    alphaSourceIsAlphaChannel,
     bump: resolveTexture(bumpSource) ?? (bumpNode ? undefined : object.bumpMapDataUrl),
     bumpStrength: strength * (bumpNode?.distance ?? 1),
     normalMap: resolveTexture(normalMapSource),

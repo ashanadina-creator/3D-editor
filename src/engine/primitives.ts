@@ -2,7 +2,11 @@ import { MeshData, MeshFace, MeshVertex, PrimitiveType, Vec3 } from './types';
 
 export function cloneMeshData(mesh: MeshData): MeshData {
   return {
-    vertices: mesh.vertices.map((v) => ({ id: v.id, pos: [v.pos[0], v.pos[1], v.pos[2]] })),
+    vertices: mesh.vertices.map((v) => ({
+      id: v.id,
+      pos: [v.pos[0], v.pos[1], v.pos[2]],
+      ...(v.attrs ? { attrs: { ...v.attrs } } : {}),
+    })),
     faces: mesh.faces.map((f) => ({
       id: f.id,
       vertIds: [...f.vertIds],

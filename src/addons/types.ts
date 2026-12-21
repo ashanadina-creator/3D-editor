@@ -41,6 +41,10 @@ export interface AddonObjectPayload {
   textureDataUrl?: string;
   materialNodes?: SceneObject['materialNodes'];
   materialLinks?: SceneObject['materialLinks'];
+  geometryNodes?: SceneObject['geometryNodes'];
+  geometryLinks?: SceneObject['geometryLinks'];
+  geometryNodeBlockId?: SceneObject['geometryNodeBlockId'];
+  geometryOutputRole?: SceneObject['geometryOutputRole'];
   selectAfter?: boolean;
   /** Optional metadata label for undo/redo toast messaging. */
   toastMessage?: string;
@@ -51,6 +55,8 @@ export interface EditorAddonContext {
   selectedObject: SceneObject | undefined;
   activeObject: SceneObject | undefined;
   createOrUpdateObject: (payload: AddonObjectPayload) => string;
+  batchCreateOrUpdateObjects?: (payloads: AddonObjectPayload[]) => string[];
+  openGeometryNodes?: (objectId?: string) => void;
   notify: (message: string) => void;
   getSettings: <T = Record<string, unknown>>() => T | undefined;
   setSettings: <T = Record<string, unknown>>(next: T) => void;

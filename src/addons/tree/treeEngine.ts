@@ -1,4 +1,9 @@
-import { MeshData, MeshFace, MeshVertex, Vec3 } from '../../engine/types';
+import { MeshData } from '../../engine/types';
+import { mergeMeshData } from '../../engine/geometryPrimitives';
+import {
+  createTreeGeometryNodeGraph,
+  evaluateGeometryNodeGraph,
+} from '../../engine/geometryNodes';
 
 export type TreeSpeciesId =
   | 'fantasy_oak'
@@ -8,10 +13,15 @@ export type TreeSpeciesId =
   | 'willow_droop';
 
 export type TreeLeafStyle = 'clusters' | 'cards';
+export type TreeLeafMaterialMode = 'procedural' | 'imageCutout';
+export type TreeBranchJoinMode = 'separate' | 'welded';
 
 export interface TreeParams {
   species: TreeSpeciesId;
   leafStyle: TreeLeafStyle;
+  leafMaterialMode: TreeLeafMaterialMode;
+  branchJoinMode: TreeBranchJoinMode;
+  leafImageBlockId?: string;
   seed: number;
   height: number;
   trunkRadius: number;
@@ -37,6 +47,7 @@ export interface TreeDocument {
   id: string;
   name: string;
   linkedObjectId?: string;
+  linkedLeavesObjectId?: string;
   params: TreeParams;
 }
 
@@ -189,6 +200,8 @@ export const TREE_PRESETS: TreePresetMeta[] = [
 export const DEFAULT_TREE_PARAMS: TreeParams = {
   species: 'fantasy_oak',
   leafStyle: 'clusters',
+  leafMaterialMode: 'procedural',
+  branchJoinMode: 'separate',
   seed: 1042,
   height: 3.8,
   trunkRadius: 0.24,
@@ -231,595 +244,318 @@ export function normalizeTreeDoc(raw: unknown): TreeDocument {
     ? (obj.params!.species as TreeSpeciesId)
     : 'fantasy_oak';
   const preset = TREE_PRESETS.find((p) => p.id === species) ?? TREE_PRESETS[0];
+  const leafMaterialMode: TreeLeafMaterialMode =
+    obj.params?.leafMaterialMode === 'imageCutout' ? 'imageCutout' : 'procedural';
+  const branchJoinMode: TreeBranchJoinMode =
+    obj.params?.branchJoinMode === 'welded' ? 'welded' : 'separate';
   return {
     id: typeof obj.id === 'string' && obj.id ? obj.id : `tree-${Date.now()}`,
     name: typeof obj.name === 'string' && obj.name ? obj.name : preset.label,
     linkedObjectId: typeof obj.linkedObjectId === 'string' ? obj.linkedObjectId : undefined,
+    linkedLeavesObjectId:
+      typeof obj.linkedLeavesObjectId === 'string' ? obj.linkedLeavesObjectId : undefined,
     params: {
       ...DEFAULT_TREE_PARAMS,
       ...preset.defaults,
       ...(obj.params ?? {}),
       species,
+      leafMaterialMode,
+      branchJoinMode,
+      leafImageBlockId:
+        typeof obj.params?.leafImageBlockId === 'string' ? obj.params.leafImageBlockId : undefined,
     },
   };
 }
 
-// ---------- Vector & PRNG helpers ----------
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+export interface TreeMeshParts {
+  trunkMesh: MeshData;
+  leavesMesh: MeshData;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-function add3(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function sub3(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function scale3(a: Vec3, s: number): Vec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-function dot3(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: Vec3, b: Vec3): Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function len3(a: Vec3): number {
-  return Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-}
-
-function norm3(a: Vec3): Vec3 {
-  const l = len3(a);
-  return l > 1e-6 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 1, 0];
-}
-
-interface MeshBuilder {
-  vertices: MeshVertex[];
-  faces: MeshFace[];
-  nextVertId: number;
-  nextFaceId: number;
-  addVert: (pos: Vec3, path: number, river: number, cavity: number) => number;
-  addFace: (vertIds: number[], uvs?: [number, number][]) => void;
-}
-
-function createMeshBuilder(): MeshBuilder {
-  const vertices: MeshVertex[] = [];
-  const faces: MeshFace[] = [];
-  let nextVertId = 1;
-  let nextFaceId = 1;
+/**
+ * Generates separate trunk/branches and foliage/leaves meshes by building and evaluating
+ * a general Geometry Node graph — ensuring single source of truth between the Tree add-on
+ * and the Geometry Node Editor.
+ */
+export function buildTreeParts(doc: TreeDocument): TreeMeshParts {
+  const graph = createTreeGeometryNodeGraph(doc.params);
+  const evaluated = evaluateGeometryNodeGraph(graph.nodes, graph.links);
   return {
-    vertices,
-    faces,
-    get nextVertId() {
-      return nextVertId;
-    },
-    get nextFaceId() {
-      return nextFaceId;
-    },
-    addVert(pos, path, river, cavity) {
-      const id = nextVertId++;
-      vertices.push({
-        id,
-        pos,
-        attrs: {
-          path: clamp01(path),
-          river: clamp01(river),
-          cavity: clamp01(cavity),
-        },
-      });
-      return id;
-    },
-    addFace(vertIds, uvs) {
-      faces.push({
-        id: nextFaceId++,
-        vertIds,
-        ...(uvs ? { uvs } : {}),
-      });
-    },
+    trunkMesh: evaluated.primary,
+    leavesMesh: evaluated.secondary,
   };
 }
 
-/**
- * Sweeps a tapered cylindrical tube along a polyline with parallel-transport framing
- * so branches remain twist-free and cleanly capped at tips.
- */
-function addBranchTube(
-  mb: MeshBuilder,
-  points: Vec3[],
-  radii: number[],
-  sides: number,
-  cavityStart = 0.25,
-  cavityEnd = 0.78,
-  uvVScale = 1
-) {
-  if (points.length < 2) return;
-  const ringCount = points.length;
-  const rings: number[][] = [];
-  let prevTangent = norm3(sub3(points[1], points[0]));
-  let refUp: Vec3 = Math.abs(prevTangent[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-  let right = norm3(cross3(prevTangent, refUp));
-  let forward = norm3(cross3(right, prevTangent));
-
-  for (let i = 0; i < ringCount; i++) {
-    const t = i / (ringCount - 1);
-    const tangent =
-      i === 0
-        ? norm3(sub3(points[1], points[0]))
-        : i === ringCount - 1
-        ? norm3(sub3(points[i], points[i - 1]))
-        : norm3(sub3(points[i + 1], points[i - 1]));
-
-    // Parallel transport frame update
-    const axis = cross3(prevTangent, tangent);
-    const axisLen = len3(axis);
-    if (axisLen > 1e-4) {
-      const k = scale3(axis, 1 / axisLen);
-      const angle = Math.acos(Math.max(-1, Math.min(1, dot3(prevTangent, tangent))));
-      const c = Math.cos(angle);
-      const s = Math.sin(angle);
-      right = norm3(
-        add3(add3(scale3(right, c), scale3(cross3(k, right), s)), scale3(k, dot3(k, right) * (1 - c)))
-      );
-      forward = norm3(cross3(right, tangent));
-    }
-    prevTangent = tangent;
-
-    const r = Math.max(0.012, radii[i]);
-    const ring: number[] = [];
-    const baseCav = cavityStart + (cavityEnd - cavityStart) * t;
-    for (let s = 0; s < sides; s++) {
-      const ang = (s / sides) * Math.PI * 2;
-      const dir = add3(scale3(right, Math.cos(ang)), scale3(forward, Math.sin(ang)));
-      const p = add3(points[i], scale3(dir, r));
-      // Slightly darken undersides of angled branches for richer volume
-      const sideCav = clamp01(baseCav + dir[1] * 0.14);
-      ring.push(mb.addVert(p, 0, 0, sideCav));
-    }
-    rings.push(ring);
-  }
-
-  for (let i = 0; i < ringCount - 1; i++) {
-    const r0 = rings[i];
-    const r1 = rings[i + 1];
-    const v0 = (i / (ringCount - 1)) * uvVScale;
-    const v1 = ((i + 1) / (ringCount - 1)) * uvVScale;
-    for (let s = 0; s < sides; s++) {
-      const sn = (s + 1) % sides;
-      const u0 = s / sides;
-      const u1 = (s + 1) / sides;
-      mb.addFace(
-        [r0[s], r0[sn], r1[sn], r1[s]],
-        [
-          [u0, v0],
-          [u1, v0],
-          [u1, v1],
-          [u0, v1],
-        ]
-      );
-    }
-  }
-
-  // Cap top tip
-  const topRing = rings[ringCount - 1];
-  const tipCenter = mb.addVert(points[ringCount - 1], 0, 0, clamp01(cavityEnd + 0.08));
-  for (let s = 0; s < sides; s++) {
-    const sn = (s + 1) % sides;
-    mb.addFace([topRing[s], topRing[sn], tipCenter]);
-  }
-}
-
-/**
- * Adds a sculpted, slightly flattened low-poly organic foliage cluster puff
- * with top-lit sunlight gradient (river) and underside AO (cavity).
- */
-function addFoliageCluster(
-  mb: MeshBuilder,
-  center: Vec3,
-  radiusX: number,
-  radiusY: number,
-  radiusZ: number,
-  rand: () => number,
-  sunBase: number,
-  segments = 6,
-  rings = 4
-) {
-  const ringIds: number[][] = [];
-  const wobblePhase = rand() * Math.PI * 2;
-  const topId = mb.addVert(
-    [center[0], center[1] + radiusY * (0.94 + rand() * 0.14), center[2]],
-    1,
-    clamp01(sunBase + 0.36),
-    0.96
-  );
-
-  for (let r = 1; r < rings; r++) {
-    const phi = (r / rings) * Math.PI;
-    const sinP = Math.sin(phi);
-    const cosP = Math.cos(phi);
-    const row: number[] = [];
-    for (let s = 0; s < segments; s++) {
-      const theta = (s / segments) * Math.PI * 2 + (r % 2) * (Math.PI / segments) * 0.5;
-      const lobe = 0.86 + 0.24 * Math.sin(theta * 3 + wobblePhase + r * 1.1) * sinP + (rand() - 0.5) * 0.14;
-      const px = center[0] + Math.cos(theta) * sinP * radiusX * lobe;
-      const py = center[1] + cosP * radiusY * (cosP > 0 ? 1.02 : 0.82) * (0.92 + (rand() - 0.5) * 0.12);
-      const pz = center[2] + Math.sin(theta) * sinP * radiusZ * lobe;
-      const sun = clamp01(sunBase + cosP * 0.34 + (rand() - 0.5) * 0.12);
-      const cav = clamp01(0.56 + cosP * 0.4);
-      row.push(mb.addVert([px, py, pz], 1, sun, cav));
-    }
-    ringIds.push(row);
-  }
-
-  const botId = mb.addVert(
-    [center[0], center[1] - radiusY * 0.72, center[2]],
-    1,
-    clamp01(sunBase - 0.28),
-    0.26
-  );
-
-  // Top cap
-  const first = ringIds[0];
-  for (let s = 0; s < segments; s++) {
-    const sn = (s + 1) % segments;
-    mb.addFace([topId, first[sn], first[s]]);
-  }
-  // Middle bands
-  for (let r = 0; r < ringIds.length - 1; r++) {
-    const a = ringIds[r];
-    const b = ringIds[r + 1];
-    for (let s = 0; s < segments; s++) {
-      const sn = (s + 1) % segments;
-      mb.addFace([a[s], a[sn], b[sn], b[s]]);
-    }
-  }
-  // Bottom cap
-  const last = ringIds[ringIds.length - 1];
-  for (let s = 0; s < segments; s++) {
-    const sn = (s + 1) % segments;
-    mb.addFace([last[s], last[sn], botId]);
-  }
-}
-
-/**
- * Adds a tiered pine/conifer needle skirt cone around a center point.
- */
-function addPineTier(
-  mb: MeshBuilder,
-  center: Vec3,
-  radius: number,
-  height: number,
-  droop: number,
-  segments: number,
-  rand: () => number,
-  sunBase: number
-) {
-  const apex = mb.addVert([center[0], center[1] + height, center[2]], 1, clamp01(sunBase + 0.35), 0.94);
-  const skirt: number[] = [];
-  for (let s = 0; s < segments; s++) {
-    const ang = (s / segments) * Math.PI * 2;
-    const isTip = s % 2 === 0;
-    const r = radius * (isTip ? 1.0 + rand() * 0.16 : 0.76 + rand() * 0.12);
-    const yDrop = isTip ? -droop : -droop * 0.35;
-    skirt.push(
-      mb.addVert(
-        [center[0] + Math.cos(ang) * r, center[1] + yDrop, center[2] + Math.sin(ang) * r],
-        1,
-        clamp01(sunBase + (isTip ? 0.14 : -0.18)),
-        isTip ? 0.62 : 0.34
-      )
-    );
-  }
-  for (let s = 0; s < segments; s++) {
-    const sn = (s + 1) % segments;
-    mb.addFace([apex, skirt[sn], skirt[s]]);
-  }
-  // Underside close so tree looks solid from low camera angles
-  const under = mb.addVert([center[0], center[1] - droop * 0.1, center[2]], 1, clamp01(sunBase - 0.3), 0.2);
-  for (let s = 0; s < segments; s++) {
-    const sn = (s + 1) % segments;
-    mb.addFace([under, skirt[s], skirt[sn]]);
-  }
-}
-
-/**
- * Adds a crossed tuft of leaf cards (or drooping ribbon cards for Willow).
- */
-function addLeafCardTuft(
-  mb: MeshBuilder,
-  center: Vec3,
-  size: number,
-  rand: () => number,
-  sunBase: number,
-  droopDown = false
-) {
-  const count = droopDown ? 3 : 3;
-  for (let i = 0; i < count; i++) {
-    const yaw = (i / count) * Math.PI + rand() * 0.5;
-    const cx = Math.cos(yaw);
-    const cz = Math.sin(yaw);
-    const w = size * (droopDown ? 0.28 : 0.55);
-    const h = size * (droopDown ? 1.25 : 0.72);
-    const tilt = droopDown ? -0.12 + (rand() - 0.5) * 0.18 : (rand() - 0.5) * 0.55;
-    const off: Vec3 = [cx * size * 0.14 * (rand() - 0.5), (rand() - 0.5) * size * 0.12, cz * size * 0.14 * (rand() - 0.5)];
-    const root = add3(center, off);
-
-    const p0: Vec3 = [root[0] - cx * w * 0.18, root[1] + (droopDown ? h * 0.1 : -h * 0.35), root[2] - cz * w * 0.18];
-    const p1: Vec3 = [root[0] + cx * w, root[1] + (droopDown ? -h * 0.38 : h * 0.05) + tilt * 0.3, root[2] + cz * w];
-    const p2: Vec3 = [root[0] + tilt * 0.25, root[1] + (droopDown ? -h : h * 0.62), root[2] + tilt * 0.25];
-    const p3: Vec3 = [root[0] - cx * w, root[1] + (droopDown ? -h * 0.38 : h * 0.05) - tilt * 0.3, root[2] - cz * w];
-
-    const v0 = mb.addVert(p0, 1, clamp01(sunBase + (droopDown ? 0.22 : -0.15)), droopDown ? 0.85 : 0.4);
-    const v1 = mb.addVert(p1, 1, clamp01(sunBase + 0.08), 0.72);
-    const v2 = mb.addVert(p2, 1, clamp01(sunBase + (droopDown ? -0.25 : 0.38)), droopDown ? 0.42 : 0.96);
-    const v3 = mb.addVert(p3, 1, clamp01(sunBase + 0.05), 0.68);
-    mb.addFace(
-      [v0, v1, v2, v3],
-      [
-        [0.5, 0],
-        [1, 0.5],
-        [0.5, 1],
-        [0, 0.5],
-      ]
-    );
-  }
-}
-
+/** Combined legacy helper kept for compatibility if anything imports buildTreeMeshData directly. */
 export function buildTreeMeshData(doc: TreeDocument): MeshData {
-  const p = doc.params;
-  const rand = mulberry32(Math.floor(p.seed) || 1042);
-  const mb = createMeshBuilder();
+  const { trunkMesh, leavesMesh } = buildTreeParts(doc);
+  return mergeMeshData(trunkMesh, leavesMesh);
+}
 
-  const trunkSegs = Math.max(4, Math.min(12, Math.round(p.trunkSegments)));
-  const radSegs = Math.max(5, Math.min(10, Math.round(p.radialSegments)));
-  const levels = Math.max(0, Math.min(3, Math.round(p.branchLevels)));
-  const isPine = p.species === 'pine_conifer';
-  const isWillow = p.species === 'willow_droop';
+export function getSampleLeafBlockId(species: TreeSpeciesId): string {
+  return `sample-leaf-${species}`;
+}
 
-  // 1. Main Trunk curve
-  const trunkPts: Vec3[] = [];
-  const trunkRadii: number[] = [];
-  const bendAngle = rand() * Math.PI * 2;
-  const bx = Math.cos(bendAngle);
-  const bz = Math.sin(bendAngle);
-  const trunkTopRatio = isPine ? 0.96 : 0.72;
-  const trunkH = p.height * trunkTopRatio;
+export function getSampleLeafBlockName(species: TreeSpeciesId): string {
+  const label = TREE_PRESETS.find((pr) => pr.id === species)?.label ?? species;
+  return `Daun Transparan (${label})`;
+}
 
-  for (let i = 0; i <= trunkSegs; i++) {
-    const t = i / trunkSegs;
-    const sway = Math.sin(t * Math.PI * 1.15) * p.bend * 0.65 * t;
-    const spiral = Math.sin(t * Math.PI * 2) * p.twist * 0.14 * t;
-    const x = bx * sway - bz * spiral;
-    const z = bz * sway + bx * spiral;
-    const y = t * trunkH;
-    const flare = t < 0.25 ? Math.pow(1 - t / 0.25, 2) * p.rootFlare * p.trunkRadius : 0;
-    const r = p.trunkRadius * (1 - t * (isPine ? 0.88 : 0.66)) + flare;
-    trunkPts.push([x, y, z]);
-    trunkRadii.push(r);
+/**
+ * Generates a built-in 512x512 RGBA PNG leaf sprig texture with a genuinely transparent
+ * background (alpha = 0), ready to plug into Image Texture [Color -> Base Color, Alpha -> Alpha].
+ */
+export function generateSampleLeafTextureDataUrl(
+  species: TreeSpeciesId,
+  colors?: {
+    barkDark?: string;
+    leafDark?: string;
+    leafMid?: string;
+    leafTip?: string;
   }
-  addBranchTube(mb, trunkPts, trunkRadii, radSegs, 0.22, 0.72, 3);
+): string {
+  if (typeof document === 'undefined') return '';
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
 
-  // 2. Sculpted root buttresses radiating at ground level
-  if (p.rootFlare > 0.2) {
-    const rootCount = isPine ? 4 : 5;
-    for (let i = 0; i < rootCount; i++) {
-      const ang = (i / rootCount) * Math.PI * 2 + (rand() - 0.5) * 0.45;
-      const dx = Math.cos(ang);
-      const dz = Math.sin(ang);
-      const reach = p.trunkRadius * (1.8 + p.rootFlare * 1.8 + rand() * 0.4);
-      const rPts: Vec3[] = [
-        [dx * p.trunkRadius * 0.45, p.trunkRadius * 0.9, dz * p.trunkRadius * 0.45],
-        [dx * reach * 0.55, p.trunkRadius * 0.34, dz * reach * 0.55],
-        [dx * reach, -0.04, dz * reach],
-      ];
-      const rRad = [p.trunkRadius * 0.42, p.trunkRadius * 0.26, p.trunkRadius * 0.08];
-      addBranchTube(mb, rPts, rRad, 5, 0.15, 0.38, 1);
-    }
-  }
+  const preset = TREE_PRESETS.find((pr) => pr.id === species) ?? TREE_PRESETS[0];
+  const stemColor = colors?.barkDark ?? preset.defaults.barkDark ?? '#4a3525';
+  const cDark = colors?.leafDark ?? preset.defaults.leafDark ?? '#2f5f29';
+  const cMid = colors?.leafMid ?? preset.defaults.leafMid ?? '#5fa33c';
+  const cTip = colors?.leafTip ?? preset.defaults.leafTip ?? '#a8da5d';
 
-  // Track foliage anchors generated at branch tips
-  const canopyTips: { pos: Vec3; scale: number; sun: number; droop?: boolean }[] = [];
+  // Ensure completely transparent background (RGBA alpha = 0)
+  ctx.clearRect(0, 0, size, size);
 
-  if (isPine) {
-    // Tiered drooping pine skirts around upper 72% of trunk
-    const tiers = Math.max(4, Math.min(8, Math.round(p.branchCount + 1)));
-    for (let t = 0; t < tiers; t++) {
-      const frac = t / Math.max(1, tiers - 1);
-      const yNorm = 0.28 + frac * 0.66;
-      const idxF = yNorm * trunkSegs;
-      const i0 = Math.min(trunkSegs - 1, Math.floor(idxF));
-      const f = idxF - i0;
-      const cx = trunkPts[i0][0] + (trunkPts[i0 + 1][0] - trunkPts[i0][0]) * f;
-      const cy = trunkPts[i0][1] + (trunkPts[i0 + 1][1] - trunkPts[i0][1]) * f;
-      const cz = trunkPts[i0][2] + (trunkPts[i0 + 1][2] - trunkPts[i0][2]) * f;
-      const tierRadius = p.leafSize * (2.15 - frac * 1.48) * (0.85 + p.leafDensity * 0.2);
-      const tierH = (p.height * 0.72) / tiers * 1.45;
-      addPineTier(
-        mb,
-        [cx, cy, cz],
-        Math.max(0.32, tierRadius),
-        Math.max(0.45, tierH),
-        tierRadius * 0.22,
-        12,
-        rand,
-        0.25 + frac * 0.62
-      );
-    }
-  } else {
-    // Recursive organic branching for Oak, Sakura, Birch, Willow
-    const spreadRad = (p.branchSpreadDeg * Math.PI) / 180;
+  const drawOvalLeaf = (
+    x: number,
+    y: number,
+    len: number,
+    wid: number,
+    angle: number,
+    tone: number,
+    serrated = false
+  ) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
 
-    const spawnBranch = (
-      start: Vec3,
-      dir: Vec3,
-      length: number,
-      radius: number,
-      level: number
-    ) => {
-      const segs = level === 1 ? 4 : 3;
-      const pts: Vec3[] = [start];
-      const rads: number[] = [radius];
-      let cur = start;
-      let d = norm3(dir);
-      const droopStep = isWillow ? -0.26 : p.species === 'sakura_blossom' ? 0.04 : 0.1;
-
-      for (let i = 1; i <= segs; i++) {
-        const u = i / segs;
-        d = norm3([
-          d[0] + (rand() - 0.5) * 0.25,
-          d[1] + droopStep * (isWillow ? u * 1.6 : 1 - u * 0.4),
-          d[2] + (rand() - 0.5) * 0.25,
-        ]);
-        cur = add3(cur, scale3(d, length / segs));
-        pts.push(cur);
-        rads.push(radius * (1 - u * 0.62));
-      }
-
-      addBranchTube(mb, pts, rads, level === 1 ? Math.max(5, radSegs - 1) : 5, 0.34, 0.76, 2);
-
-      const endPos = pts[pts.length - 1];
-      const endSun = clamp01((endPos[1] / Math.max(1, p.height)) * 0.85 + 0.12);
-
-      if (level >= levels) {
-        canopyTips.push({ pos: endPos, scale: 1.0, sun: endSun, droop: isWillow });
-        if (p.leafDensity >= 0.85) {
-          canopyTips.push({
-            pos: add3(pts[Math.max(1, pts.length - 2)], [
-              (rand() - 0.5) * 0.25,
-              0.12,
-              (rand() - 0.5) * 0.25,
-            ]),
-            scale: 0.78,
-            sun: clamp01(endSun - 0.16),
-            droop: isWillow,
-          });
-        }
-        return;
-      }
-
-      const subCount = level === 1 ? (p.branchCount >= 5 ? 3 : 2) : 2;
-      for (let c = 0; c < subCount; c++) {
-        const az = rand() * Math.PI * 2;
-        const spread = spreadRad * (0.55 + rand() * 0.35);
-        const childDir = norm3([
-          d[0] + Math.cos(az) * Math.sin(spread),
-          d[1] + p.branchUpward * 0.45 + (rand() - 0.4) * 0.25,
-          d[2] + Math.sin(az) * Math.sin(spread),
-        ]);
-        const anchorIdx = c === 0 ? pts.length - 1 : Math.max(1, pts.length - 2);
-        spawnBranch(pts[anchorIdx], childDir, length * (0.64 + rand() * 0.14), rads[anchorIdx] * 0.68, level + 1);
-      }
-    };
-
-    const primaryCount = Math.max(2, Math.min(8, Math.round(p.branchCount)));
-    const crownStartIdx = Math.max(2, Math.floor(trunkSegs * 0.48));
-    for (let i = 0; i < primaryCount; i++) {
-      const frac = i / Math.max(1, primaryCount - 1);
-      const tIdx = Math.min(
-        trunkSegs,
-        crownStartIdx + Math.round(frac * (trunkSegs - crownStartIdx))
-      );
-      const start = trunkPts[tIdx];
-      const baseR = trunkRadii[tIdx] * 0.72;
-      const az = (i / primaryCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
-      const tilt = spreadRad * (0.72 + (1 - frac) * 0.25);
-      const dir = norm3([
-        Math.cos(az) * Math.sin(tilt),
-        Math.cos(tilt) * 0.65 + p.branchUpward * 0.55,
-        Math.sin(az) * Math.sin(tilt),
-      ]);
-      const bLen = p.height * (0.38 + (1 - frac) * 0.16) * (0.85 + rand() * 0.25);
-      spawnBranch(start, dir, bLen, baseR, 1);
-    }
-
-    // Add a central crown leader branch/pad so the silhouette stays full and balanced
-    const apexPt = trunkPts[trunkPts.length - 1];
-    canopyTips.push({
-      pos: [apexPt[0], apexPt[1] + p.leafSize * 0.55, apexPt[2]],
-      scale: 1.22,
-      sun: 0.92,
-    });
-  }
-
-  // 3. Populate foliage geometry at all tip anchors
-  const puffMult = Math.max(1, Math.min(3, Math.round(p.leafDensity * 1.45)));
-  for (const tip of canopyTips) {
-    const baseR = p.leafSize * tip.scale;
-    if (p.leafStyle === 'cards' || tip.droop) {
-      const count = puffMult * (tip.droop ? 3 : 3);
-      for (let i = 0; i < count; i++) {
-        const jx = (rand() - 0.5) * baseR * 1.15;
-        const jy = tip.droop ? rand() * baseR * 0.35 : (rand() - 0.35) * baseR * 0.7;
-        const jz = (rand() - 0.5) * baseR * 1.15;
-        addLeafCardTuft(
-          mb,
-          [tip.pos[0] + jx, tip.pos[1] + jy, tip.pos[2] + jz],
-          baseR * (0.72 + rand() * 0.4),
-          rand,
-          tip.sun,
-          Boolean(tip.droop)
-        );
-      }
+    const grad = ctx.createLinearGradient(0, 0, 0, -len);
+    if (tone < 0.35) {
+      grad.addColorStop(0, cDark);
+      grad.addColorStop(0.65, cMid);
+      grad.addColorStop(1, cMid);
     } else {
-      // Painterly layered foliage puff cluster (like fantasy valley trees!)
-      addFoliageCluster(
-        mb,
-        tip.pos,
-        baseR * (0.95 + rand() * 0.25),
-        baseR * (0.68 + rand() * 0.16),
-        baseR * (0.95 + rand() * 0.25),
-        rand,
-        tip.sun,
-        6,
-        4
-      );
-      for (let k = 1; k < puffMult; k++) {
-        const ang = (k / puffMult) * Math.PI * 2 + rand() * 1.2;
-        const dist = baseR * (0.55 + rand() * 0.28);
-        const subScale = 0.58 + rand() * 0.25;
-        addFoliageCluster(
-          mb,
-          [
-            tip.pos[0] + Math.cos(ang) * dist,
-            tip.pos[1] + (rand() - 0.45) * baseR * 0.35,
-            tip.pos[2] + Math.sin(ang) * dist,
-          ],
-          baseR * subScale * 1.05,
-          baseR * subScale * 0.72,
-          baseR * subScale * 1.05,
-          rand,
-          clamp01(tip.sun + (rand() - 0.5) * 0.18),
-          6,
-          3
-        );
-      }
+      grad.addColorStop(0, cDark);
+      grad.addColorStop(0.42, cMid);
+      grad.addColorStop(1, cTip);
     }
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    if (serrated) {
+      // Painterly lobed/oak-like silhouette
+      ctx.bezierCurveTo(-wid * 0.9, -len * 0.14, -wid * 1.15, -len * 0.3, -wid * 0.72, -len * 0.42);
+      ctx.bezierCurveTo(-wid * 1.18, -len * 0.56, -wid * 0.9, -len * 0.78, -wid * 0.45, -len * 0.85);
+      ctx.quadraticCurveTo(-wid * 0.25, -len * 0.98, 0, -len);
+      ctx.quadraticCurveTo(wid * 0.25, -len * 0.98, wid * 0.45, -len * 0.85);
+      ctx.bezierCurveTo(wid * 0.9, -len * 0.78, wid * 1.18, -len * 0.56, wid * 0.72, -len * 0.42);
+      ctx.bezierCurveTo(wid * 1.15, -len * 0.3, wid * 0.9, -len * 0.14, 0, 0);
+    } else {
+      ctx.bezierCurveTo(-wid, -len * 0.26, -wid * 0.85, -len * 0.75, 0, -len);
+      ctx.bezierCurveTo(wid * 0.85, -len * 0.75, wid, -len * 0.26, 0, 0);
+    }
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Subtle crisp edge shadow for painterly readability
+    ctx.strokeStyle = 'rgba(18, 28, 16, 0.24)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Midrib vein
+    ctx.beginPath();
+    ctx.moveTo(0, -len * 0.04);
+    ctx.lineTo(0, -len * 0.84);
+    ctx.strokeStyle = 'rgba(255, 255, 230, 0.34)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Side veins
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(255, 255, 230, 0.22)';
+    for (let v = 1; v <= 3; v++) {
+      const vy = -len * (0.2 + v * 0.18);
+      const vw = wid * (0.58 - v * 0.11);
+      ctx.beginPath();
+      ctx.moveTo(0, vy);
+      ctx.lineTo(-vw, vy - len * 0.08);
+      ctx.moveTo(0, vy);
+      ctx.lineTo(vw, vy - len * 0.08);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+
+  const drawSakuraFlower = (x: number, y: number, r: number, rot: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    for (let p = 0; p < 5; p++) {
+      ctx.save();
+      ctx.rotate((p / 5) * Math.PI * 2);
+      const grad = ctx.createLinearGradient(0, 0, 0, -r);
+      grad.addColorStop(0, cDark);
+      grad.addColorStop(0.45, cMid);
+      grad.addColorStop(1, cTip);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(-r * 0.56, -r * 0.25, -r * 0.52, -r * 0.92, -r * 0.14, -r);
+      ctx.lineTo(0, -r * 0.84);
+      ctx.lineTo(r * 0.14, -r);
+      ctx.bezierCurveTo(r * 0.52, -r * 0.92, r * 0.56, -r * 0.25, 0, 0);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffe8a3';
+    ctx.fill();
+    ctx.restore();
+  };
+
+  if (species === 'pine_conifer') {
+    // Central woody twig
+    ctx.strokeStyle = stemColor;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(256, 496);
+    ctx.quadraticCurveTo(250, 310, 256, 120);
+    ctx.stroke();
+
+    // Layered pine needle fans radiating upward and outward
+    const needles = 86;
+    for (let i = 0; i < needles; i++) {
+      const t = i / (needles - 1);
+      const baseY = 445 - t * 315;
+      const side = i % 2 === 0 ? -1 : 1;
+      const spread = (0.35 + (1 - t) * 0.72) * side;
+      const len = 95 + (1 - t) * 65 + Math.sin(i * 1.9) * 18;
+      ctx.save();
+      ctx.translate(256, baseY);
+      ctx.rotate(spread);
+      const grad = ctx.createLinearGradient(0, 0, 0, -len);
+      grad.addColorStop(0, cDark);
+      grad.addColorStop(0.55, cMid);
+      grad.addColorStop(1, cTip);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 8.5 - t * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(side * 10, -len * 0.55, 0, -len);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else if (species === 'sakura_blossom') {
+    // Graceful branching twig
+    ctx.strokeStyle = stemColor;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.moveTo(256, 498);
+    ctx.quadraticCurveTo(232, 340, 272, 118);
+    ctx.stroke();
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(246, 360);
+    ctx.quadraticCurveTo(165, 290, 122, 232);
+    ctx.moveTo(256, 310);
+    ctx.quadraticCurveTo(342, 250, 392, 186);
+    ctx.stroke();
+
+    // Cluster of lush cherry blossoms
+    const blooms: [number, number, number, number][] = [
+      [148, 256, 62, 0.2],
+      [352, 210, 64, 0.6],
+      [212, 168, 70, 0.1],
+      [310, 134, 58, 0.85],
+      [256, 268, 78, 0.4],
+      [194, 348, 60, 0.35],
+      [326, 336, 62, 0.72],
+      [256, 98, 56, 0.5],
+      [120, 200, 48, 0.9],
+      [392, 278, 52, 0.15],
+    ];
+    for (const [bx, by, br, rot] of blooms) {
+      drawSakuraFlower(bx, by, br, rot);
+    }
+  } else if (species === 'willow_droop') {
+    // Hanging stem starts near bottom UV (v=0) which anchors at branch tip on drooping card
+    ctx.strokeStyle = stemColor;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(256, 498);
+    ctx.quadraticCurveTo(266, 270, 248, 26);
+    ctx.stroke();
+
+    const pairs = 8;
+    for (let i = 0; i < pairs; i++) {
+      const t = i / (pairs - 1);
+      const y = 468 - t * 392;
+      const len = 105 + Math.sin(t * Math.PI) * 52;
+      const wid = 24 - t * 5;
+      drawOvalLeaf(256, y, len, wid, -0.78 + t * 0.18, 0.25 + t * 0.65, false);
+      drawOvalLeaf(256, y - 10, len, wid, 0.78 - t * 0.18, 0.3 + t * 0.65, false);
+    }
+    drawOvalLeaf(248, 72, 92, 20, -0.05, 0.95, false);
+  } else {
+    // Oak / Birch painterly twig sprig with layered serrated or crisp leaves
+    const isOak = species === 'fantasy_oak';
+    ctx.strokeStyle = stemColor;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.moveTo(256, 500);
+    ctx.quadraticCurveTo(250, 320, 258, 128);
+    ctx.stroke();
+
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(253, 360);
+    ctx.lineTo(148, 290);
+    ctx.moveTo(255, 342);
+    ctx.lineTo(368, 274);
+    ctx.moveTo(256, 244);
+    ctx.lineTo(166, 178);
+    ctx.moveTo(257, 232);
+    ctx.lineTo(348, 168);
+    ctx.stroke();
+
+    // Back shadow leaves
+    drawOvalLeaf(192, 396, 152, isOak ? 68 : 62, -1.08, 0.12, isOak);
+    drawOvalLeaf(322, 386, 152, isOak ? 68 : 62, 1.05, 0.16, isOak);
+    drawOvalLeaf(158, 286, 146, isOak ? 64 : 58, -0.82, 0.28, isOak);
+    drawOvalLeaf(358, 274, 146, isOak ? 64 : 58, 0.8, 0.3, isOak);
+
+    // Mid bright leaves
+    drawOvalLeaf(184, 212, 138, isOak ? 62 : 56, -0.58, 0.62, isOak);
+    drawOvalLeaf(330, 200, 138, isOak ? 62 : 56, 0.56, 0.66, isOak);
+    drawOvalLeaf(244, 336, 122, isOak ? 58 : 52, -0.22, 0.5, isOak);
+    drawOvalLeaf(270, 322, 124, isOak ? 58 : 52, 0.28, 0.58, isOak);
+
+    // Sunlit crown tip leaf
+    drawOvalLeaf(256, 180, 146, isOak ? 66 : 58, 0.02, 0.96, isOak);
   }
 
-  return {
-    vertices: mb.vertices,
-    faces: mb.faces,
-    nextVertId: mb.nextVertId,
-    nextFaceId: mb.nextFaceId,
-  };
+  return canvas.toDataURL('image/png');
 }

@@ -20,6 +20,8 @@ interface AddonsPanelProps {
   selectedObject: SceneObject | undefined;
   activeObject: SceneObject | undefined;
   onCreateOrUpdateObject: (payload: AddonObjectPayload) => string;
+  onBatchCreateOrUpdateObjects?: (payloads: AddonObjectPayload[]) => string[];
+  onOpenGeometryNodes?: (objectId?: string) => void;
   onNotify: (message: string) => void;
   onSetGuidedStep: (step: AddonGuidedStep | null) => void;
 }
@@ -42,6 +44,8 @@ export const AddonsPanel: React.FC<AddonsPanelProps> = ({
   selectedObject,
   activeObject,
   onCreateOrUpdateObject,
+  onBatchCreateOrUpdateObjects,
+  onOpenGeometryNodes,
   onNotify,
   onSetGuidedStep,
 }) => {
@@ -61,6 +65,8 @@ export const AddonsPanel: React.FC<AddonsPanelProps> = ({
       selectedObject,
       activeObject,
       createOrUpdateObject: onCreateOrUpdateObject,
+      batchCreateOrUpdateObjects: onBatchCreateOrUpdateObjects,
+      openGeometryNodes: onOpenGeometryNodes,
       notify: onNotify,
       getSettings: <T = Record<string, unknown>>() => addonsState[id]?.settings as T | undefined,
       setSettings: <T = Record<string, unknown>>(next: T) => {
@@ -75,6 +81,8 @@ export const AddonsPanel: React.FC<AddonsPanelProps> = ({
     selectedObject,
     activeObject,
     onCreateOrUpdateObject,
+    onBatchCreateOrUpdateObjects,
+    onOpenGeometryNodes,
     onNotify,
     onUpdateAddonSettings,
     onSetGuidedStep,

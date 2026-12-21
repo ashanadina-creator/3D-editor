@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useSyncExternalStore } from 'react';
 
-export type DataBlockType = 'image' | 'material' | 'texture' | 'mesh' | 'nodeGroup' | 'terrain' | 'tree';
+export type DataBlockType = 'image' | 'material' | 'texture' | 'mesh' | 'nodeGroup' | 'geometryNodes' | 'terrain' | 'tree';
 export interface DataBlock<T = Record<string, unknown>> {
   id: string;
   name: string;

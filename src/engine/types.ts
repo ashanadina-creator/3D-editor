@@ -422,6 +422,116 @@ export interface MaterialLink {
   toSocket: string;
 }
 
+export type GeometrySocketKind = 'geometry' | 'curve' | 'points' | 'number' | 'vector';
+
+export type GeometryNodeType =
+  | 'groupInput'
+  | 'geoValue'
+  | 'geometryInput'
+  | 'curveLine'
+  | 'curveBend'
+  | 'rootButtress'
+  | 'recursiveBranches'
+  | 'curveToMesh'
+  | 'pineTiers'
+  | 'curveToPoints'
+  | 'distributeFoliage'
+  | 'joinGeometry'
+  | 'transformGeometry'
+  | 'geoMath'
+  | 'groupOutput';
+
+export interface GeometryNode {
+  id: string;
+  type: GeometryNodeType;
+  name: string;
+  /** Numeric scalar value for geoValue or fallback param. */
+  value?: number;
+  /** Seed for deterministic procedural nodes. */
+  seed?: number;
+  /** Spine/curve height. */
+  height?: number;
+  /** Curve segment count. */
+  segments?: number;
+  /** Base/trunk radius. */
+  radius?: number;
+  /** Tip taper ratio (0..1, 1 = no taper). */
+  tipRatio?: number;
+  /** Root flare amount (0..1.5). */
+  rootFlare?: number;
+  /** Bend strength for curveBend. */
+  bend?: number;
+  /** Twist strength for curveBend. */
+  twist?: number;
+  /** Root / branch / tier / sample count. */
+  count?: number;
+  /** Root reach multiplier relative to base radius. */
+  reach?: number;
+  /** Radial tube sides. */
+  radialSegments?: number;
+  /** Branching recursion depth (0..3). */
+  levels?: number;
+  /** Branch spread angle in degrees. */
+  spreadDeg?: number;
+  /** Branch upward bias (-0.5..1.2). */
+  upward?: number;
+  /** Branch droop per step (negative bends downward, e.g. willow). */
+  droop?: number;
+  /** Child branch length ratio (0.3..0.95). */
+  lengthRatio?: number;
+  /** Child branch radius ratio (0.3..0.95). */
+  radiusRatio?: number;
+  /** Separate overlapping tubes vs Boolean-cut + DP welded bridge collar. */
+  joinMode?: 'separate' | 'welded';
+  /** Cap bottom ring of primary tube. */
+  capBottom?: boolean;
+  /** Foliage style: organic sculpted puffs or full-UV [0..1] rectangular leaf cards. */
+  leafStyle?: 'clusters' | 'cards';
+  /** Foliage density multiplier (0.2..2.5). */
+  density?: number;
+  /** Foliage cluster/card size multiplier. */
+  size?: number;
+  /** Add extra mid-branch foliage puff when density >= threshold. */
+  extraDensityThreshold?: number;
+  /** Add a top crown foliage anchor. */
+  includeTip?: boolean;
+  /** Pine tier output start/end fractions along spine. */
+  startT?: number;
+  endT?: number;
+  /** Curve-to-points radial ring offset & count. */
+  radialOffset?: number;
+  radialCount?: number;
+  /** Whether distributed leaf cards droop downward (willow). */
+  droopCards?: boolean;
+  /** Transform node vector parameters. */
+  location?: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  /** Math node operation. */
+  operation?: 'add' | 'subtract' | 'multiply' | 'divide';
+  /** Optional secondary scalar value for math node. */
+  valueB?: number;
+  /** Species hint used by pine/willow defaults (purely optional). */
+  speciesHint?: string;
+}
+
+export interface GeometryLink {
+  id: string;
+  fromNodeId: string;
+  fromSocket: string;
+  toNodeId: string;
+  toSocket: string;
+}
+
+export interface GeometryNodeGraphData {
+  nodes: GeometryNode[];
+  links: GeometryLink[];
+  /** Optional source metadata (e.g. 'tree') for add-on interop. */
+  sourceAddonId?: string;
+  /** Optional label for display in Data-Blocks. */
+  label?: string;
+}
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -432,6 +542,12 @@ export interface SceneObject {
   metalness: number;
   materialNodes?: MaterialNode[];
   materialLinks?: MaterialLink[];
+  geometryNodes?: GeometryNode[];
+  geometryLinks?: GeometryLink[];
+  /** Shared 'geometryNodes' Data-Block ID so Batang & Daun (or instances) update together. */
+  geometryNodeBlockId?: string;
+  /** Which Group Output socket this object reads from ('primary' = Geometry, 'secondary' = Secondary). */
+  geometryOutputRole?: 'primary' | 'secondary';
   opacity?: number;
   alphaMaskDataUrl?: string;
   bumpMapDataUrl?: string;

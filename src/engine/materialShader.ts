@@ -472,16 +472,23 @@ export function compileMaterialNodeShader(object: SceneObject): CompiledMaterial
       const fac = emitVar('float', `matFbm3(${p} * ${scl}, ${det})`);
       result = expected === 'float' ? fac : emitVar('vec3', `vec3(${fac})`);
     } else if (node.type === 'waveTexture') {
+      const vecKind = resolveVectorSourceKind(node.id, 'vector');
       const p = evalVector(node.id, 'vector', 'vMatObjPos');
       const scl = registerFloat(getUniformName('ws', node), node.scaleValue ?? 12);
       const dist = registerFloat(getUniformName('wd', node), node.distortion ?? 2.4);
       const dir = waveDirInt(node.waveDirection);
-      topologySig.push(`wd:${dir}`);
+      const wrapCyl = vecKind === 'uv' && dir === 1;
+      topologySig.push(`wd:${dir}:${wrapCyl ? 'c' : 'p'}`);
       const axisExpr =
         dir === 1 ? `${p}.x` : dir === 2 ? `${p}.z` : dir === 3 ? `(${p}.x + ${p}.y + ${p}.z) * 0.57` : `${p}.y`;
+      // When wrapping UVs around a cylindrical branch (u in 0..1), sample noise on a circle
+      // in (cos, sin) so the bark distortion matches seamlessly at the u=0 / u=1 seam.
+      const noisePos = wrapCyl
+        ? `vec3(cos(${p}.x * 6.2831853) * 0.85, sin(${p}.x * 6.2831853) * 0.85, ${p}.y * 1.45)`
+        : `${p} * 2.1`;
       const fac = emitVar(
         'float',
-        `sin(${axisExpr} * ${scl} + matFbm3(${p} * 2.1, 2.0) * ${dist}) * 0.5 + 0.5`
+        `sin(${axisExpr} * ${scl} + matFbm3(${noisePos}, 2.0) * ${dist}) * 0.5 + 0.5`
       );
       result = expected === 'float' ? fac : emitVar('vec3', `vec3(${fac})`);
     } else if (node.type === 'mapRange') {

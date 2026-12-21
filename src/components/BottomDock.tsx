@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Film,
+  GitBranch,
   GitCompareArrows,
   Image,
   Layers,
@@ -66,6 +67,8 @@ interface BottomDockProps {
   activeDrawer: DrawerTab | null;
   materialWorkspaceOpen: boolean;
   onOpenMaterialWorkspace: () => void;
+  geometryWorkspaceOpen?: boolean;
+  onOpenGeometryWorkspace?: () => void;
   activeModifierCount: number;
   armatureCount: number;
   animTrackCount: number;
@@ -152,6 +155,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   activeDrawer,
   materialWorkspaceOpen,
   onOpenMaterialWorkspace,
+  geometryWorkspaceOpen = false,
+  onOpenGeometryWorkspace,
   activeModifierCount,
   armatureCount,
   animTrackCount,
@@ -1338,6 +1343,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   icon: <Brush className="w-3.5 h-3.5 shrink-0" />,
                 },
                 { id: 'material', label: 'Material', icon: <Palette className="w-3.5 h-3.5 shrink-0" /> },
+                { id: 'geonodes', label: 'Geo Nodes', icon: <GitBranch className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'scene', label: 'Scene', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
                 {
                   id: 'addons',
@@ -1345,10 +1351,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   icon: <Puzzle className="w-3.5 h-3.5 shrink-0" />,
                 },
                 { id: 'vertex', label: 'Vertex Groups', icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
-              ] as { id: DrawerTab | 'vertex'; label: string; icon: React.ReactNode }[]
+              ] as { id: DrawerTab | 'vertex' | 'geonodes'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
               const isOpen = tab.id === 'vertex'
                 ? openToolSettings === 'vertex'
+                : tab.id === 'geonodes'
+                ? geometryWorkspaceOpen
                 : activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
               return (
                 <button
@@ -1360,6 +1368,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       onCloseDrawer();
                     } else if (tab.id === 'material') {
                       onOpenMaterialWorkspace();
+                    } else if (tab.id === 'geonodes') {
+                      onOpenGeometryWorkspace?.();
                     } else {
                       onToggleDrawer(tab.id);
                     }

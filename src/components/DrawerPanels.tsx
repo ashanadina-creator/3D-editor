@@ -139,6 +139,8 @@ interface DrawerPanelsProps {
   onToggleAddon: (addonId: string, enabled: boolean) => void;
   onUpdateAddonSettings: (addonId: string, settings: Record<string, unknown>) => void;
   onAddonCreateOrUpdateObject: (payload: AddonObjectPayload) => string;
+  onAddonBatchCreateOrUpdateObjects?: (payloads: AddonObjectPayload[]) => string[];
+  onOpenGeometryNodes?: (objectId?: string) => void;
   onAddonNotify: (message: string) => void;
   onSetAddonGuidedStep: (step: AddonGuidedStep | null) => void;
 }
@@ -255,6 +257,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onToggleAddon,
   onUpdateAddonSettings,
   onAddonCreateOrUpdateObject,
+  onAddonBatchCreateOrUpdateObjects,
+  onOpenGeometryNodes,
   onAddonNotify,
   onSetAddonGuidedStep,
 }) => {
@@ -1609,6 +1613,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           selectedObject={activeObject}
           activeObject={fallbackActiveObject}
           onCreateOrUpdateObject={onAddonCreateOrUpdateObject}
+          onBatchCreateOrUpdateObjects={onAddonBatchCreateOrUpdateObjects}
+          onOpenGeometryNodes={onOpenGeometryNodes}
           onNotify={onAddonNotify}
           onSetGuidedStep={onSetAddonGuidedStep}
         />

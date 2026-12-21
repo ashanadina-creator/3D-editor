@@ -1,22 +1,38 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Database,
+  GitBranch,
+  Image as ImageIcon,
   Plus,
   RefreshCw,
   Shuffle,
+  Sparkles,
   Trash2,
   TreePine,
+  Upload,
 } from 'lucide-react';
 import { AnimatableColor, AnimatableSlider } from '../../components/AnimatableValue';
-import { useDataBlockActions, useDataBlocks } from '../../engine/dataBlocks';
-import { createTreeMaterialGraph } from '../../engine/materialGraph';
-import { EditorAddonContext } from '../types';
+import { useDataBlockActions, useDataBlocks, useImageDataBlocks } from '../../engine/dataBlocks';
 import {
-  buildTreeMeshData,
+  createTreeGeometryNodeGraph,
+  evaluateGeometryNodeGraph,
+} from '../../engine/geometryNodes';
+import {
+  createBarkMaterialGraph,
+  createLeafCutoutMaterialGraph,
+  createLeafProceduralMaterialGraph,
+} from '../../engine/materialGraph';
+import { AddonObjectPayload, EditorAddonContext } from '../types';
+import {
   createPresetTreeDoc,
+  generateSampleLeafTextureDataUrl,
+  getSampleLeafBlockId,
+  getSampleLeafBlockName,
   normalizeTreeDoc,
   TREE_PRESETS,
+  TreeBranchJoinMode,
   TreeDocument,
+  TreeLeafMaterialMode,
   TreeLeafStyle,
   TreeParams,
   TreeSpeciesId,
@@ -26,9 +42,20 @@ interface TreeGeneratorPanelProps {
   ctx: EditorAddonContext;
 }
 
+const CHECKER_STYLE: React.CSSProperties = {
+  backgroundImage:
+    'linear-gradient(45deg, #273040 25%, transparent 25%), linear-gradient(-45deg, #273040 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #273040 75%), linear-gradient(-45deg, transparent 75%, #273040 75%)',
+  backgroundSize: '12px 12px',
+  backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0px',
+  backgroundColor: '#171c26',
+};
+
 export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) => {
   const dataBlockActions = useDataBlockActions();
   const allBlocks = useDataBlocks();
+  const [imageBlocks] = useImageDataBlocks();
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
   const savedTreeBlocks = useMemo(
     () => allBlocks.filter((b) => b.type === 'tree'),
     [allBlocks]
@@ -60,6 +87,50 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
     }));
   }, []);
 
+  /**
+   * Generates or updates the species' built-in 512x512 transparent RGBA PNG leaf sprig
+   * in a deterministic Image Data-Block (no duplicate spam on repeated clicks).
+   */
+  const ensureSampleLeafImage = useCallback(
+    async (
+      species: TreeSpeciesId,
+      colors?: {
+        barkDark?: string;
+        leafDark?: string;
+        leafMid?: string;
+        leafTip?: string;
+      },
+      forceRegenerate = false
+    ): Promise<{ id: string; name: string; dataUrl: string } | null> => {
+      const id = getSampleLeafBlockId(species);
+      const name = getSampleLeafBlockName(species);
+      const existing = imageBlocks.find((img) => img.id === id);
+      if (existing?.dataUrl && !forceRegenerate) {
+        return { id: existing.id, name: existing.name, dataUrl: existing.dataUrl };
+      }
+      const dataUrl = generateSampleLeafTextureDataUrl(species, colors);
+      if (!dataUrl) return null;
+      await dataBlockActions.upsert({
+        id,
+        name,
+        type: 'image',
+        data: { dataUrl, width: 512, height: 512 },
+      });
+      return { id, name, dataUrl };
+    },
+    [dataBlockActions, imageBlocks]
+  );
+
+  const selectedLeafImage = useMemo(() => {
+    const id = doc.params.leafImageBlockId;
+    if (id) {
+      const found = imageBlocks.find((img) => img.id === id);
+      if (found) return found;
+    }
+    const sampleId = getSampleLeafBlockId(doc.params.species);
+    return imageBlocks.find((img) => img.id === sampleId) ?? null;
+  }, [doc.params.leafImageBlockId, doc.params.species, imageBlocks]);
+
   const handleLoadPreset = useCallback(
     (species: TreeSpeciesId) => {
       setDoc((prev) => {
@@ -67,6 +138,20 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         return {
           ...next,
           linkedObjectId: prev.linkedObjectId,
+          linkedLeavesObjectId: prev.linkedLeavesObjectId,
+          params: {
+            ...next.params,
+            leafMaterialMode: prev.params.leafMaterialMode,
+            branchJoinMode: prev.params.branchJoinMode,
+            leafImageBlockId:
+              prev.params.leafMaterialMode === 'imageCutout'
+                ? getSampleLeafBlockId(species)
+                : prev.params.leafImageBlockId,
+            leafStyle:
+              prev.params.leafMaterialMode === 'imageCutout'
+                ? 'cards'
+                : next.params.leafStyle,
+          },
         };
       });
       const label = TREE_PRESETS.find((p) => p.id === species)?.label ?? species;
@@ -86,67 +171,274 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
     }));
   }, []);
 
+  const handleSetLeafMaterialMode = useCallback(
+    async (mode: TreeLeafMaterialMode) => {
+      const cur = docRef.current;
+      if (mode === 'imageCutout') {
+        const sample = await ensureSampleLeafImage(cur.params.species, {
+          barkDark: cur.params.barkDark,
+          leafDark: cur.params.leafDark,
+          leafMid: cur.params.leafMid,
+          leafTip: cur.params.leafTip,
+        });
+        setDoc((prev) => ({
+          ...prev,
+          params: {
+            ...prev.params,
+            leafMaterialMode: 'imageCutout',
+            leafStyle: 'cards',
+            leafImageBlockId: sample?.id ?? prev.params.leafImageBlockId,
+          },
+        }));
+        if (sample) {
+          ctx.notify(`Contoh PNG transparan "${sample.name}" siap dipakai`);
+        }
+      } else {
+        updateParam('leafMaterialMode', 'procedural');
+      }
+    },
+    [ctx, ensureSampleLeafImage, updateParam]
+  );
+
+  const handleRegenerateSampleLeaf = useCallback(async () => {
+    const cur = docRef.current;
+    const sample = await ensureSampleLeafImage(
+      cur.params.species,
+      {
+        barkDark: cur.params.barkDark,
+        leafDark: cur.params.leafDark,
+        leafMid: cur.params.leafMid,
+        leafTip: cur.params.leafTip,
+      },
+      true
+    );
+    if (sample) {
+      setDoc((prev) => ({
+        ...prev,
+        params: {
+          ...prev.params,
+          leafMaterialMode: 'imageCutout',
+          leafStyle: 'cards',
+          leafImageBlockId: sample.id,
+        },
+      }));
+      ctx.notify(`Tekstur daun transparan "${sample.name}" diperbarui`);
+    }
+  }, [ctx, ensureSampleLeafImage]);
+
+  const handleUploadLeafPng = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        const img = new Image();
+        img.onload = () => {
+          const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'Daun Custom';
+          const blockId = `leaf-upload-${Date.now()}`;
+          void dataBlockActions
+            .upsert({
+              id: blockId,
+              name: cleanName,
+              type: 'image',
+              data: {
+                dataUrl,
+                width: img.naturalWidth || 512,
+                height: img.naturalHeight || 512,
+              },
+            })
+            .then(() => {
+              setDoc((prev) => ({
+                ...prev,
+                params: {
+                  ...prev.params,
+                  leafMaterialMode: 'imageCutout',
+                  leafStyle: 'cards',
+                  leafImageBlockId: blockId,
+                },
+              }));
+              ctx.notify(`PNG daun "${cleanName}" ditambahkan ke Data-Blocks`);
+            });
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    },
+    [ctx, dataBlockActions]
+  );
+
   const commitTreeToScene = useCallback(
-    (mode: 'new' | 'update', resetMaterial = false) => {
-      const current = docRef.current;
-      const mesh = buildTreeMeshData(current);
+    async (
+      mode: 'new' | 'update',
+      resetMaterial = false,
+      overrideLeafMode?: TreeLeafMaterialMode
+    ) => {
+      const currentRaw = docRef.current;
+      const leafMode = overrideLeafMode ?? currentRaw.params.leafMaterialMode;
+      const current: TreeDocument = overrideLeafMode
+        ? {
+            ...currentRaw,
+            params: {
+              ...currentRaw.params,
+              leafMaterialMode: overrideLeafMode,
+              leafStyle:
+                overrideLeafMode === 'imageCutout' ? 'cards' : currentRaw.params.leafStyle,
+            },
+          }
+        : currentRaw;
 
-      const linkedExists =
-        mode === 'update' &&
-        current.linkedObjectId &&
-        ctx.objects.some((o) => o.id === current.linkedObjectId);
-
-      const targetId =
-        linkedExists
-          ? current.linkedObjectId
-          : mode === 'update' && ctx.selectedObject?.name.toLowerCase().includes('tree')
-          ? ctx.selectedObject.id
-          : undefined;
-
-      const attachGraph = !targetId || resetMaterial;
-      const materialGraph = attachGraph
-        ? createTreeMaterialGraph({
+      // Resolve leaf transparent PNG image when using imageCutout mode
+      let leafImage: { id: string; name: string; dataUrl: string } | null = null;
+      if (leafMode === 'imageCutout') {
+        const chosen = current.params.leafImageBlockId
+          ? imageBlocks.find((img) => img.id === current.params.leafImageBlockId)
+          : null;
+        if (chosen?.dataUrl) {
+          leafImage = { id: chosen.id, name: chosen.name, dataUrl: chosen.dataUrl };
+        } else {
+          leafImage = await ensureSampleLeafImage(current.params.species, {
             barkDark: current.params.barkDark,
-            barkLight: current.params.barkLight,
             leafDark: current.params.leafDark,
             leafMid: current.params.leafMid,
             leafTip: current.params.leafTip,
+          });
+        }
+      }
+
+      const geoGraph = createTreeGeometryNodeGraph(current.params);
+      const geoBlockId = mode === 'update' && current.linkedObjectId
+        ? ctx.objects.find((o) => o.id === current.linkedObjectId)?.geometryNodeBlockId || `geonodes-${current.id}`
+        : `geonodes-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const evaluated = evaluateGeometryNodeGraph(geoGraph.nodes, geoGraph.links);
+      const trunkMesh = evaluated.primary;
+      const leavesMesh = evaluated.secondary;
+
+      await dataBlockActions.upsert({
+        id: geoBlockId,
+        name: `${current.name} (Nodes)`,
+        type: 'geometryNodes',
+        data: { ...geoGraph, label: `${current.name} (Nodes)` },
+      });
+
+      const trunkExists =
+        mode === 'update' &&
+        current.linkedObjectId &&
+        ctx.objects.some((o) => o.id === current.linkedObjectId);
+      const leavesExists =
+        mode === 'update' &&
+        current.linkedLeavesObjectId &&
+        ctx.objects.some((o) => o.id === current.linkedLeavesObjectId);
+
+      const trunkTargetId = trunkExists ? current.linkedObjectId : undefined;
+      const leavesTargetId = leavesExists ? current.linkedLeavesObjectId : undefined;
+
+      const attachTrunkGraph = !trunkTargetId || resetMaterial;
+      const attachLeavesGraph = !leavesTargetId || resetMaterial || Boolean(overrideLeafMode);
+
+      const barkGraph = attachTrunkGraph
+        ? createBarkMaterialGraph({
+            barkDark: current.params.barkDark,
+            barkLight: current.params.barkLight,
           })
         : undefined;
 
-      const createdId = ctx.createOrUpdateObject({
-        targetObjectId: targetId,
-        name: targetId
-          ? ctx.objects.find((o) => o.id === targetId)?.name || current.name
-          : current.name,
-        mesh,
-        color: '#ffffff',
-        roughness: 0.84,
+      const leavesGraph = attachLeavesGraph
+        ? leafMode === 'imageCutout' && leafImage
+          ? createLeafCutoutMaterialGraph({
+              imageBlockId: leafImage.id,
+              imageName: leafImage.name,
+              imageDataUrl: leafImage.dataUrl,
+            })
+          : createLeafProceduralMaterialGraph({
+              leafDark: current.params.leafDark,
+              leafMid: current.params.leafMid,
+              leafTip: current.params.leafTip,
+            })
+        : undefined;
+
+      const trunkPayload: AddonObjectPayload = {
+        targetObjectId: trunkTargetId,
+        name: trunkTargetId
+          ? ctx.objects.find((o) => o.id === trunkTargetId)?.name || `${current.name} · Batang`
+          : `${current.name} · Batang`,
+        mesh: trunkMesh,
+        color: current.params.barkLight,
+        roughness: 0.9,
         metalness: 0,
         smoothShading: false,
         textureDataUrl: undefined,
-        ...(materialGraph
+        ...(barkGraph
           ? {
-              materialNodes: materialGraph.materialNodes,
-              materialLinks: materialGraph.materialLinks,
+              materialNodes: barkGraph.materialNodes,
+              materialLinks: barkGraph.materialLinks,
             }
           : {}),
+        geometryNodes: geoGraph.nodes,
+        geometryLinks: geoGraph.links,
+        geometryNodeBlockId: geoBlockId,
+        geometryOutputRole: 'primary',
+        selectAfter: false,
+      };
+
+      const leavesPayload: AddonObjectPayload = {
+        targetObjectId: leavesTargetId,
+        name: leavesTargetId
+          ? ctx.objects.find((o) => o.id === leavesTargetId)?.name || `${current.name} · Daun`
+          : `${current.name} · Daun`,
+        mesh: leavesMesh,
+        color: leafMode === 'imageCutout' ? '#ffffff' : current.params.leafMid,
+        roughness: leafMode === 'imageCutout' ? 0.72 : 0.78,
+        metalness: 0,
+        smoothShading: false,
+        textureDataUrl: undefined,
+        ...(leavesGraph
+          ? {
+              materialNodes: leavesGraph.materialNodes,
+              materialLinks: leavesGraph.materialLinks,
+            }
+          : {}),
+        geometryNodes: geoGraph.nodes,
+        geometryLinks: geoGraph.links,
+        geometryNodeBlockId: geoBlockId,
+        geometryOutputRole: 'secondary',
         selectAfter: true,
-        toastMessage: targetId
-          ? resetMaterial
-            ? `Pohon & Material "${current.name}" diperbarui`
-            : `Mesh pohon "${current.name}" diperbarui`
-          : `Pohon "${current.name}" ditambahkan ke scene`,
-      });
+        toastMessage:
+          trunkTargetId || leavesTargetId
+            ? resetMaterial || overrideLeafMode
+              ? `Pohon & Material "${current.name}" diperbarui (Batang + Daun terpisah)`
+              : `Mesh pohon "${current.name}" diperbarui`
+            : leafMode === 'imageCutout'
+            ? `Pohon "${current.name}" dibuat dengan daun PNG transparan`
+            : `Pohon "${current.name}" dibuat (Batang & Daun terpisah)`,
+      };
+
+      let trunkId: string;
+      let leavesId: string;
+      if (ctx.batchCreateOrUpdateObjects) {
+        const ids = ctx.batchCreateOrUpdateObjects([trunkPayload, leavesPayload]);
+        trunkId = ids[0];
+        leavesId = ids[1];
+      } else {
+        trunkId = ctx.createOrUpdateObject(trunkPayload);
+        leavesId = ctx.createOrUpdateObject(leavesPayload);
+      }
 
       const updatedDoc: TreeDocument = {
         ...current,
-        linkedObjectId: createdId,
+        linkedObjectId: trunkId,
+        linkedLeavesObjectId: leavesId,
+        params: {
+          ...current.params,
+          ...(leafImage ? { leafImageBlockId: leafImage.id } : {}),
+        },
       };
       setDoc(updatedDoc);
       ctx.setSettings({ activeTree: updatedDoc });
     },
-    [ctx]
+    [ctx, dataBlockActions, ensureSampleLeafImage, imageBlocks]
   );
 
   const handleSaveDataBlock = useCallback(async () => {
@@ -173,12 +465,25 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
 
   const p = doc.params;
   const animPrefix = `addon:tree:${doc.id}`;
-  const hasLinked = Boolean(
+  const hasLinkedTrunk = Boolean(
     doc.linkedObjectId && ctx.objects.some((o) => o.id === doc.linkedObjectId)
   );
+  const hasLinkedLeaves = Boolean(
+    doc.linkedLeavesObjectId && ctx.objects.some((o) => o.id === doc.linkedLeavesObjectId)
+  );
+  const hasLinked = hasLinkedTrunk || hasLinkedLeaves;
 
   return (
     <div className="space-y-3">
+      {/* Hidden PNG file picker */}
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="image/png,image/webp,image/*"
+        onChange={handleUploadLeafPng}
+        className="hidden"
+      />
+
       {/* Header + species title */}
       <div className="flex items-center gap-2">
         <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 flex items-center justify-center shrink-0">
@@ -239,7 +544,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
           [
             { id: 'shape', label: 'Batang' },
             { id: 'foliage', label: 'Cabang/Daun' },
-            { id: 'style', label: 'Warna' },
+            { id: 'style', label: 'Material' },
             { id: 'blocks', label: `Preset (${savedTreeBlocks.length})` },
           ] as const
         ).map((tab) => (
@@ -261,6 +566,30 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
       {/* Tab content */}
       {subTab === 'shape' && (
         <div className="rounded-xl border border-white/10 bg-[#1a202a] p-3 space-y-2.5">
+          <div className="space-y-1">
+            <span className="text-[10px] font-medium text-slate-400">Sambungan Batang & Cabang</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { id: 'separate', label: 'Terpisah' },
+                  { id: 'welded', label: 'Terhubung (Boolean)' },
+                ] as { id: TreeBranchJoinMode; label: string }[]
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => updateParam('branchJoinMode', mode.id)}
+                  className={`min-h-[32px] rounded-lg border text-[10px] font-semibold transition-colors ${
+                    p.branchJoinMode === mode.id
+                      ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100'
+                      : 'bg-[#121720] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <AnimatableSlider
             id={`${animPrefix}.height`}
             label="Tinggi"
@@ -334,7 +663,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
 
       {subTab === 'foliage' && (
         <div className="rounded-xl border border-white/10 bg-[#1a202a] p-3 space-y-2.5">
-          {p.species !== 'pine_conifer' && (
+          {p.species !== 'pine_conifer' && p.leafMaterialMode !== 'imageCutout' && (
             <div className="grid grid-cols-2 gap-1.5 pb-1">
               {(
                 [
@@ -356,6 +685,12 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
                 </button>
               ))}
             </div>
+          )}
+
+          {p.leafMaterialMode === 'imageCutout' && (
+            <p className="text-[10px] text-emerald-200/90 bg-emerald-500/10 border border-emerald-400/25 rounded-lg px-2.5 py-1.5 leading-snug">
+              Mode <span className="font-semibold">PNG Transparan</span> aktif — daun otomatis menggunakan kartu UV penuh agar tekstur daun terpotong rapi sesuai alpha channel.
+            </p>
           )}
 
           {p.species !== 'pine_conifer' && (
@@ -437,10 +772,105 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
       )}
 
       {subTab === 'style' && (
-        <div className="rounded-xl border border-white/10 bg-[#1a202a] p-3 space-y-2">
+        <div className="rounded-xl border border-white/10 bg-[#1a202a] p-3 space-y-2.5">
           <p className="text-[10px] text-slate-400 leading-snug">
-            Batang dan daun diwarnai otomatis lewat <span className="text-emerald-300 font-semibold">Material Nodes</span> (tanpa membuat gambar PNG baru).
+            <span className="text-amber-200 font-semibold">Batang</span> dan{' '}
+            <span className="text-emerald-300 font-semibold">Daun</span> kini dipisah menjadi 2 objek berbeda agar masing-masing punya Material Nodes sendiri.
           </p>
+
+          {/* Leaf Material Mode switch */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleSetLeafMaterialMode('procedural')}
+              className={`min-h-[34px] rounded-lg border text-[10px] font-semibold flex items-center justify-center gap-1 ${
+                p.leafMaterialMode === 'procedural'
+                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100'
+                  : 'bg-[#121720] border-white/10 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              Procedural
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSetLeafMaterialMode('imageCutout')}
+              className={`min-h-[34px] rounded-lg border text-[10px] font-semibold flex items-center justify-center gap-1 ${
+                p.leafMaterialMode === 'imageCutout'
+                  ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100'
+                  : 'bg-[#121720] border-white/10 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <ImageIcon className="w-3 h-3" />
+              PNG Transparan
+            </button>
+          </div>
+
+          {p.leafMaterialMode === 'imageCutout' && (
+            <div className="rounded-xl border border-emerald-400/25 bg-[#121822] p-2.5 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-16 h-16 rounded-lg border border-white/15 overflow-hidden shrink-0 flex items-center justify-center"
+                  style={CHECKER_STYLE}
+                >
+                  {selectedLeafImage?.dataUrl ? (
+                    <img
+                      src={selectedLeafImage.dataUrl}
+                      alt={selectedLeafImage.name}
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <ImageIcon className="w-5 h-5 text-slate-500" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[10px] font-semibold text-slate-100 truncate">
+                    {selectedLeafImage?.name ?? getSampleLeafBlockName(p.species)}
+                  </div>
+                  <p className="text-[9px] text-slate-400 leading-tight">
+                    Background transparan (RGBA Alpha) terhubung ke{' '}
+                    <span className="text-emerald-300">Principled BSDF · Alpha</span>.
+                  </p>
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleRegenerateSampleLeaf()}
+                      className="min-h-[26px] px-2 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-100 text-[9px] font-semibold"
+                    >
+                      Contoh Warna Ini
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => uploadInputRef.current?.click()}
+                      className="min-h-[26px] px-2 rounded bg-[#232b38] hover:bg-[#2d3748] border border-white/10 text-slate-200 text-[9px] font-semibold flex items-center gap-1"
+                    >
+                      <Upload className="w-2.5 h-2.5" />
+                      Upload PNG
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {imageBlocks.length > 0 && (
+                <select
+                  aria-label="Pilih tekstur daun"
+                  value={selectedLeafImage?.id ?? ''}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (id) updateParam('leafImageBlockId', id);
+                  }}
+                  className="w-full min-h-[32px] rounded-lg bg-[#19202b] border border-white/10 px-2 text-[10px] text-slate-200"
+                >
+                  {imageBlocks.map((img) => (
+                    <option key={img.id} value={img.id}>
+                      {img.name} ({img.width}×{img.height})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
           <AnimatableColor
             id={`${animPrefix}.barkDark`}
             label="Batang Gelap"
@@ -479,10 +909,10 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
           {hasLinked && (
             <button
               type="button"
-              onClick={() => commitTreeToScene('update', true)}
+              onClick={() => void commitTreeToScene('update', true)}
               className="w-full min-h-[34px] mt-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-100 text-[10px] font-semibold"
             >
-              Terapkan Ulang Warna ke Material Node
+              Terapkan Ulang Material ke Batang & Daun
             </button>
           )}
         </div>
@@ -533,12 +963,34 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         </div>
       )}
 
+      {/* One-tap transparent leaf PNG sample button */}
+      <button
+        type="button"
+        onClick={() => void commitTreeToScene(hasLinked ? 'update' : 'new', true, 'imageCutout')}
+        className="w-full min-h-[36px] rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-teal-100 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+      >
+        <ImageIcon className="w-3.5 h-3.5" />
+        Pasang Contoh Daun Transparan (PNG)
+      </button>
+
+      {/* Open tree directly in the general Geometry Node Editor */}
+      {hasLinked && ctx.openGeometryNodes && (
+        <button
+          type="button"
+          onClick={() => ctx.openGeometryNodes?.(doc.linkedObjectId || doc.linkedLeavesObjectId)}
+          className="w-full min-h-[36px] rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-100 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+        >
+          <GitBranch className="w-3.5 h-3.5" />
+          Fine-tune di Geometry Nodes
+        </button>
+      )}
+
       {/* Action buttons */}
       <div className="flex gap-2">
         {hasLinked && (
           <button
             type="button"
-            onClick={() => commitTreeToScene('update', false)}
+            onClick={() => void commitTreeToScene('update', false)}
             className="flex-1 min-h-[40px] rounded-xl bg-[#252d3b] hover:bg-[#303a4c] border border-white/10 text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5 text-emerald-300" />
@@ -547,7 +999,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
         )}
         <button
           type="button"
-          onClick={() => commitTreeToScene('new', true)}
+          onClick={() => void commitTreeToScene('new', true)}
           className="flex-1 min-h-[40px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5"
         >
           <Plus className="w-4 h-4" />

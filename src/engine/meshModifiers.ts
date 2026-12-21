@@ -311,7 +311,7 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
       }
     }
 
-    outVertices.push({ id: v.id, pos: newPos });
+    outVertices.push({ id: v.id, pos: newPos, ...(v.attrs ? { attrs: v.attrs } : {}) });
   }
 
   for (const [ek, id] of edgeVertIds.entries()) {

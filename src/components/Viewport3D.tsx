@@ -3464,12 +3464,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           applyTextureProjection(displayBuilt.solidGeo, materialGraph.uvMapping);
         }
         const textureLoader = new THREE.TextureLoader();
-        const nodeColorTexture = materialGraph.map ? textureLoader.load(materialGraph.map) : null;
+        const nodeColorTexture = materialGraph.map
+          ? textureLoader.load(materialGraph.map, () => {
+              rt.requestRender();
+            })
+          : null;
         if (nodeColorTexture) {
           nodeColorTexture.colorSpace = THREE.SRGBColorSpace;
           applyTextureVectorTransform(nodeColorTexture, materialGraph.textureTransform);
         }
-        const alphaMaskTexture = materialGraph.alpha ? textureLoader.load(materialGraph.alpha) : null;
+        const useMapAlphaCutout = Boolean(
+          materialGraph.alphaSourceIsAlphaChannel &&
+          nodeColorTexture &&
+          materialGraph.alpha &&
+          materialGraph.alpha === materialGraph.map
+        );
+        if (useMapAlphaCutout && nodeColorTexture) {
+          nodeColorTexture.wrapS = THREE.ClampToEdgeWrapping;
+          nodeColorTexture.wrapT = THREE.ClampToEdgeWrapping;
+          nodeColorTexture.needsUpdate = true;
+        }
+        const alphaMaskTexture =
+          materialGraph.alpha && !useMapAlphaCutout
+            ? textureLoader.load(materialGraph.alpha)
+            : null;
         const bumpMapTexture = materialGraph.bump ? textureLoader.load(materialGraph.bump) : null;
         const normalMapTexture = materialGraph.normalMap ? textureLoader.load(materialGraph.normalMap) : null;
         const roughnessMapTexture = materialGraph.roughnessMap ? textureLoader.load(materialGraph.roughnessMap) : null;
@@ -3523,6 +3541,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             nodeShader.uniforms[slot.uniformName] = { value: cached.tex };
           }
         }
+        const hasAlphaCutout = useMapAlphaCutout || Boolean(alphaMaskTexture);
         const solidMat = new THREE.MeshPhysicalMaterial({
           color: new THREE.Color(
             weightColorsByVertId || shaderActive || nodeColorTexture || (useMap && paintEntry)
@@ -3535,7 +3554,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               ? null
               : nodeColorTexture ?? (useMap && paintEntry ? paintEntry.tex : null),
           alphaMap: alphaMaskTexture,
-          alphaTest: alphaMaskTexture ? 0.001 : 0,
+          alphaTest: useMapAlphaCutout ? 0.42 : alphaMaskTexture ? 0.001 : 0,
           bumpMap: bumpMapTexture,
           bumpScale: materialGraph.bumpStrength,
           normalMap: normalMapTexture,
@@ -3551,10 +3570,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           displacementBias: displacementMapTexture ? -materialGraph.displacementScale * 0.5 : 0,
           specularIntensity: materialGraph.specular,
           side: THREE.DoubleSide,
-          transparent: props.shadingMode === 'xray' || (obj.opacity ?? 1) < 1 || Boolean(alphaMaskTexture),
+          transparent:
+            props.shadingMode === 'xray' ||
+            (obj.opacity ?? 1) < 1 ||
+            (Boolean(alphaMaskTexture) && !useMapAlphaCutout),
           opacity: (props.shadingMode === 'xray' ? 0.42 : 1.0) * (obj.opacity ?? 1),
-          depthWrite: props.shadingMode !== 'xray' && (obj.opacity ?? 1) >= 1 && !alphaMaskTexture,
-          polygonOffset: true,
+          depthWrite:
+            props.shadingMode !== 'xray' &&
+            (obj.opacity ?? 1) >= 1 &&
+            (useMapAlphaCutout || !alphaMaskTexture),
+          polygonOffset: !hasAlphaCutout,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
         });

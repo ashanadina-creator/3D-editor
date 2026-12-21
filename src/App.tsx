@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
 import { MaterialNodeEditor } from './components/MaterialNodeEditor';
+import { GeometryNodeEditor } from './components/GeometryNodeEditor';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
@@ -102,6 +103,8 @@ import {
   SkeletalAnimationClip,
   SmearSettings,
   SmoothModifierConfig,
+  GeometryLink,
+  GeometryNode,
   SubdivideModifierConfig,
   SubdivideToolSettings,
   TransformMode,
@@ -120,6 +123,7 @@ import {
   updateSlideSessionParams,
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
+import { evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
@@ -459,6 +463,7 @@ export default function App() {
   const [drawSequenceStep, setDrawSequenceStep] = useState(1);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
+  const [geometryWorkspaceOpen, setGeometryWorkspaceOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
   const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
   const [armatures, setArmatures] = useState<ArmatureData[]>(() => {
@@ -690,6 +695,7 @@ export default function App() {
       if (state.drawOrientation === 'camera' || state.drawOrientation === 'world') setDrawOrientation(state.drawOrientation);
       setActiveDrawer(state.activeDrawer || null);
       setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
+      setGeometryWorkspaceOpen(Boolean(state.geometryWorkspaceOpen));
       if (Array.isArray(state.referenceImages)) setReferenceImages(state.referenceImages);
       if (state.paintSettings) setPaintSettings(state.paintSettings);
       if (state.smearSettings) setSmearSettings(state.smearSettings);
@@ -752,7 +758,7 @@ export default function App() {
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-          drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+          drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
           armatures, activeArmatureId, sceneAnimation, addonsState,
@@ -776,7 +782,7 @@ export default function App() {
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
-    multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen,
+    multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
     loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, dataBlocks]);
@@ -831,13 +837,13 @@ export default function App() {
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
+    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
     loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks]);
   useEffect(() => {
@@ -3542,7 +3548,7 @@ export default function App() {
         setDrawMode(Boolean(state.drawMode));
          if (state.drawOrientation === 'camera' || state.drawOrientation === 'world') setDrawOrientation(state.drawOrientation);
          if (state.drawPrimitiveType) setDrawPrimitiveType(state.drawPrimitiveType);
-         setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
+         setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen)); setGeometryWorkspaceOpen(Boolean(state.geometryWorkspaceOpen));
         setReferenceImages(state.referenceImages || []);
         if (state.paintSettings) setPaintSettings(state.paintSettings); if (state.smearSettings) setSmearSettings(state.smearSettings);
         if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings); if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
@@ -3592,7 +3598,7 @@ export default function App() {
         orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
         selectedVerts, selectedEdges, selectedFaces,
         multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer,
-        materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+        materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
         armatures, activeArmatureId, sceneAnimation, addonsState,
@@ -3615,7 +3621,7 @@ export default function App() {
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
     deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
     armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, projectFingerprint, showToast]);
@@ -3660,6 +3666,10 @@ export default function App() {
         textureDataUrl: 'textureDataUrl' in payload ? payload.textureDataUrl : existing.textureDataUrl,
         ...(payload.materialNodes ? { materialNodes: payload.materialNodes } : {}),
         ...(payload.materialLinks ? { materialLinks: payload.materialLinks } : {}),
+        ...(payload.geometryNodes ? { geometryNodes: payload.geometryNodes } : {}),
+        ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
+        ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
+        ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
       };
       pushHistory(objects.map((o) => (o.id === existing.id ? updated : o)));
       if (payload.selectAfter !== false) {
@@ -3685,6 +3695,10 @@ export default function App() {
       metalness: payload.metalness ?? 0.02,
       materialNodes: payload.materialNodes ?? defaultMat.materialNodes,
       materialLinks: payload.materialLinks ?? defaultMat.materialLinks,
+      ...(payload.geometryNodes ? { geometryNodes: payload.geometryNodes } : {}),
+      ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
+      ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
+      ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
       opacity: 1,
       mirror: createDefaultMirror(),
       subdivide: createDefaultSubdivide(),
@@ -3705,6 +3719,138 @@ export default function App() {
     if (payload.toastMessage) showToast(payload.toastMessage);
     return newId;
   }, [objects, pushHistory, showToast]);
+
+  const handleAddonBatchCreateOrUpdateObjects = useCallback((payloads: AddonObjectPayload[]): string[] => {
+    if (payloads.length === 0) return [];
+    let nextObjects = [...objects];
+    const resultIds: string[] = [];
+    let selectId: string | undefined;
+    let lastToast: string | undefined;
+
+    payloads.forEach((payload, idx) => {
+      const existingIdx = payload.targetObjectId
+        ? nextObjects.findIndex((o) => o.id === payload.targetObjectId)
+        : -1;
+      const existing = existingIdx >= 0 ? nextObjects[existingIdx] : undefined;
+      const baseColor = payload.color ?? existing?.color ?? '#ffffff';
+
+      if (existing) {
+        const updated: SceneObject = {
+          ...existing,
+          name: payload.name,
+          mesh: payload.mesh,
+          origin: computeMeshOrigin(payload.mesh),
+          color: baseColor,
+          roughness: payload.roughness ?? existing.roughness,
+          metalness: payload.metalness ?? existing.metalness,
+          smoothShading: payload.smoothShading ?? existing.smoothShading,
+          textureDataUrl: 'textureDataUrl' in payload ? payload.textureDataUrl : existing.textureDataUrl,
+          ...(payload.materialNodes ? { materialNodes: payload.materialNodes } : {}),
+          ...(payload.materialLinks ? { materialLinks: payload.materialLinks } : {}),
+          ...(payload.geometryNodes ? { geometryNodes: payload.geometryNodes } : {}),
+          ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
+          ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
+          ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+        };
+        nextObjects = nextObjects.map((o, i) => (i === existingIdx ? updated : o));
+        resultIds.push(existing.id);
+        if (payload.selectAfter !== false) selectId = existing.id;
+      } else {
+        const newId = `obj-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`;
+        const defaultMat = createDefaultMaterialGraph(baseColor);
+        const newObj: SceneObject = {
+          id: newId,
+          name: payload.name,
+          mesh: payload.mesh,
+          origin: computeMeshOrigin(payload.mesh),
+          color: baseColor,
+          roughness: payload.roughness ?? 0.85,
+          metalness: payload.metalness ?? 0.02,
+          materialNodes: payload.materialNodes ?? defaultMat.materialNodes,
+          materialLinks: payload.materialLinks ?? defaultMat.materialLinks,
+          ...(payload.geometryNodes ? { geometryNodes: payload.geometryNodes } : {}),
+          ...(payload.geometryLinks ? { geometryLinks: payload.geometryLinks } : {}),
+          ...(payload.geometryNodeBlockId ? { geometryNodeBlockId: payload.geometryNodeBlockId } : {}),
+          ...(payload.geometryOutputRole ? { geometryOutputRole: payload.geometryOutputRole } : {}),
+          opacity: 1,
+          mirror: createDefaultMirror(),
+          subdivide: createDefaultSubdivide(),
+          smoothMod: createDefaultSmoothModifier(),
+          shrinkwrap: createDefaultShrinkwrap(),
+          smoothShading: payload.smoothShading ?? false,
+          visible: true,
+          textureDataUrl: payload.textureDataUrl,
+        };
+        nextObjects.push(newObj);
+        resultIds.push(newId);
+        if (payload.selectAfter !== false) selectId = newId;
+      }
+      if (payload.toastMessage) lastToast = payload.toastMessage;
+    });
+
+    pushHistory(nextObjects);
+    if (selectId) {
+      setActiveObjectId(selectId);
+      setSelectionMode('object');
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+    }
+    if (lastToast) showToast(lastToast);
+    return resultIds;
+  }, [objects, pushHistory, showToast]);
+
+  const handleCommitGeometryGraph = useCallback((
+    targetObjectId: string,
+    nodes: GeometryNode[],
+    links: GeometryLink[],
+    options?: {
+      blockId?: string;
+      applyToSharedBlock?: boolean;
+      toastMessage?: string;
+    }
+  ) => {
+    const targetObj = objects.find((o) => o.id === targetObjectId);
+    if (!targetObj) return;
+    const sharedBlockId = options?.blockId ?? targetObj.geometryNodeBlockId;
+    const syncAll = Boolean(options?.applyToSharedBlock && sharedBlockId);
+    const evaluated = evaluateGeometryNodeGraph(nodes, links, targetObj.mesh);
+
+    const nextObjects = objects.map((obj) => {
+      const shouldUpdate = syncAll
+        ? obj.geometryNodeBlockId === sharedBlockId
+        : obj.id === targetObjectId;
+      if (!shouldUpdate) return obj;
+      const role = obj.geometryOutputRole ?? 'primary';
+      const nextMesh = role === 'secondary' ? evaluated.secondary : evaluated.primary;
+      const hasMesh = nextMesh.vertices.length > 0;
+      return {
+        ...obj,
+        geometryNodes: nodes,
+        geometryLinks: links,
+        ...(sharedBlockId ? { geometryNodeBlockId: sharedBlockId } : {}),
+        ...(hasMesh ? { mesh: nextMesh, origin: computeMeshOrigin(nextMesh) } : {}),
+      };
+    });
+
+    pushHistory(nextObjects);
+    if (options?.toastMessage) showToast(options.toastMessage);
+  }, [objects, pushHistory, showToast]);
+
+  const handleOpenGeometryNodes = useCallback((objectId?: string) => {
+    if (objectId && objects.some((o) => o.id === objectId)) {
+      setActiveObjectId(objectId);
+      setSelectionMode('object');
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+    }
+    setActiveDrawer(null);
+    setMaterialWorkspaceOpen(false);
+    setGeometryWorkspaceOpen(true);
+    setEditMirrorPlane(false);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+  }, [objects]);
 
   const handleExportObj = useCallback((fileName: string) => {
     const exportList = objects
@@ -4015,7 +4161,9 @@ export default function App() {
         loopSelect={loopSelect}
         activeDrawer={activeDrawer}
         materialWorkspaceOpen={materialWorkspaceOpen}
-        onOpenMaterialWorkspace={() => { setActiveDrawer(null); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
+        onOpenMaterialWorkspace={() => { setActiveDrawer(null); setGeometryWorkspaceOpen(false); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
+        geometryWorkspaceOpen={geometryWorkspaceOpen}
+        onOpenGeometryWorkspace={() => handleOpenGeometryNodes()}
         activeModifierCount={activeModifierCount}
         armatureCount={armatures.length}
         animTrackCount={sceneAnimation.tracks.length}
@@ -4275,6 +4423,8 @@ export default function App() {
             onToggleAddon={handleToggleAddon}
             onUpdateAddonSettings={handleUpdateAddonSettings}
             onAddonCreateOrUpdateObject={handleAddonCreateOrUpdateObject}
+            onAddonBatchCreateOrUpdateObjects={handleAddonBatchCreateOrUpdateObjects}
+            onOpenGeometryNodes={handleOpenGeometryNodes}
             onAddonNotify={showToast}
             onSetAddonGuidedStep={setAddonGuidedStep}
           />
@@ -4292,6 +4442,21 @@ export default function App() {
           }}
           onUpdate={handleUpdateObject}
           onClose={() => setMaterialWorkspaceOpen(false)}
+        />
+      )}
+      {geometryWorkspaceOpen && (
+        <GeometryNodeEditor
+          object={activeObject}
+          objects={objects}
+          onSelectObject={(id) => {
+            setActiveObjectId(id);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+          }}
+          onCommitGraph={handleCommitGeometryGraph}
+          onClose={() => setGeometryWorkspaceOpen(false)}
+          onNotify={showToast}
         />
       )}
       </div>
