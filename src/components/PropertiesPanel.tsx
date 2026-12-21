@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Link2, Plus, Trash2, Unlink } from 'lucide-react';
 import type { CustomPropertyDefinition, CustomPropertyWidget, SceneObject } from '../engine/types';
 import { evaluateCustomPropertyDrivers } from '../engine/driverEngine';
@@ -8,7 +8,7 @@ const input = 'w-full min-h-10 rounded-lg border border-white/10 bg-[#11151d] px
 const action = 'min-h-10 px-3 rounded-lg border border-white/10 bg-[#252b36] text-xs font-semibold text-slate-200';
 const makeId = () => 'cp_' + Date.now().toString(36).replace(/[^a-z0-9]/gi, '') + '_' + Math.random().toString(36).slice(2, 7);
 
-export const PropertiesPanel: React.FC<Props> = ({ object, onUpdateObject }) => {
+export const PropertiesPanel: React.FC<Props> = ({ object, objects, onUpdateObject }) => {
   const [tab, setTab] = useState('General');
   const [name, setName] = useState('');
   const [tabName, setTabName] = useState('General');
@@ -21,6 +21,26 @@ export const PropertiesPanel: React.FC<Props> = ({ object, onUpdateObject }) => 
   const visible = properties.filter(p => (p.tab || 'General') === tab);
   const sections = Array.from(new Set(visible.map(p => p.section || 'Custom')));
   const evaluation = useMemo(() => evaluateCustomPropertyDrivers(properties), [properties]);
+  useEffect(() => {
+    if (!object) return;
+    for (const property of properties) {
+      const driver = property.driver;
+      if (!driver?.enabled || !driver.targetPath) continue;
+      const target = objects.find(item => item.id === (driver.targetObjectId || object.id));
+      const result = evaluation.values.get(property.id);
+      if (!target || result === undefined) continue;
+      const path = driver.targetPath;
+      if (path === 'roughness' || path === 'metalness' || path === 'opacity') {
+        const current = path === 'opacity' ? (target.opacity ?? 1) : target[path];
+        const next = Math.max(0, Math.min(1, result));
+        if (Math.abs(current - next) > 1e-6) onUpdateObject(target.id, { [path]: next });
+      } else {
+        const axis = path === 'locationX' ? 0 : path === 'locationY' ? 1 : 2;
+        const origin: [number, number, number] = [...(target.origin ?? [0, 0, 0])];
+        if (Math.abs(origin[axis] - result) > 1e-6) { origin[axis] = result; onUpdateObject(target.id, { origin }); }
+      }
+    }
+  }, [object?.id, properties, evaluation, objects, onUpdateObject]);
   const save = (next: CustomPropertyDefinition[]) => { if (object) onUpdateObject(object.id, { customProperties: next }); };
   if (!object) return <div className="p-5 text-center text-sm text-slate-400">Pilih objek untuk melihat properties.</div>;
   const update = (id: string, patch: Partial<CustomPropertyDefinition>) => save(properties.map(p => p.id === id ? { ...p, ...patch } : p));
@@ -56,7 +76,7 @@ export const PropertiesPanel: React.FC<Props> = ({ object, onUpdateObject }) => 
           {p.widget === 'color' && typeof value === 'string' && <input className="h-11 w-full rounded-lg border border-white/10 bg-[#11151d] p-1" type="color" value={value} onChange={e => update(p.id,{value:e.target.value})}/>}
           {p.widget === 'text' && typeof value === 'string' && <input className={input} value={value} onChange={e => update(p.id,{value:e.target.value})}/>}
           {p.widget === 'checkbox' && typeof value === 'boolean' && <label className="flex min-h-10 items-center justify-between text-xs"><span>Enabled</span><input className="h-5 w-5 accent-sky-500" type="checkbox" checked={value} onChange={e => update(p.id,{value:e.target.checked})}/></label>}
-          {driverId === p.id && <div className="space-y-2 rounded-lg border border-violet-400/20 bg-violet-500/5 p-2.5"><div className="flex items-center gap-2 text-xs font-semibold text-violet-200">{driven ? <Unlink className="h-3.5 w-3.5"/> : <Link2 className="h-3.5 w-3.5"/>}Driver expression</div><label className="flex min-h-9 items-center justify-between text-xs"><span>Enabled</span><input type="checkbox" className="h-5 w-5 accent-violet-500" checked={driven} onChange={e => update(p.id,{driver:{enabled:e.target.checked,expression:p.driver?.expression || p.id}})}/></label><input className={input} value={p.driver?.expression ?? p.id} onChange={e => update(p.id,{driver:{enabled:p.driver?.enabled ?? true,expression:e.target.value}})} placeholder="custom-property-id * 2"/><p className="text-[10px] text-slate-400">Use these numeric property IDs as variables. Functions: sin, cos, sqrt, abs, min, max, clamp, round, floor, ceil, pow. Constants: pi, e.</p><div className="max-h-24 space-y-1 overflow-y-auto">{properties.filter(item => typeof item.value === 'number').map(item => <div key={item.id} className="flex items-center justify-between gap-2 text-[10px]"><span className="truncate text-slate-400">{item.name}</span><code className="shrink-0 text-violet-200">{item.id}</code></div>)}</div>{error && <div className="flex items-start gap-1.5 text-[10px] text-red-300"><AlertCircle className="h-3.5 w-3.5 shrink-0"/>{error}</div>}{driven && result !== undefined && <div className="text-xs text-violet-200">Evaluated: {result.toFixed(4)}</div>}</div>}
+          {driverId === p.id && <div className="space-y-2 rounded-lg border border-violet-400/20 bg-violet-500/5 p-2.5"><div className="flex items-center gap-2 text-xs font-semibold text-violet-200">{driven ? <Unlink className="h-3.5 w-3.5"/> : <Link2 className="h-3.5 w-3.5"/>}Driver expression</div><label className="flex min-h-9 items-center justify-between text-xs"><span>Enabled</span><input type="checkbox" className="h-5 w-5 accent-violet-500" checked={driven} onChange={e => update(p.id,{driver:{enabled:e.target.checked,expression:p.driver?.expression || p.id}})}/></label><input className={input} value={p.driver?.expression ?? p.id} onChange={e => update(p.id,{driver:{...p.driver,enabled:p.driver?.enabled ?? true,expression:e.target.value}})} placeholder="custom-property-id * 2"/><div className="grid grid-cols-2 gap-2"><select className={input} value={p.driver?.targetObjectId || object.id} onChange={e => update(p.id,{driver:{...p.driver,enabled:p.driver?.enabled ?? true,expression:p.driver?.expression ?? p.id,targetObjectId:e.target.value}})}><option value={object.id}>This object</option>{objects.filter(item => item.id !== object.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><select className={input} value={p.driver?.targetPath || ''} onChange={e => update(p.id,{driver:{...p.driver,enabled:p.driver?.enabled ?? true,expression:p.driver?.expression ?? p.id,targetObjectId:p.driver?.targetObjectId || object.id,targetPath:(e.target.value || undefined) as CustomPropertyDefinition['driver'] extends infer D ? any : never}})}><option value="">No target</option><option value="roughness">Roughness</option><option value="metalness">Metalness</option><option value="opacity">Opacity</option><option value="locationX">Location X</option><option value="locationY">Location Y</option><option value="locationZ">Location Z</option></select></div><p className="text-[10px] text-slate-400">Use these numeric property IDs as variables. Functions: sin, cos, sqrt, abs, min, max, clamp, round, floor, ceil, pow. Constants: pi, e.</p><div className="max-h-24 space-y-1 overflow-y-auto">{properties.filter(item => typeof item.value === 'number').map(item => <div key={item.id} className="flex items-center justify-between gap-2 text-[10px]"><span className="truncate text-slate-400">{item.name}</span><code className="shrink-0 text-violet-200">{item.id}</code></div>)}</div>{error && <div className="flex items-start gap-1.5 text-[10px] text-red-300"><AlertCircle className="h-3.5 w-3.5 shrink-0"/>{error}</div>}{driven && result !== undefined && <div className="text-xs text-violet-200">Evaluated: {result.toFixed(4)}</div>}</div>}
         </div>;
       })}</div>)}
       {visible.length === 0 && <div className="rounded-lg border border-dashed border-white/10 p-4 text-center text-xs text-slate-500">No properties in this tab yet.</div>}
