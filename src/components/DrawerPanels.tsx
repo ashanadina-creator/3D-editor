@@ -1289,7 +1289,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                               view === 'front' ||
                               view === 'back' ||
                               view === 'right' ||
-                              view === 'top'
+                              view === 'left' ||
+                              view === 'top' ||
+                              view === 'bottom'
                             ) {
                               onUpdateReference(refImg.id, { view });
                             }
@@ -1300,7 +1302,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                             ['front', 'Depan'],
                             ['back', 'Belakang'],
                             ['right', 'Kanan'],
+                            ['left', 'Kiri'],
                             ['top', 'Atas'],
+                            ['bottom', 'Bawah'],
                           ] as [ReferenceView, string][]).map(([view, label]) => (
                             <option key={view} value={view}>
                               {label}
