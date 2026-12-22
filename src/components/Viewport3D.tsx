@@ -370,7 +370,7 @@ function applyTextureVectorTransform(
 }
 
 function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign {
-  if (!mirror.enabled) return [1, 1, 1];
+  if (!mirror.enabled || mirror.lockMirroredSide) return [1, 1, 1];
   return [
     mirror.axisX ? sign[0] : 1,
     mirror.axisY ? sign[1] : 1,
@@ -3902,7 +3902,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             displaySelectedFaces = mirrorEval.mesh.faces
               .filter((f) => {
                 const org = mirrorEval.faceOrigins.get(f.id);
-                return org && selFaceSet.has(org.origFaceId);
+                return org && selFaceSet.has(org.origFaceId) &&
+                  !(obj.mirror.lockMirroredSide && isMirroredSign(org.sign));
               })
               .map((f) => f.id);
           } else {
@@ -3915,7 +3916,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             for (const edge of dispEdgeMap.values()) {
               const orgA = mirrorEval.vertOrigins.get(edge.a)?.origVertId;
               const orgB = mirrorEval.vertOrigins.get(edge.b)?.origVertId;
-              if (orgA != null && orgB != null) {
+              const signA = mirrorEval.vertOrigins.get(edge.a)?.sign;
+              const signB = mirrorEval.vertOrigins.get(edge.b)?.sign;
+              if (orgA != null && orgB != null &&
+                !(obj.mirror.lockMirroredSide && signA && signB && (isMirroredSign(signA) || isMirroredSign(signB)))) {
                 const origKey = makeEdgeKey(orgA, orgB);
                 if (selEdgeSet.has(origKey)) {
                   displaySelectedEdges.push(edge.key);
