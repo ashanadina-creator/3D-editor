@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, Zap } from 'lucide-react';
 import type { CustomPropertyDefinition, CustomPropertyWidget, SceneObject, CustomPropertyDriverVariable, DriverTransformChannel } from '../engine/types';
-import { evaluateCustomPropertyDrivers } from '../engine/driverEngine';
+import { buildDriverDependencyGraph, evaluateCustomPropertyDrivers, findDriverDependencyCycles } from '../engine/driverEngine';
 
 interface Props { properties: CustomPropertyDefinition[]; objects: SceneObject[]; onChange: (properties: CustomPropertyDefinition[]) => void; }
 const field = 'w-full min-h-10 rounded-lg border border-white/10 bg-[#11151d] px-3 text-sm text-slate-100 outline-none focus:border-sky-400/60';
@@ -34,6 +34,8 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
   const patchVariable = (item: CustomPropertyDefinition, id: string, patch: Partial<CustomPropertyDriverVariable>) =>
     updateDriver(item, { variables: (item.driver?.variables ?? []).map(v => v.id === id ? { ...v, ...patch } : v) });
   const targetObjects = objects.filter(object => (object.mesh.shapeKeys?.length ?? 0) > 0);
+  const dependencyGraph = buildDriverDependencyGraph(properties);
+  const cyclicDriverIds = findDriverDependencyCycles(dependencyGraph);
   return <div className="mx-auto w-full max-w-3xl space-y-3 pb-2">
     <header className="flex items-center justify-between gap-2"><div><div className="text-sm font-semibold">Scene Custom Properties</div><div className="text-[11px] text-slate-400">Universal · tidak terikat pada object tertentu</div></div><button type="button" className={button} onClick={() => setBuilder(v => !v)}><Plus className="mr-1 inline h-3.5 w-3.5"/> Add</button></header>
     <div className="flex gap-1.5 overflow-x-auto no-scrollbar">{tabs.map(item => <button key={item} type="button" onClick={() => setTab(item)} className={'min-h-9 shrink-0 rounded-lg px-3 text-xs font-semibold ' + (tab === item ? 'bg-sky-500 text-slate-950' : 'bg-[#11151d] text-slate-300')}>{item}</button>)}</div>
@@ -45,6 +47,8 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
       const selectedTarget = objects.find(object => object.id === driver?.targetObjectId);
       const evaluation = evaluateCustomPropertyDrivers(properties, {}, objects);
       const error = driver?.enabled ? evaluation.errors.get(item.id) : undefined;
+      const dependencies = dependencyGraph.find(node => node.propertyId === item.id)?.dependencies ?? [];
+      const hasCycle = cyclicDriverIds.has(item.id);
       return <div key={item.id} className="space-y-2 rounded-lg border border-white/5 bg-[#171c25] p-2.5">
         <div className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-xs font-medium">{item.name}</span><button type="button" className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-500/10 text-red-300" onClick={() => onChange(properties.filter(value => value.id !== item.id))} aria-label={'Delete ' + item.name}><Trash2 className="h-4 w-4"/></button></div>
         {item.widget === 'number' && typeof item.value === 'number' && <input className={field} type="number" value={item.value} onChange={e => update(item.id,{value:Number(e.target.value)})}/>}
@@ -80,6 +84,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
               </div>)}
               <label className="block space-y-1 text-[10px] text-slate-400">Expression<input className={field} value={driver?.expression ?? '0'} onChange={e => updateDriver(item,{expression:e.target.value})} placeholder="Contoh: strength * 0.01"/></label>
               <div className="text-[10px] leading-relaxed text-slate-400">Gunakan nama variable yang dibuat di atas. Contoh: <span className="text-violet-200">strength * 0.01 + height</span>. Fungsi: sin, cos, abs, min, max, clamp, sqrt, round. Nama property/ID lama Stage 5B tetap didukung.</div>
+              <div className="rounded-md border border-white/5 bg-[#11151d] p-2 text-[10px] text-slate-400"><div className="mb-1 font-semibold uppercase tracking-wide text-slate-500">Dependency graph</div>{dependencies.length ? <div className="flex flex-wrap items-center gap-1">{dependencies.map(dependency => <span key={dependency.propertyId} className="rounded-md border border-sky-400/20 bg-sky-400/10 px-2 py-1 text-sky-200">{dependency.propertyName}</span>)}</div> : <span>Driver tidak membaca Scene Custom Property lain.</span>}{hasCycle && <div className="mt-1 text-red-300">Circular dependency terdeteksi pada graph.</div>}</div>
               {error && <div className="rounded-md border border-red-400/20 bg-red-500/10 p-2 text-[10px] text-red-300">Driver error: {error}</div>}
             </div>
           </div>
