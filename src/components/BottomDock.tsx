@@ -100,6 +100,8 @@ interface BottomDockProps {
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
   vertexDisplay: VertexDisplaySettings;
   vertexGroups: VertexGroup[];
+  vertexGroupNewVertexTarget: string;
+  onVertexGroupNewVertexTargetChange: (targetId: string) => void;
   selectedVertexCount: number;
   onCreateVertexGroup: (name: string, parentGroupId?: string) => void;
   onToggleVertexGroupVisibility: (groupId: string) => void;
@@ -211,6 +213,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateProportionalEditing,
   vertexDisplay,
   vertexGroups,
+  vertexGroupNewVertexTarget,
+  onVertexGroupNewVertexTargetChange,
   selectedVertexCount,
   onCreateVertexGroup,
   onToggleVertexGroupVisibility,
@@ -265,7 +269,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups'>('collections');
   const [newGroupName, setNewGroupName] = useState('Group');
   const [assignGroupId, setAssignGroupId] = useState('default');
-  const [parentGroupId, setParentGroupId] = useState('');
   const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode === 'vertex';
   const effectiveCollectionSubTab =
     canShowVertexGroupSubTab && collectionSubTab === 'vertexGroups'
@@ -1195,9 +1198,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-200">Vertex Groups</span><span className="text-[10px] text-slate-400">{selectedVertexCount} vertex dipilih</span></div>
                   <div className="flex gap-2">
                     <input value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} placeholder="Nama group" className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-100" />
-                    <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), parentGroupId); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
+                    <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), vertexGroupNewVertexTarget === '__auto__' ? undefined : vertexGroupNewVertexTarget || undefined); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
                   </div>
-                  <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={parentGroupId} onChange={(e) => setParentGroupId(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="__auto__">Otomatis</option><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id} disabled={Boolean(group.locked)}>{group.name}{group.locked ? " · terkunci" : ""}</option>)}</select></label>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={vertexGroupNewVertexTarget} onChange={(e) => onVertexGroupNewVertexTargetChange(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="__auto__">Otomatis</option><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id} disabled={Boolean(group.locked)}>{group.name}{group.locked ? " · terkunci" : ""}</option>)}</select></label>
                   <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain">
                     {vertexGroups.map((group) => <div key={group.id} className="flex items-center gap-2 rounded-lg bg-[#11151d] px-2 py-1.5">
                       <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
