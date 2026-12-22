@@ -36,6 +36,9 @@ export const PropertiesPanel: React.FC<Props> = ({ object, objects, onUpdateObje
   const evaluation = useMemo(() => evaluateCustomPropertyDrivers(properties, animatedSources), [properties, animatedSources]);
   useEffect(() => {
     if (!object) return;
+    // Animated driver targets are represented by Animation Engine preview overrides;
+    // never write them into scene history during playback or timeline scrubbing.
+    if (animation && properties.some(property => animation.animation.tracks.some(track => track.kind === 'property' && track.targetId === customAnimationId(object.id, property.id) && track.keyframes.length > 0))) return;
     for (const property of properties) {
       const driver = property.driver;
       if (!driver?.enabled || !driver.targetPath) continue;
