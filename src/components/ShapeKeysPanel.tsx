@@ -13,9 +13,11 @@ import {
 interface ShapeKeysPanelProps {
   object: SceneObject | undefined;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
+  sceneAnimTime: number;
+  onKeyframeShapeKey: (objectId: string, shapeKeyId: string, value: number) => void;
 }
 
-export const ShapeKeysPanel: React.FC<ShapeKeysPanelProps> = ({ object, onUpdateObject }) => {
+export const ShapeKeysPanel: React.FC<ShapeKeysPanelProps> = ({ object, onUpdateObject, sceneAnimTime, onKeyframeShapeKey }) => {
   const mesh = object?.mesh;
   const keys = mesh?.shapeKeys ?? [];
   const activeKey = keys.find((key) => key.id === mesh?.activeShapeKeyId) ?? null;
@@ -105,6 +107,10 @@ export const ShapeKeysPanel: React.FC<ShapeKeysPanelProps> = ({ object, onUpdate
               onPointerUp={(event) => commitValue(Number(event.currentTarget.value))}
               onKeyUp={(event) => commitValue(Number(event.currentTarget.value))}
               className="w-full touch-slider accent-amber-400" />
+            <button type="button" onClick={() => onKeyframeShapeKey(object.id, activeKey.id, draftValue ?? activeKey.value)}
+              className="w-full min-h-[38px] rounded-lg bg-cyan-500/10 border border-cyan-400/30 text-cyan-200 text-[11px] font-semibold">
+              Simpan Keyframe · {sceneAnimTime.toFixed(2)}s
+            </button>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-[10px] text-slate-400 space-y-1">Min
                 <input type="number" step="0.1" value={activeKey.sliderMin}
