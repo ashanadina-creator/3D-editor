@@ -130,6 +130,7 @@ import {
   updateSlideSessionParams,
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
+import { evaluateShapeKeys, setShapeKeyVertexPosition } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import { autoHealTreeParentLinks, wouldCreateObjectCycle } from './engine/sceneTree';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
@@ -951,6 +952,22 @@ export default function App() {
   );
   const activeObject = selectedObject ?? objects[0];
 
+  // The viewport receives evaluated geometry, while the saved mesh always keeps
+  // its Basis and relative Shape Key offsets as the editable source of truth.
+  const viewportObjects = useMemo(() => objects.map((object) => {
+    if (selectionMode === 'object') {
+      return { ...object, mesh: evaluateShapeKeys(object.mesh, object.vertexGroups ?? []) };
+    }
+    if (object.id !== activeObjectId || !object.mesh.activeShapeKeyId) return object;
+    const editMesh = {
+      ...object.mesh,
+      shapeKeys: (object.mesh.shapeKeys ?? []).map((key) =>
+        key.id === object.mesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
+      ),
+    };
+    return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
+  }), [objects, selectionMode, activeObjectId]);
+
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
       const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next));
@@ -1280,6 +1297,29 @@ export default function App() {
       setObjects((prev) =>
         prev.map((o) => {
           if (o.id === objectId) {
+            // In Edit Mode, vertex transforms on an active key update its
+            // offsets, never the Basis coordinates.
+            if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
+              const activeKeyId = o.mesh.activeShapeKeyId;
+              const edited = {
+                ...o.mesh,
+                shapeKeys: (o.mesh.shapeKeys ?? []).map((key) => {
+                  if (key.id !== activeKeyId) return key;
+                  const vertexOffsets = { ...key.vertexOffsets };
+                  for (const vertex of newMesh.vertices) {
+                    const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
+                    if (!basis) continue;
+                    vertexOffsets[vertex.id] = [
+                      vertex.pos[0] - basis.pos[0],
+                      vertex.pos[1] - basis.pos[1],
+                      vertex.pos[2] - basis.pos[2],
+                    ];
+                  }
+                  return { ...key, vertexOffsets };
+                }),
+              };
+              return { ...o, mesh: edited };
+            }
             return {
               ...o,
               mesh: newMesh,
@@ -1287,18 +1327,12 @@ export default function App() {
             };
           }
           const cu = childMap?.get(o.id);
-          if (cu) {
-            return {
-              ...o,
-              mesh: cu.mesh,
-              origin: [...cu.origin] as Vec3,
-            };
-          }
+          if (cu) return { ...o, mesh: cu.mesh, origin: [...cu.origin] as Vec3 };
           return o;
         })
       );
     },
-    []
+    [selectionMode]
   );
 
   const handleCommitMeshTransform = useCallback(
@@ -1316,25 +1350,42 @@ export default function App() {
         : null;
       const next = objects.map((o) => {
         if (o.id === objectId) {
+          let nextMesh = cloneMeshData(afterMesh);
+          if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
+            const activeKeyId = o.mesh.activeShapeKeyId;
+            nextMesh = {
+              ...o.mesh,
+              shapeKeys: (o.mesh.shapeKeys ?? []).map((key) => {
+                if (key.id !== activeKeyId) return key;
+                const vertexOffsets = { ...key.vertexOffsets };
+                for (const vertex of afterMesh.vertices) {
+                  const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
+                  if (!basis) continue;
+                  vertexOffsets[vertex.id] = [
+                    vertex.pos[0] - basis.pos[0],
+                    vertex.pos[1] - basis.pos[1],
+                    vertex.pos[2] - basis.pos[2],
+                  ];
+                }
+                return { ...key, vertexOffsets };
+              }),
+            };
+          }
           return {
             ...o,
-            mesh: cloneMeshData(afterMesh),
-            origin: afterOrigin ? ([...afterOrigin] as Vec3) : getObjectOrigin(o),
+            mesh: nextMesh,
+            origin: selectionMode === 'object' && afterOrigin
+              ? ([...afterOrigin] as Vec3)
+              : o.origin,
           };
         }
         const cu = childMap?.get(o.id);
-        if (cu) {
-          return {
-            ...o,
-            mesh: cloneMeshData(cu.mesh),
-            origin: [...cu.origin] as Vec3,
-          };
-        }
+        if (cu) return { ...o, mesh: cloneMeshData(cu.mesh), origin: [...cu.origin] as Vec3 };
         return o;
       });
       pushHistory(next);
     },
-    [objects, pushHistory, bridgeSession]
+    [objects, pushHistory, bridgeSession, selectionMode]
   );
 
   const handleCycleShading = useCallback(() => {
@@ -4322,7 +4373,7 @@ export default function App() {
       <main className="relative flex-1 min-h-0 w-full">
         <Viewport3D
           ref={viewportRef}
-          objects={objects}
+          objects={viewportObjects}
           activeObjectId={activeObjectId}
           selectionMode={selectionMode}
           selectionToolMode={selectionToolMode}
