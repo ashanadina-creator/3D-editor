@@ -687,7 +687,22 @@ export interface SceneCollection {
 }
 
 export type CustomPropertyWidget = 'number' | 'slider' | 'color' | 'text' | 'checkbox';
-export interface CustomPropertyDriver { enabled: boolean; expression: string; targetObjectId?: string; targetShapeKeyId?: string; targetPath?: 'roughness' | 'metalness' | 'opacity' | 'locationX' | 'locationY' | 'locationZ' | 'shapeKeyValue'; }
+export type DriverTransformChannel = 'locationX' | 'locationY' | 'locationZ' | 'roughness' | 'metalness' | 'opacity';
+export interface CustomPropertyDriverVariable {
+  id: string;
+  name: string;
+  sourceType: 'sceneProperty' | 'objectChannel';
+  sourceId: string;
+  channel?: DriverTransformChannel;
+}
+export interface CustomPropertyDriver {
+  enabled: boolean;
+  expression: string;
+  targetObjectId?: string;
+  targetShapeKeyId?: string;
+  targetPath?: DriverTransformChannel | 'shapeKeyValue';
+  variables?: CustomPropertyDriverVariable[];
+}
 export interface CustomPropertyDefinition { id: string; name: string; tab: string; section: string; widget: CustomPropertyWidget; value: number | string | boolean; min?: number; max?: number; step?: number; driver?: CustomPropertyDriver; }
 
 export interface SceneObject {
