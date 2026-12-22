@@ -517,6 +517,15 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 
                 {activeObject.mirror.enabled && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateMirror({ lockMirroredSide: !(activeObject.mirror.lockMirroredSide ?? false) })}
+                      aria-pressed={activeObject.mirror.lockMirroredSide ?? false}
+                      className={`w-full min-h-[44px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${(activeObject.mirror.lockMirroredSide ?? false) ? 'bg-amber-500/15 border-amber-500/50 text-amber-200' : 'bg-[#181c24] border-white/10 text-slate-300'}`}
+                    >
+                      <span className="text-left">Kunci Sisi Hasil Mirror</span>
+                      <span className="font-semibold shrink-0">{(activeObject.mirror.lockMirroredSide ?? false) ? 'ON' : 'OFF'}</span>
+                    </button>
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
