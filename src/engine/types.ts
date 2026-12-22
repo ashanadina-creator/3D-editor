@@ -687,7 +687,7 @@ export interface SceneCollection {
 }
 
 export type CustomPropertyWidget = 'number' | 'slider' | 'color' | 'text' | 'checkbox';
-export type DriverTransformChannel = 'locationX' | 'locationY' | 'locationZ' | 'roughness' | 'metalness' | 'opacity';
+export type DriverTransformChannel = 'locationX' | 'locationY' | 'locationZ' | 'roughness' | 'metalness' | 'opacity' | 'smoothFactor' | 'shrinkwrapOffset' | 'subdivideLevels' | 'visible';
 export interface CustomPropertyDriverVariable {
   id: string;
   name: string;
