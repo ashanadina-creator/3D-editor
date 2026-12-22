@@ -53,9 +53,10 @@ import { AddonsPanel } from './AddonsPanel';
 import { CollectionTreeView } from './CollectionTreeView';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
+import { ShapeKeysPanel } from './ShapeKeysPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
+export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings' | 'shapeKeys';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -332,6 +333,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
       {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} onChange={onUpdateSceneCustomProperties} />}
       {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} sceneCustomProperties={sceneCustomProperties} onUpdateObject={onUpdateObject} />}
+      {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} />}
 
       {activeTab === 'create' && (
         <div className="max-w-3xl mx-auto space-y-3">
