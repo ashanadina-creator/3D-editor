@@ -14,6 +14,20 @@ export function cloneMeshData(mesh: MeshData): MeshData {
     })),
     nextVertId: mesh.nextVertId,
     nextFaceId: mesh.nextFaceId,
+    ...(mesh.shapeKeys ? {
+      shapeKeys: mesh.shapeKeys.map((key) => ({
+        ...key,
+        vertexOffsets: Object.fromEntries(
+          Object.entries(key.vertexOffsets ?? {}).map(([vertexId, offset]) => [
+            vertexId,
+            [offset[0], offset[1], offset[2]],
+          ])
+        ),
+      })),
+    } : {}),
+    ...(mesh.activeShapeKeyId !== undefined
+      ? { activeShapeKeyId: mesh.activeShapeKeyId }
+      : {}),
   };
 }
 
