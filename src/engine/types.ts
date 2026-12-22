@@ -21,11 +21,32 @@ export interface MeshFace {
   uvs?: [number, number][];
 }
 
+/**
+ * A relative shape key stores per-vertex position offsets from the Basis mesh.
+ * Vertex IDs are used instead of array indices so topology edits remain addressable.
+ */
+export interface ShapeKey {
+  id: string;
+  name: string;
+  /** Vertex position offsets relative to the Basis mesh, keyed by MeshVertex.id. */
+  vertexOffsets: Record<number, Vec3>;
+  value: number;
+  sliderMin: number;
+  sliderMax: number;
+  mute: boolean;
+  /** Optional vertex-group ID used to mask this key's influence. */
+  vertexGroupId?: string | null;
+}
+
 export interface MeshData {
   vertices: MeshVertex[];
   faces: MeshFace[];
   nextVertId: number;
   nextFaceId: number;
+  /** Optional shape keys. Missing data in older projects is treated as Basis-only. */
+  shapeKeys?: ShapeKey[];
+  /** ID of the currently active shape key; null/undefined means Basis. */
+  activeShapeKeyId?: string | null;
 }
 
 export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
