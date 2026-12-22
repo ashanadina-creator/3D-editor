@@ -457,6 +457,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
     const fpsLabelRef = useRef<HTMLSpanElement | null>(null);
+    // Shared by the WebGL lifecycle effect and the scene-sync effect.
+    const outlineMaskMat = React.useMemo(
+      () => new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }),
+      []
+    );
 
     // Keep latest props in a ref so the WebGL lifecycle runs once without tearing down
     const propsRef = useRef(props);
@@ -927,12 +932,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         };
         frameId = window.setTimeout(poll, 5);
       };
-
-      // Shared mask material is initialized before the render callback can run.
-      const outlineMaskMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-      });
 
       const requestRender = () => {
         if (renderBusy) {
