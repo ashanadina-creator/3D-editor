@@ -474,6 +474,7 @@ export default function App() {
 
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
+  const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
   const [pendingTransformMode, setPendingTransformMode] = useState<
@@ -1056,7 +1057,7 @@ export default function App() {
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
-      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, parentGroupId));
+      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, vertexGroupNewVertexTarget));
       const snap = cloneSceneObjects(normalizedObjects);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
@@ -1067,7 +1068,7 @@ export default function App() {
       });
       setObjects(snap);
     },
-    [historyIndex, objects, parentGroupId]
+    [historyIndex, objects, vertexGroupNewVertexTarget]
   );
 
   const handleUndo = useCallback(() => {
@@ -4755,6 +4756,8 @@ export default function App() {
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
+        vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
+        onVertexGroupNewVertexTargetChange={setVertexGroupNewVertexTarget}
         selectedVertexCount={selectedVerts.length}
         onCreateVertexGroup={(name, parentGroupId) => {
           if (!activeObject) return;
