@@ -100,6 +100,7 @@ import {
   SceneAnimationState,
   SceneCollection,
   SceneObject,
+  CustomPropertyDefinition,
   SelectionHighlightMode,
   SelectionMode,
   SelectionToolMode,
@@ -417,6 +418,14 @@ export default function App() {
     return [];
   });
 
+  const [sceneCustomProperties, setSceneCustomProperties] = useState<CustomPropertyDefinition[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) as { sceneCustomProperties?: CustomPropertyDefinition[] } : null;
+      return Array.isArray(parsed?.sceneCustomProperties) ? parsed!.sceneCustomProperties! : [];
+    } catch { return []; }
+  });
+
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
@@ -714,6 +723,7 @@ export default function App() {
     readAutoSavedProject().then(async (project) => {
       if (cancelled || !project || project.format !== 'zeliya' || !project.state) return;
       const state = project.state;
+      if (Array.isArray(state.sceneCustomProperties)) setSceneCustomProperties(state.sceneCustomProperties);
       if (Array.isArray(state.objects)) {
         const healed = autoHealTreeParentLinks(state.objects);
         setObjects(healed);
@@ -816,7 +826,7 @@ export default function App() {
         savedAt: new Date().toISOString(),
         application: 'Zeliya',
         state: {
-          objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+          objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
           selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
@@ -870,7 +880,7 @@ export default function App() {
       }
     }, 450);
     return () => window.clearTimeout(t);
-  }, [objects, collections, armatures, activeArmatureId, sceneAnimation]);
+  }, [objects, collections, armatures, activeArmatureId, sceneAnimation, sceneCustomProperties]);
 
   useEffect(() => {
     try {
@@ -908,7 +918,7 @@ export default function App() {
   }, [addonsState]);
 
   const projectFingerprint = useMemo(() => JSON.stringify({
-    objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
+    objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
     selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
