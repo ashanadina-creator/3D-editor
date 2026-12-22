@@ -54,6 +54,8 @@ export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
 export type SelectionToolMode = 'single' | 'rectangle' | 'brush';
 export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
+export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
+
 export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'smear';
 export type ShadingMode = 'solid' | 'wireframe' | 'xray';
 export type CameraProjection = 'perspective' | 'orthographic';
