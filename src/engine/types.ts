@@ -687,7 +687,7 @@ export interface SceneCollection {
 }
 
 export type CustomPropertyWidget = 'number' | 'slider' | 'color' | 'text' | 'checkbox';
-export interface CustomPropertyDriver { enabled: boolean; expression: string; targetObjectId?: string; targetPath?: 'roughness' | 'metalness' | 'opacity' | 'locationX' | 'locationY' | 'locationZ'; }
+export interface CustomPropertyDriver { enabled: boolean; expression: string; targetObjectId?: string; targetShapeKeyId?: string; targetPath?: 'roughness' | 'metalness' | 'opacity' | 'locationX' | 'locationY' | 'locationZ' | 'shapeKeyValue'; }
 export interface CustomPropertyDefinition { id: string; name: string; tab: string; section: string; widget: CustomPropertyWidget; value: number | string | boolean; min?: number; max?: number; step?: number; driver?: CustomPropertyDriver; }
 
 export interface SceneObject {
