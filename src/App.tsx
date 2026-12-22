@@ -975,6 +975,10 @@ export default function App() {
       if (driver.targetPath === 'roughness') return { ...current, roughness: Math.max(0, Math.min(1, value)) };
       if (driver.targetPath === 'metalness') return { ...current, metalness: Math.max(0, Math.min(1, value)) };
       if (driver.targetPath === 'opacity') return { ...current, opacity: Math.max(0, Math.min(1, value)) };
+      if (driver.targetPath === 'visible') return { ...current, visible: value >= 0.5 };
+      if (driver.targetPath === 'smoothFactor') return current.smoothMod ? { ...current, smoothMod: { ...current.smoothMod, factor: Math.max(0, Math.min(1, value)) } } : current;
+      if (driver.targetPath === 'shrinkwrapOffset') return current.shrinkwrap ? { ...current, shrinkwrap: { ...current.shrinkwrap, offset: value } } : current;
+      if (driver.targetPath === 'subdivideLevels') return current.subdivide ? { ...current, subdivide: { ...current.subdivide, levels: Math.max(1, Math.min(6, Math.round(value))) } } : current;
       if (driver.targetPath === 'locationX' || driver.targetPath === 'locationY' || driver.targetPath === 'locationZ') {
         const axis = driver.targetPath === 'locationX' ? 0 : driver.targetPath === 'locationY' ? 1 : 2;
         const origin: Vec3 = [...(current.origin ?? [0, 0, 0])] as Vec3;
