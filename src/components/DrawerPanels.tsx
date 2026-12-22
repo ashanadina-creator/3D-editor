@@ -151,6 +151,7 @@ interface DrawerPanelsProps {
   onKeyframeModifier: () => void;
   onKeyframeCamera: () => void;
   onKeyframeArmature: () => void;
+  onKeyframeShapeKey: (objectId: string, shapeKeyId: string, value: number) => void;
   onSelectAnimRigClip: (armatureId: string, clipId: string) => void;
   onAddArmatureTrack: (armatureId: string) => void;
   onOpenRigTabFromAnim: () => void;
@@ -285,6 +286,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onKeyframeModifier,
   onKeyframeCamera,
   onKeyframeArmature,
+  onKeyframeShapeKey,
   onSelectAnimRigClip,
   onAddArmatureTrack,
   onOpenRigTabFromAnim,
@@ -333,7 +335,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
       {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} onChange={onUpdateSceneCustomProperties} />}
       {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} sceneCustomProperties={sceneCustomProperties} onUpdateObject={onUpdateObject} />}
-      {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} />}
+      {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} sceneAnimTime={sceneAnimTime} onKeyframeShapeKey={onKeyframeShapeKey} />}
 
       {activeTab === 'create' && (
         <div className="max-w-3xl mx-auto space-y-3">
