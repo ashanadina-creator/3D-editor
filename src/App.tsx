@@ -117,6 +117,7 @@ import {
   SubdivideModifierConfig,
   SubdivideToolSettings,
   TransformMode,
+  GizmoOrientation,
   Vec3,
   VertexDisplaySettings,
   VertexGroup,
@@ -470,6 +471,7 @@ export default function App() {
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
+  const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
   const [pendingTransformMode, setPendingTransformMode] = useState<
     'translate' | 'rotate' | 'scale' | null
   >(null);
@@ -4457,6 +4459,8 @@ export default function App() {
       <TopBar
         selectionMode={selectionMode}
         shadingMode={shadingMode}
+        gizmoOrientation={gizmoOrientation}
+        onChangeGizmoOrientation={setGizmoOrientation}
         canUndo={historyIndex > 0}
         canRedo={historyIndex < history.length - 1}
         onChangeSelectionMode={handleChangeSelectionMode}
@@ -4480,6 +4484,7 @@ export default function App() {
           selectionOnlyVisible={selectionOnlyVisible}
           deleteBrushMode={deleteBrushMode}
           transformMode={transformMode}
+          gizmoOrientation={gizmoOrientation}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
           orbitLocked={orbitLocked}
