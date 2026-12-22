@@ -964,7 +964,7 @@ export default function App() {
       if (typeof animated === 'number') animatedValues[property.id] = animated;
     }
     return evaluateCustomPropertyDrivers(sceneCustomProperties, animatedValues, objects).values;
-  }, [sceneCustomProperties, sceneAnimation, sceneAnimTime]);
+  }, [sceneCustomProperties, sceneAnimation, sceneAnimTime, objects]);
 
   const viewportObjects = useMemo(() => objects.map((object) => {
     // Driver targets are applied to evaluated viewport objects only; source scene data stays editable and undo-safe.
