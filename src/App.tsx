@@ -122,6 +122,7 @@ import {
   VertexGroup,
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
+import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { SequenceStepEdit } from './components/SequenceStepEdit';
 import { AnimationPropertyProvider } from './components/AnimatableValue';
@@ -956,11 +957,26 @@ export default function App() {
 
   // The viewport receives evaluated geometry, while the saved mesh always keeps
   // its Basis and relative Shape Key offsets as the editable source of truth.
+  const drivenCustomPropertyValues = useMemo(() => {
+    const animatedValues: Record<string, number> = {};
+    for (const property of sceneCustomProperties) {
+      const animated = samplePropertyValue(sceneAnimation, property.id, sceneAnimTime);
+      if (typeof animated === 'number') animatedValues[property.id] = animated;
+    }
+    return evaluateCustomPropertyDrivers(sceneCustomProperties, animatedValues).values;
+  }, [sceneCustomProperties, sceneAnimation, sceneAnimTime]);
+
   const viewportObjects = useMemo(() => objects.map((object) => {
     const animatedShapeKeys = (object.mesh.shapeKeys ?? []).map((key) => {
       const propertyId = getShapeKeyAnimationPropertyId(object.id, key.id);
       const animatedValue = samplePropertyValue(sceneAnimation, propertyId, sceneAnimTime);
-      return typeof animatedValue === 'number' ? { ...key, value: animatedValue } : key;
+      const driverProperty = sceneCustomProperties.find((property) =>
+        property.driver?.enabled && property.driver.targetPath === 'shapeKeyValue' &&
+        property.driver.targetObjectId === object.id && property.driver.targetShapeKeyId === key.id
+      );
+      const drivenValue = driverProperty ? drivenCustomPropertyValues.get(driverProperty.id) : undefined;
+      const value = typeof drivenValue === 'number' ? drivenValue : animatedValue;
+      return typeof value === 'number' ? { ...key, value: Math.max(key.sliderMin, Math.min(key.sliderMax, value)) } : key;
     });
     const animatedMesh = { ...object.mesh, shapeKeys: animatedShapeKeys };
     if (selectionMode !== 'object' && object.id === activeObjectId && animatedMesh.activeShapeKeyId) {
@@ -973,7 +989,7 @@ export default function App() {
       return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
     }
     return { ...object, mesh: evaluateShapeKeys(animatedMesh, object.vertexGroups ?? []) };
-  }), [objects, selectionMode, activeObjectId, sceneAnimation, sceneAnimTime]);
+  }), [objects, selectionMode, activeObjectId, sceneAnimation, sceneAnimTime, sceneCustomProperties, drivenCustomPropertyValues]);
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
