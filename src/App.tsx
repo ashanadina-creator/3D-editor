@@ -358,14 +358,14 @@ function protectLockedVertexPositions(
   };
 }
 
-function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject): SceneObject {
+function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject, targetGroupId: string): SceneObject {
   if (!previous || !previous.vertexGroups?.length) return next;
   const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
   const added = next.mesh.vertices.filter((vertex) => !previousIds.has(vertex.id));
   if (added.length === 0) return next;
   const groups = (next.vertexGroups ?? previous.vertexGroups).map((group) => ({ ...group, vertexIds: [...group.vertexIds] }));
   const previousGroups = previous.vertexGroups.filter((group) => !group.isDefault && !group.locked && group.vertexIds.length > 0);
-  if (previousGroups.length === 0) return next;
+  const explicitTarget = targetGroupId !== '__auto__' ? groups.find((group) => group.id === targetGroupId && !group.locked && !group.isDefault) : undefined;
   const vertexById = new Map(previous.mesh.vertices.map((vertex) => [vertex.id, vertex]));
   const edgeLengths: number[] = [];
   previous.mesh.faces.forEach((face) => face.vertIds.forEach((id, index) => {
@@ -377,6 +377,10 @@ function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next
   const threshold = Math.max(averageEdge * 1.75, 0.0001);
   const defaultGroup = groups.find((group) => group.isDefault);
   added.forEach((vertex) => {
+    if (explicitTarget) {
+      explicitTarget.vertexIds.push(vertex.id);
+      return;
+    }
     let bestGroupId: string | null = null;
     let bestDistance = Infinity;
     previousGroups.forEach((group) => group.vertexIds.forEach((id) => {
@@ -470,6 +474,7 @@ export default function App() {
 
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
+  const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
   const [pendingTransformMode, setPendingTransformMode] = useState<
@@ -1052,7 +1057,7 @@ export default function App() {
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
-      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next));
+      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, vertexGroupNewVertexTarget));
       const snap = cloneSceneObjects(normalizedObjects);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
@@ -1063,7 +1068,7 @@ export default function App() {
       });
       setObjects(snap);
     },
-    [historyIndex, objects]
+    [historyIndex, objects, vertexGroupNewVertexTarget]
   );
 
   const handleUndo = useCallback(() => {
@@ -4751,6 +4756,8 @@ export default function App() {
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
+        vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
+        onVertexGroupNewVertexTargetChange={setVertexGroupNewVertexTarget}
         selectedVertexCount={selectedVerts.length}
         onCreateVertexGroup={(name, parentGroupId) => {
           if (!activeObject) return;
