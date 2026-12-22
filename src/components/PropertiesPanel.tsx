@@ -37,9 +37,10 @@ export const PropertiesPanel: React.FC<Props> = ({ object, objects, onUpdateObje
   const evaluation = useMemo(() => evaluateCustomPropertyDrivers(driverProperties, animatedSources), [driverProperties, animatedSources]);
   useEffect(() => {
     if (!object) return;
+    // When custom-property tracks exist, the Animation Engine owns all driver previews
+    // (including downstream dependencies), avoiding per-frame scene-history writes.
+    if (animation?.animation.tracks.some(track => track.kind === 'property' && track.targetId.startsWith('custom:') && track.keyframes.length > 0)) return;
     for (const property of properties) {
-      // Animated driver targets are represented by preview overrides, never scene-history writes.
-      if (animation?.animation.tracks.some(track => track.kind === 'property' && track.targetId === customAnimationId(object.id, property.id) && track.keyframes.length > 0)) continue;
       const driver = property.driver;
       if (!driver?.enabled || !driver.targetPath) continue;
       const target = objects.find(item => item.id === (driver.targetObjectId || object.id));
