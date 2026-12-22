@@ -1412,6 +1412,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             {(
               [
                 { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" /> },
+                { id: 'customProperties', label: 'Custom Property', icon: <GitCompareArrows className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'create', label: 'Tambah', icon: <Box className="w-3.5 h-3.5 shrink-0" /> },
                 {
                   id: 'modifiers',
