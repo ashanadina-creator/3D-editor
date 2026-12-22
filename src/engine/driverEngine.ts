@@ -55,6 +55,9 @@ export function evaluateDriverExpression(source: string, vars: Record<string, nu
 }
 export function evaluateCustomPropertyDrivers(properties: CustomPropertyDefinition[], animatedValues: Record<string, number> = {}) {
   const byId = new Map(properties.map(p => [p.id, p]));
+  const nameCounts = new Map<string, number>();
+  properties.forEach((property) => nameCounts.set(property.name, (nameCounts.get(property.name) ?? 0) + 1));
+  const byUniqueName = new Map(properties.filter((property) => nameCounts.get(property.name) === 1).map((property) => [property.name, property]));
   const values = new Map<string, number>(); const errors = new Map<string, string>(); const visiting = new Set<string>();
   const resolve = (id: string): number => {
     if (values.has(id)) return values.get(id)!;
@@ -65,7 +68,7 @@ export function evaluateCustomPropertyDrivers(properties: CustomPropertyDefiniti
       const vars: Record<string, number> = {};
       const identifiers = p.driver.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
       for (const identifier of identifiers) {
-        const source = byId.get(identifier);
+        const source = byId.get(identifier) ?? byUniqueName.get(identifier);
         if (source && (typeof source.value === 'number' || Number.isFinite(animatedValues[identifier]))) vars[identifier] = resolve(identifier);
       }
       result = evaluateDriverExpression(p.driver.expression, vars);
