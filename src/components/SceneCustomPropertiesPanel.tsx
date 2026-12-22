@@ -61,10 +61,16 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
                 <option value="shapeKeyValue">Shape Key Value</option><option value="roughness">Object Roughness</option><option value="metalness">Object Metalness</option><option value="opacity">Object Opacity</option><option value="locationX">Object Location X</option><option value="locationY">Object Location Y</option><option value="locationZ">Object Location Z</option>
               </select>
             </label>
-            {(!driver?.targetPath || driver.targetPath === 'shapeKeyValue') && <>
-              <label className="block space-y-1 text-[10px] text-slate-400">Target Object<select className={field} value={driver?.targetObjectId ?? ''} onChange={e => updateDriver(item,{targetObjectId:e.target.value,targetShapeKeyId:objects.find(o=>o.id===e.target.value)?.mesh.shapeKeys?.[0]?.id})}><option value="">Pilih object</option>{targetObjects.map(object => <option key={object.id} value={object.id}>{object.name}</option>)}</select></label>
-              <label className="block space-y-1 text-[10px] text-slate-400">Shape Key<select className={field} value={driver?.targetShapeKeyId ?? ''} onChange={e => updateDriver(item,{targetShapeKeyId:e.target.value})} disabled={!selectedTarget}><option value="">Pilih Shape Key</option>{(selectedTarget?.mesh.shapeKeys ?? []).map(key => <option key={key.id} value={key.id}>{key.name}</option>)}</select></label>
-            </>}
+            <label className="block space-y-1 text-[10px] text-slate-400">Target Object
+              <select className={field} value={driver?.targetObjectId ?? ''} onChange={e => updateDriver(item,{targetObjectId:e.target.value,targetShapeKeyId:objects.find(o=>o.id===e.target.value)?.mesh.shapeKeys?.[0]?.id})}>
+                <option value="">Pilih object</option>{objects.map(object => <option key={object.id} value={object.id}>{object.name}</option>)}
+              </select>
+            </label>
+            {(!driver?.targetPath || driver.targetPath === 'shapeKeyValue') && <label className="block space-y-1 text-[10px] text-slate-400">Shape Key
+              <select className={field} value={driver?.targetShapeKeyId ?? ''} onChange={e => updateDriver(item,{targetShapeKeyId:e.target.value})} disabled={!selectedTarget}>
+                <option value="">Pilih Shape Key</option>{(selectedTarget?.mesh.shapeKeys ?? []).map(key => <option key={key.id} value={key.id}>{key.name}</option>)}
+              </select>
+            </label>}
             <div className="space-y-2 rounded-lg bg-black/20 p-2">
               <div className="flex items-center justify-between"><span className="text-[10px] font-semibold text-slate-300">Variables</span><button type="button" className={button} onClick={() => addVariable(item)}><Plus className="mr-1 inline h-3 w-3"/> Add variable</button></div>
               {(driver?.variables ?? []).map(variable => <div key={variable.id} className="space-y-1 rounded-md border border-white/5 p-2">
