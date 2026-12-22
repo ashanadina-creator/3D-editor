@@ -87,6 +87,8 @@ export interface MirrorConfig {
   mergeThreshold: number;
   bisect: boolean;
   preventCrossing?: boolean;
+  /** Prevent editing geometry generated on mirrored sides in Edit Mode. */
+  lockMirroredSide?: boolean;
   offsetX?: number;
   offsetY?: number;
   offsetZ?: number;
