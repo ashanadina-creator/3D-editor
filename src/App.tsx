@@ -2713,7 +2713,35 @@ export default function App() {
   // Scene & Export
   const handleUpdateObject = useCallback(
     (id: string, patch: Partial<SceneObject>) => {
-      const next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
+      const currentObject = objects.find((object) => object.id === id);
+      let safePatch = patch;
+
+      // A locked vertex group protects the positions of its member vertices.
+      // Keep this guard at the object-update boundary so every viewport
+      // transform path (move, rotate, and scale) observes the same rule.
+      if (currentObject && patch.mesh && currentObject.vertexGroups?.some((group) => group.locked)) {
+        const lockedVertexIds = new Set(
+          currentObject.vertexGroups
+            .filter((group) => group.locked)
+            .flatMap((group) => group.vertexIds)
+        );
+        if (lockedVertexIds.size > 0) {
+          const originalVertices = new Map(
+            currentObject.mesh.vertices.map((vertex) => [vertex.id, vertex])
+          );
+          const protectedMesh: MeshData = {
+            ...patch.mesh,
+            vertices: patch.mesh.vertices.map((vertex) => {
+              if (!lockedVertexIds.has(vertex.id)) return vertex;
+              const original = originalVertices.get(vertex.id);
+              return original ? { ...vertex, pos: [...original.pos] as Vec3 } : vertex;
+            }),
+          };
+          safePatch = { ...patch, mesh: protectedMesh };
+        }
+      }
+
+      const next = objects.map((o) => (o.id === id ? { ...o, ...safePatch } : o));
       pushHistory(next);
     },
     [objects, pushHistory]
