@@ -4723,6 +4723,8 @@ export default function App() {
             activeTab={activeDrawer}
             activeObject={selectedObject}
             objects={objects}
+            sceneCustomProperties={sceneCustomProperties}
+            onUpdateSceneCustomProperties={setSceneCustomProperties}
             referenceImages={referenceImages}
             paintSettings={paintSettings}
             addIntoActiveMesh={addIntoActiveMesh}
