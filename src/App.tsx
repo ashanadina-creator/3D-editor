@@ -963,11 +963,27 @@ export default function App() {
       const animated = samplePropertyValue(sceneAnimation, property.id, sceneAnimTime);
       if (typeof animated === 'number') animatedValues[property.id] = animated;
     }
-    return evaluateCustomPropertyDrivers(sceneCustomProperties, animatedValues).values;
+    return evaluateCustomPropertyDrivers(sceneCustomProperties, animatedValues, objects).values;
   }, [sceneCustomProperties, sceneAnimation, sceneAnimTime]);
 
   const viewportObjects = useMemo(() => objects.map((object) => {
-    const animatedShapeKeys = (object.mesh.shapeKeys ?? []).map((key) => {
+    // Driver targets are applied to evaluated viewport objects only; source scene data stays editable and undo-safe.
+    const drivenObject = sceneCustomProperties.reduce((current, property) => {
+      const driver = property.driver;
+      const value = drivenCustomPropertyValues.get(property.id);
+      if (!driver?.enabled || driver.targetObjectId !== object.id || typeof value !== 'number') return current;
+      if (driver.targetPath === 'roughness') return { ...current, roughness: Math.max(0, Math.min(1, value)) };
+      if (driver.targetPath === 'metalness') return { ...current, metalness: Math.max(0, Math.min(1, value)) };
+      if (driver.targetPath === 'opacity') return { ...current, opacity: Math.max(0, Math.min(1, value)) };
+      if (driver.targetPath === 'locationX' || driver.targetPath === 'locationY' || driver.targetPath === 'locationZ') {
+        const axis = driver.targetPath === 'locationX' ? 0 : driver.targetPath === 'locationY' ? 1 : 2;
+        const origin: Vec3 = [...(current.origin ?? [0, 0, 0])] as Vec3;
+        origin[axis] = value;
+        return { ...current, origin };
+      }
+      return current;
+    }, object);
+    const animatedShapeKeys = (drivenObject.mesh.shapeKeys ?? []).map((key) => {
       const propertyId = getShapeKeyAnimationPropertyId(object.id, key.id);
       const animatedValue = samplePropertyValue(sceneAnimation, propertyId, sceneAnimTime);
       const driverProperty = sceneCustomProperties.find((property) =>
@@ -986,9 +1002,9 @@ export default function App() {
           key.id === animatedMesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
         ),
       };
-      return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
+      return { ...drivenObject, mesh: evaluateShapeKeys(editMesh, drivenObject.vertexGroups ?? []) };
     }
-    return { ...object, mesh: evaluateShapeKeys(animatedMesh, object.vertexGroups ?? []) };
+    return { ...drivenObject, mesh: evaluateShapeKeys(animatedMesh, drivenObject.vertexGroups ?? []) };
   }), [objects, selectionMode, activeObjectId, sceneAnimation, sceneAnimTime, sceneCustomProperties, drivenCustomPropertyValues]);
 
   const pushHistory = useCallback(
