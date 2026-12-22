@@ -371,6 +371,11 @@ export function evaluateSceneAnimation(
   };
 }
 
+/** Stable property target ID for a Shape Key Value animation track. */
+export function getShapeKeyAnimationPropertyId(objectId: string, shapeKeyId: string): string {
+  return 'shapeKey:' + objectId + ':' + shapeKeyId;
+}
+
 export function getPropertyTrack(
   state: SceneAnimationState,
   propertyId: string
