@@ -53,20 +53,20 @@ export function evaluateDriverExpression(source: string, vars: Record<string, nu
   const result = parse(0); if (peek().kind !== 'eof') throw new Error('Unexpected token: ' + peek().value);
   if (!Number.isFinite(result)) throw new Error('Driver result is not finite'); return result;
 }
-export function evaluateCustomPropertyDrivers(properties: CustomPropertyDefinition[]) {
+export function evaluateCustomPropertyDrivers(properties: CustomPropertyDefinition[], animatedValues: Record<string, number> = {}) {
   const byId = new Map(properties.map(p => [p.id, p]));
   const values = new Map<string, number>(); const errors = new Map<string, string>(); const visiting = new Set<string>();
   const resolve = (id: string): number => {
     if (values.has(id)) return values.get(id)!;
-    const p = byId.get(id); if (!p || typeof p.value !== 'number') throw new Error('Missing numeric source property');
+    const p = byId.get(id); if (!p || (typeof p.value !== 'number' && !Number.isFinite(animatedValues[id]))) throw new Error('Missing numeric source property');
     if (visiting.has(id)) throw new Error('Circular driver dependency detected');
-    visiting.add(id); let result = p.value;
+    visiting.add(id); let result = Number.isFinite(animatedValues[id]) ? animatedValues[id] : p.value as number;
     if (p.driver?.enabled) {
       const vars: Record<string, number> = {};
       const identifiers = p.driver.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
       for (const identifier of identifiers) {
         const source = byId.get(identifier);
-        if (source && typeof source.value === 'number') vars[identifier] = resolve(identifier);
+        if (source && (typeof source.value === 'number' || Number.isFinite(animatedValues[identifier]))) vars[identifier] = resolve(identifier);
       }
       result = evaluateDriverExpression(p.driver.expression, vars);
     }
