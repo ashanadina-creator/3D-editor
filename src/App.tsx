@@ -1388,7 +1388,7 @@ export default function App() {
             }
             return {
               ...o,
-              mesh: protectLockedVertexPositions(newMesh, o.mesh, o.vertexGroups),
+              mesh: selectionMode === 'object' ? newMesh : protectLockedVertexPositions(newMesh, o.mesh, o.vertexGroups),
               origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
             };
           }
@@ -1419,7 +1419,7 @@ export default function App() {
           const lockedVertexIds = new Set(
             (o.vertexGroups ?? []).filter((group) => group.locked).flatMap((group) => group.vertexIds)
           );
-          let nextMesh = cloneMeshData(protectLockedVertexPositions(afterMesh, o.mesh, o.vertexGroups));
+          let nextMesh = cloneMeshData(selectionMode === 'object' ? afterMesh : protectLockedVertexPositions(afterMesh, o.mesh, o.vertexGroups));
           if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
             const activeKeyId = o.mesh.activeShapeKeyId;
             nextMesh = {
