@@ -367,14 +367,6 @@ function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next
   const previousGroups = previous.vertexGroups.filter((group) => !group.isDefault && !group.locked && group.vertexIds.length > 0);
   const explicitTarget = targetGroupId && targetGroupId !== '__auto__' ? groups.find((group) => group.id === targetGroupId && !group.locked && !group.isDefault) : undefined;
   const vertexById = new Map(previous.mesh.vertices.map((vertex) => [vertex.id, vertex]));
-  const edgeLengths: number[] = [];
-  previous.mesh.faces.forEach((face) => face.vertIds.forEach((id, index) => {
-    const a = vertexById.get(id);
-    const b = vertexById.get(face.vertIds[(index + 1) % face.vertIds.length]);
-    if (a && b) edgeLengths.push(Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2]));
-  }));
-  const averageEdge = edgeLengths.length ? edgeLengths.reduce((sum, value) => sum + value, 0) / edgeLengths.length : 0;
-  const threshold = Math.max(averageEdge * 1.75, 0.0001);
   const defaultGroup = groups.find((group) => group.isDefault);
   added.forEach((vertex) => {
     if (explicitTarget) {
