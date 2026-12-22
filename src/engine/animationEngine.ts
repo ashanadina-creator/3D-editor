@@ -317,19 +317,20 @@ export function evaluateSceneAnimation(
     }
   }
 
-  // Evaluate custom-property drivers against animated values without mutating the scene.
+  // Evaluate scene-wide custom-property drivers against animated values without mutating the scene.
+  const allCustomProperties = _objects.flatMap((item) => item.customProperties ?? []);
+  const animatedCustomValues: Record<string, number> = {};
   for (const sourceObject of _objects) {
-    const customProperties = sourceObject.customProperties ?? [];
-    if (customProperties.length === 0) continue;
-    const animatedValues: Record<string, number> = {};
-    for (const property of customProperties) {
+    for (const property of sourceObject.customProperties ?? []) {
       const sampled = properties[`custom:${sourceObject.id}:${property.id}`];
-      if (typeof sampled === 'number') animatedValues[property.id] = sampled;
+      if (typeof sampled === 'number') animatedCustomValues[property.id] = sampled;
     }
-    const driven = evaluateCustomPropertyDrivers(customProperties, animatedValues);
-    for (const property of customProperties) {
+  }
+  const drivenProperties = evaluateCustomPropertyDrivers(allCustomProperties, animatedCustomValues);
+  for (const sourceObject of _objects) {
+    for (const property of sourceObject.customProperties ?? []) {
       if (!property.driver?.enabled || !property.driver.targetPath) continue;
-      const result = driven.values.get(property.id);
+      const result = drivenProperties.values.get(property.id);
       if (result === undefined) continue;
       const targetId = property.driver.targetObjectId || sourceObject.id;
       const target = _objects.find((item) => item.id === targetId);
@@ -337,8 +338,7 @@ export function evaluateSceneAnimation(
       const state = ensureObjState(targetId);
       const path = property.driver.targetPath;
       if (path === 'roughness' || path === 'metalness' || path === 'opacity') {
-        const value = Math.max(0, Math.min(1, result));
-        state[path] = value;
+        state[path] = Math.max(0, Math.min(1, result));
       } else {
         const axis = path === 'locationX' ? 0 : path === 'locationY' ? 1 : 2;
         state.posOffset[axis] = result - (target.origin?.[axis] ?? 0);
