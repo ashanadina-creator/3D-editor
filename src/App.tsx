@@ -865,7 +865,7 @@ export default function App() {
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
-    loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, history, historyIndex, dataBlocks]);
+    loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, sceneCustomProperties, addonsState, history, historyIndex, dataBlocks]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
@@ -873,7 +873,7 @@ export default function App() {
       try {
         localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ objects, collections, armatures, activeArmatureId, sceneAnimation })
+          JSON.stringify({ objects, collections, armatures, activeArmatureId, sceneAnimation, sceneCustomProperties })
         );
       } catch {
         // Ignore quota exceeded
@@ -930,7 +930,7 @@ export default function App() {
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
-    loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, addonsState, dataBlocks]);
+    loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, sceneAnimation, sceneCustomProperties, addonsState, dataBlocks]);
   useEffect(() => {
     if (!dataBlocksReady) return;
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
