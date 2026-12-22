@@ -369,6 +369,10 @@ function applyTextureVectorTransform(
   tex.updateMatrix();
 }
 
+function isMirroredSign(sign: MirrorSign): boolean {
+  return sign[0] === -1 || sign[1] === -1 || sign[2] === -1;
+}
+
 function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign {
   if (!mirror.enabled || mirror.lockMirroredSide) return [1, 1, 1];
   return [
@@ -2607,6 +2611,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (hasMirror && mirrorEval) {
               const origin = mirrorEval.vertOrigins.get(vertex.id);
               if (!origin || origin.origVertId === null) continue;
+              if (activeObj.mirror.lockMirroredSide && isMirroredSign(origin.sign)) continue;
               originalId = origin.origVertId;
             }
             result.verts.add(originalId);
@@ -2645,7 +2650,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 !originA ||
                 !originB ||
                 originA.origVertId === null ||
-                originB.origVertId === null
+                originB.origVertId === null ||
+                (activeObj.mirror.lockMirroredSide && (isMirroredSign(originA.sign) || isMirroredSign(originB.sign)))
               ) {
                 continue;
               }
@@ -2675,6 +2681,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const origin = hasMirror && mirrorEval
               ? mirrorEval.faceOrigins.get(face.id)
               : undefined;
+            if (activeObj.mirror.lockMirroredSide && origin && isMirroredSign(origin.sign)) continue;
             result.faces.add(origin?.origFaceId ?? face.id);
           }
         }
@@ -3204,6 +3211,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               if (!org || org.origVertId === null) continue;
               origVertId = org.origVertId;
               sign = org.sign;
+              if (activeObj.mirror.lockMirroredSide && isMirroredSign(sign)) continue;
             }
 
             _vec3A.set(v.pos[0], v.pos[1], v.pos[2]);
@@ -3530,6 +3538,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               if (hasMirrorEval && mirrorEval) {
                 const org = mirrorEval.faceOrigins.get(rawFaceId);
                 if (org) {
+                  if (activeObj.mirror.lockMirroredSide && isMirroredSign(org.sign)) return;
                   fId = org.origFaceId;
                   pickedSign = [org.sign[0], org.sign[1], org.sign[2]];
                 }
@@ -3572,6 +3581,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (hasMirrorEval && mirrorEval) {
               const org = mirrorEval.vertOrigins.get(v.id);
               if (!org || org.origVertId === null) continue;
+              if (activeObj.mirror.lockMirroredSide && isMirroredSign(org.sign)) continue;
               origVertId = org.origVertId;
               vSign = org.sign;
             }
@@ -3642,7 +3652,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (hasMirrorEval && mirrorEval) {
               const orgA = mirrorEval.vertOrigins.get(edge.a);
               const orgB = mirrorEval.vertOrigins.get(edge.b);
-              if (!orgA || !orgB || orgA.origVertId === null || orgB.origVertId === null) {
+              if (!orgA || !orgB || orgA.origVertId === null || orgB.origVertId === null ||
+                (activeObj.mirror.lockMirroredSide && (isMirroredSign(orgA.sign) || isMirroredSign(orgB.sign)))) {
                 continue;
               }
               origKey = makeEdgeKey(orgA.origVertId, orgB.origVertId);
@@ -4409,7 +4420,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             hasMirror && mirrorEval
               ? cageMeshData.vertices.filter((v) => {
                   const org = mirrorEval.vertOrigins.get(v.id);
-                  return org && org.origVertId !== null && !hiddenVertexIds.has(org.origVertId);
+                  return org && org.origVertId !== null &&
+                    !(obj.mirror.lockMirroredSide && isMirroredSign(org.sign)) &&
+                    !hiddenVertexIds.has(org.origVertId);
                 })
               : cageMeshData.vertices.filter((vertex) => !hiddenVertexIds.has(vertex.id));
 
