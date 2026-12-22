@@ -1001,8 +1001,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           renderer.render(scene, cam);
           if (
             runtime.lockedMirrorOutlineMesh &&
-            propsRef.current.activeObjectId &&
-            propsRef.current.objects.find((obj) => obj.id === propsRef.current.activeObjectId)?.mirror.lockMirroredSide
+            propsRef.current.activeObjectId
           ) {
             const lockedMesh = runtime.lockedMirrorOutlineMesh;
             const sourceMesh = runtime.activeHitMeshes.get(propsRef.current.activeObjectId)?.mesh;
@@ -1016,6 +1015,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               const dh = Math.max(1, Math.floor(_drawBufSize.y));
               if (outlineMaskTarget.width !== dw || outlineMaskTarget.height !== dh) outlineMaskTarget.setSize(dw, dh);
               outlineQuadMat.uniforms.uTexelSize.value.set(1 / dw, 1 / dh);
+              outlineMaskMat.map = null;
+              outlineMaskMat.alphaMap = null;
+              outlineMaskMat.alphaTest = 0;
               outlineMaskMesh.geometry = lockedMesh.geometry;
               outlineMaskMesh.matrix.copy(lockedMesh.matrixWorld);
               outlineMaskMesh.matrixWorld.copy(lockedMesh.matrixWorld);
@@ -4465,6 +4467,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             rt.lockedMirrorOutlineMesh = new THREE.Mesh(lockedGeo, outlineMaskMat);
             rt.lockedMirrorOutlineMesh.frustumCulled = false;
             rt.lockedMirrorOutlineMesh.matrixAutoUpdate = false;
+            activeDisplayMesh.updateWorldMatrix(true, false);
             rt.lockedMirrorOutlineMesh.matrix.copy(activeDisplayMesh.matrixWorld);
             rt.lockedMirrorOutlineMesh.matrixWorld.copy(activeDisplayMesh.matrixWorld);
           }
