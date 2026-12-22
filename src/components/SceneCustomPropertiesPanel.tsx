@@ -33,7 +33,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
   };
   const patchVariable = (item: CustomPropertyDefinition, id: string, patch: Partial<CustomPropertyDriverVariable>) =>
     updateDriver(item, { variables: (item.driver?.variables ?? []).map(v => v.id === id ? { ...v, ...patch } : v) });
-  const targetObjects = objects.filter(object => (object.mesh.shapeKeys?.length ?? 0) > 0);
+  const targetObjects = objects;
   const dependencyGraph = buildDriverDependencyGraph(properties);
   const cyclicDriverIds = findDriverDependencyCycles(dependencyGraph);
   return <div className="mx-auto w-full max-w-3xl space-y-3 pb-2">
@@ -62,7 +62,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
             <label className="flex min-h-9 items-center gap-2 text-xs text-slate-300"><input type="checkbox" className="h-4 w-4 accent-violet-400" checked={!!driver?.enabled} onChange={e => updateDriver(item,{enabled:e.target.checked})}/> Aktifkan Driver</label>
             <label className="block space-y-1 text-[10px] text-slate-400">Target
               <select className={field} value={driver?.targetPath ?? 'shapeKeyValue'} onChange={e => updateDriver(item,{targetPath:e.target.value as any})}>
-                <option value="shapeKeyValue">Shape Key Value</option><option value="roughness">Object Roughness</option><option value="metalness">Object Metalness</option><option value="opacity">Object Opacity</option><option value="locationX">Object Location X</option><option value="locationY">Object Location Y</option><option value="locationZ">Object Location Z</option>
+                <option value="shapeKeyValue">Shape Key Value</option><option value="roughness">Object Roughness</option><option value="metalness">Object Metalness</option><option value="opacity">Object Opacity</option><option value="locationX">Object Location X</option><option value="locationY">Object Location Y</option><option value="locationZ">Object Location Z</option><option value="visible">Object Visibility (0/1)</option><option value="smoothFactor">Smooth Modifier Factor</option><option value="shrinkwrapOffset">Shrinkwrap Modifier Offset</option><option value="subdivideLevels">Subdivision Levels</option>
               </select>
             </label>
             <label className="block space-y-1 text-[10px] text-slate-400">Target Object
@@ -83,7 +83,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
                 {variable.sourceType === 'sceneProperty' ? <select className={field} value={variable.sourceId} onChange={e => patchVariable(item,variable.id,{sourceId:e.target.value})}><option value="">Pilih numeric property</option>{properties.filter(p=>p.id!==item.id&&typeof p.value==='number').map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select> : <><select className={field} value={variable.sourceId} onChange={e => patchVariable(item,variable.id,{sourceId:e.target.value})}><option value="">Pilih object</option>{objects.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select><select className={field} value={variable.channel ?? 'locationX'} onChange={e => patchVariable(item,variable.id,{channel:e.target.value as DriverTransformChannel})}>{channels.map(channel=><option key={channel} value={channel}>{channel}</option>)}</select></>}
               </div>)}
               <label className="block space-y-1 text-[10px] text-slate-400">Expression<input className={field} value={driver?.expression ?? '0'} onChange={e => updateDriver(item,{expression:e.target.value})} placeholder="Contoh: strength * 0.01"/></label>
-              <div className="text-[10px] leading-relaxed text-slate-400">Gunakan nama variable yang dibuat di atas. Contoh: <span className="text-violet-200">strength * 0.01 + height</span>. Fungsi: sin, cos, abs, min, max, clamp, sqrt, round. Nama property/ID lama Stage 5B tetap didukung.</div>
+              <div className="text-[10px] leading-relaxed text-slate-400">Target tambahan: Visibility (0/1), Smooth Factor, Shrinkwrap Offset, dan Subdivision Levels (1–6). Target modifier hanya bekerja jika modifier terkait sudah terpasang pada object. Gunakan nama variable yang dibuat di atas. Contoh: <span className="text-violet-200">strength * 0.01 + height</span>. Fungsi: sin, cos, abs, min, max, clamp, sqrt, round. Nama property/ID lama Stage 5B tetap didukung.</div>
               <div className="rounded-md border border-white/5 bg-[#11151d] p-2 text-[10px] text-slate-400"><div className="mb-1 font-semibold uppercase tracking-wide text-slate-500">Dependency graph</div>{dependencies.length ? <div className="flex flex-wrap items-center gap-1">{dependencies.map(dependency => <span key={dependency.propertyId} className="rounded-md border border-sky-400/20 bg-sky-400/10 px-2 py-1 text-sky-200">{dependency.propertyName}</span>)}</div> : <span>Driver tidak membaca Scene Custom Property lain.</span>}{hasCycle && <div className="mt-1 text-red-300">Circular dependency terdeteksi pada graph.</div>}</div>
               {error && <div className="rounded-md border border-red-400/20 bg-red-500/10 p-2 text-[10px] text-red-300">Driver error: {error}</div>}
             </div>
