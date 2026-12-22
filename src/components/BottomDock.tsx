@@ -100,6 +100,8 @@ interface BottomDockProps {
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
   vertexDisplay: VertexDisplaySettings;
   vertexGroups: VertexGroup[];
+  vertexGroupNewVertexTarget: string;
+  onVertexGroupNewVertexTargetChange: (targetId: string) => void;
   selectedVertexCount: number;
   onCreateVertexGroup: (name: string, parentGroupId?: string) => void;
   onToggleVertexGroupVisibility: (groupId: string) => void;
@@ -211,6 +213,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateProportionalEditing,
   vertexDisplay,
   vertexGroups,
+  vertexGroupNewVertexTarget,
+  onVertexGroupNewVertexTargetChange,
   selectedVertexCount,
   onCreateVertexGroup,
   onToggleVertexGroupVisibility,
@@ -1207,10 +1211,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     </div>)}
                   </div>
                   <div className="flex gap-2">
-                    <select value={assignGroupId} onChange={(e) => setAssignGroupId(e.target.value)} className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200">{vertexGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select>
-                    <button type="button" disabled={selectedVertexCount === 0 || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
+                    <select value={vertexGroupNewVertexTarget} onChange={(e) => onVertexGroupNewVertexTargetChange(e.target.value)} aria-label="Penempatan vertex baru" className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="__auto__">Otomatis · ikuti group sekitar</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id} disabled={Boolean(group.locked)}>{group.name}{group.locked ? " · terkunci" : ""}</option>)}</select>
+                    <button type="button" disabled={selectedVertexCount === 0 || !vertexGroups.some((group) => group.id === assignGroupId) || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
                   </div>
-                  <p className="text-[10px] text-slate-500">Vertex yang belum dimasukkan ke group lain otomatis menjadi anggota Default.</p>
+                  <p className="text-[10px] text-slate-500">Otomatis mengikuti group terdekat; pilih group tertentu untuk memasukkan semua vertex baru ke sana. Group terkunci dilewati.</p>
                 </div>
               </div>
             )}
