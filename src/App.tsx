@@ -365,7 +365,7 @@ function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next
   if (added.length === 0) return next;
   const groups = (next.vertexGroups ?? previous.vertexGroups).map((group) => ({ ...group, vertexIds: [...group.vertexIds] }));
   const previousGroups = previous.vertexGroups.filter((group) => !group.isDefault && !group.locked && group.vertexIds.length > 0);
-  const explicitTarget = targetGroupId !== '__auto__' ? groups.find((group) => group.id === targetGroupId && !group.locked && !group.isDefault) : undefined;
+  const explicitTarget = targetGroupId && targetGroupId !== '__auto__' ? groups.find((group) => group.id === targetGroupId && !group.locked && !group.isDefault) : undefined;
   const vertexById = new Map(previous.mesh.vertices.map((vertex) => [vertex.id, vertex]));
   const edgeLengths: number[] = [];
   previous.mesh.faces.forEach((face) => face.vertIds.forEach((id, index) => {
@@ -389,7 +389,7 @@ function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next
       const distance = Math.hypot(vertex.pos[0] - member.pos[0], vertex.pos[1] - member.pos[1], vertex.pos[2] - member.pos[2]);
       if (distance < bestDistance) { bestDistance = distance; bestGroupId = group.id; }
     }));
-    if (bestGroupId && bestDistance <= threshold) {
+    if (bestGroupId) {
       const target = groups.find((group) => group.id === bestGroupId);
       if (target) target.vertexIds.push(vertex.id);
     } else if (defaultGroup) defaultGroup.vertexIds.push(vertex.id);
@@ -474,7 +474,6 @@ export default function App() {
 
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
-  const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
   const [pendingTransformMode, setPendingTransformMode] = useState<
@@ -1057,7 +1056,7 @@ export default function App() {
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
-      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, vertexGroupNewVertexTarget));
+      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, parentGroupId));
       const snap = cloneSceneObjects(normalizedObjects);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
@@ -1068,7 +1067,7 @@ export default function App() {
       });
       setObjects(snap);
     },
-    [historyIndex, objects, vertexGroupNewVertexTarget]
+    [historyIndex, objects, parentGroupId]
   );
 
   const handleUndo = useCallback(() => {
@@ -4756,8 +4755,6 @@ export default function App() {
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
-        vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
-        onVertexGroupNewVertexTargetChange={setVertexGroupNewVertexTarget}
         selectedVertexCount={selectedVerts.length}
         onCreateVertexGroup={(name, parentGroupId) => {
           if (!activeObject) return;
@@ -4768,7 +4765,7 @@ export default function App() {
             showToast('Vertex berada di group terkunci');
             return;
           }
-          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false, parentGroupId: parentGroupId || undefined };
+          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false, parentGroupId: parentGroupId && parentGroupId !== '__auto__' ? parentGroupId : undefined };
           const nextGroups = [...groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.vertexIds.filter((id) => !assignableIds.includes(id)) })).filter((g) => !g.isDefault), group, { id: 'default', name: 'Default', vertexIds: groups.find((g) => g.isDefault)?.vertexIds ?? [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, locked: groups.find((g) => g.isDefault)?.locked ?? false, isDefault: true }];
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
           showToast('Vertex Group "' + name + '" dibuat');
