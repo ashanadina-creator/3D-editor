@@ -526,6 +526,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         lastCamKey: string;
       } | null;
       screenOutlineTargetMesh: THREE.Mesh | null;
+      lockedMirrorOutlineMesh: THREE.Mesh | null;
       isSoftwareGl: boolean;
       cameraAnim: { active: boolean; pos: THREE.Vector3; target: THREE.Vector3 };
       activeHitMeshes: Map<string, { mesh: THREE.Mesh; triToFaceId: number[] }>;
@@ -998,6 +999,44 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.updateVertexInstances(cam);
           runtime.updateSelectionOutline(cam);
           renderer.render(scene, cam);
+          if (
+            runtime.lockedMirrorOutlineMesh &&
+            propsRef.current.activeObjectId &&
+            propsRef.current.objects.find((obj) => obj.id === propsRef.current.activeObjectId)?.mirror.lockMirroredSide
+          ) {
+            const lockedMesh = runtime.lockedMirrorOutlineMesh;
+            const sourceMesh = runtime.activeHitMeshes.get(propsRef.current.activeObjectId)?.mesh;
+            if (sourceMesh) {
+              sourceMesh.updateWorldMatrix(true, false);
+              lockedMesh.matrix.copy(sourceMesh.matrixWorld);
+              lockedMesh.matrixWorld.copy(sourceMesh.matrixWorld);
+              lockedMesh.matrixWorldNeedsUpdate = false;
+              renderer.getDrawingBufferSize(_drawBufSize);
+              const dw = Math.max(1, Math.floor(_drawBufSize.x));
+              const dh = Math.max(1, Math.floor(_drawBufSize.y));
+              if (outlineMaskTarget.width !== dw || outlineMaskTarget.height !== dh) outlineMaskTarget.setSize(dw, dh);
+              outlineQuadMat.uniforms.uTexelSize.value.set(1 / dw, 1 / dh);
+              outlineMaskMesh.geometry = lockedMesh.geometry;
+              outlineMaskMesh.matrix.copy(lockedMesh.matrixWorld);
+              outlineMaskMesh.matrixWorld.copy(lockedMesh.matrixWorld);
+              outlineMaskMesh.matrixWorldNeedsUpdate = false;
+              const prevTarget = renderer.getRenderTarget();
+              const prevAutoClear = renderer.autoClear;
+              const prevClearColor = renderer.getClearColor(_tmpClearColor);
+              const prevClearAlpha = renderer.getClearAlpha();
+              renderer.setRenderTarget(outlineMaskTarget);
+              renderer.setClearColor(0x000000, 0);
+              renderer.clear(true, true, false);
+              renderer.render(outlineMaskScene, cam);
+              renderer.setRenderTarget(prevTarget);
+              renderer.setClearColor(prevClearColor, prevClearAlpha);
+              outlineQuadMat.uniforms.uColor.value.set(0xa855f7);
+              renderer.autoClear = false;
+              renderer.render(outlineQuadScene, outlineQuadCam);
+              renderer.autoClear = prevAutoClear;
+              outlineQuadMat.uniforms.uColor.value.set(0xffa21a);
+            }
+          }
           if (
             runtime.screenOutlineTargetMesh &&
             propsRef.current.selectionHighlightMode === 'screenOutline' &&
@@ -1614,6 +1653,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           lastCamKey: string;
         } | null,
         screenOutlineTargetMesh: null as THREE.Mesh | null,
+        lockedMirrorOutlineMesh: null as THREE.Mesh | null,
         texCache: new Map(),
         paintCanvases: new Map(),
         paintState: {
@@ -3877,6 +3917,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.lastVertDisplayKey = '';
       rt.silhouetteState = null;
       rt.screenOutlineTargetMesh = null;
+      if (rt.lockedMirrorOutlineMesh) {
+        rt.lockedMirrorOutlineMesh.geometry.dispose();
+        rt.lockedMirrorOutlineMesh = null;
+      }
 
       const objectsById = new Map(props.objects.map((o) => [o.id, o]));
       const collectionsById = new Map((props.collections ?? []).map((c) => [c.id, c]));
@@ -4391,6 +4435,38 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               }
               outlineGeometry.dispose();
             }
+          }
+        }
+
+        // Build a dedicated mirrored-side mask geometry for the purple screen-space lock outline.
+        if (isActive && hasMirror && mirrorEval && obj.mirror.lockMirroredSide) {
+          const vertMap = getVertMap(mirrorEval.mesh);
+          const lockedPositions: number[] = [];
+          for (const face of mirrorEval.mesh.faces) {
+            const origin = mirrorEval.faceOrigins.get(face.id);
+            if (!origin || !isMirroredSign(origin.sign)) continue;
+            const faceVerts = face.vertIds.map((id) => vertMap.get(id)).filter(Boolean);
+            if (faceVerts.length < 3) continue;
+            const first = faceVerts[0]!;
+            for (let i = 1; i < faceVerts.length - 1; i++) {
+              const second = faceVerts[i]!;
+              const third = faceVerts[i + 1]!;
+              lockedPositions.push(
+                first.pos[0], first.pos[1], first.pos[2],
+                second.pos[0], second.pos[1], second.pos[2],
+                third.pos[0], third.pos[1], third.pos[2]
+              );
+            }
+          }
+          if (lockedPositions.length > 0) {
+            const lockedGeo = new THREE.BufferGeometry();
+            lockedGeo.setAttribute('position', new THREE.Float32BufferAttribute(lockedPositions, 3));
+            lockedGeo.computeBoundingSphere();
+            rt.lockedMirrorOutlineMesh = new THREE.Mesh(lockedGeo, outlineMaskMat);
+            rt.lockedMirrorOutlineMesh.frustumCulled = false;
+            rt.lockedMirrorOutlineMesh.matrixAutoUpdate = false;
+            rt.lockedMirrorOutlineMesh.matrix.copy(activeDisplayMesh.matrixWorld);
+            rt.lockedMirrorOutlineMesh.matrixWorld.copy(activeDisplayMesh.matrixWorld);
           }
         }
 
