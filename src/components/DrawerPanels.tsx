@@ -39,6 +39,7 @@ import {
   SceneAnimationState,
   SceneCollection,
   SceneObject,
+  CustomPropertyDefinition,
   SelectionHighlightMode,
   ShrinkwrapModifierConfig,
   SmoothModifierConfig,
@@ -47,18 +48,21 @@ import {
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
 import { PropertiesPanel } from './PropertiesPanel';
+import { SceneCustomPropertiesPanel } from './SceneCustomPropertiesPanel';
 import { AddonsPanel } from './AddonsPanel';
 import { CollectionTreeView } from './CollectionTreeView';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
+export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
   activeObject: SceneObject | undefined;
   objects: SceneObject[];
+  sceneCustomProperties: CustomPropertyDefinition[];
+  onUpdateSceneCustomProperties: (properties: CustomPropertyDefinition[]) => void;
   referenceImages: ReferenceImage[];
   paintSettings: PaintSettings;
   addIntoActiveMesh: boolean;
@@ -191,6 +195,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   activeTab,
   activeObject,
   objects,
+  sceneCustomProperties,
+  onUpdateSceneCustomProperties,
   referenceImages,
   paintSettings,
   addIntoActiveMesh,
@@ -324,6 +330,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 
   return (
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
+      {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} onChange={onUpdateSceneCustomProperties} />}
       {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} onUpdateObject={onUpdateObject} />}
 
       {activeTab === 'create' && (
