@@ -928,6 +928,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         frameId = window.setTimeout(poll, 5);
       };
 
+      // Shared mask material is initialized before the render callback can run.
+      const outlineMaskMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+      });
+
       const requestRender = () => {
         if (renderBusy) {
           renderDirty = true;
@@ -1239,10 +1245,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         stencilBuffer: false,
       });
       const outlineMaskScene = new THREE.Scene();
-      const outlineMaskMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-      });
       const outlineMaskMesh = new THREE.Mesh(new THREE.BufferGeometry(), outlineMaskMat);
       outlineMaskMesh.frustumCulled = false;
       outlineMaskScene.add(outlineMaskMesh);
