@@ -36,6 +36,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
   const targetObjects = objects;
   const dependencyGraph = buildDriverDependencyGraph(properties);
   const cyclicDriverIds = findDriverDependencyCycles(dependencyGraph);
+  const evaluation = evaluateCustomPropertyDrivers(properties, {}, objects);
   return <div className="mx-auto w-full max-w-3xl space-y-3 pb-2">
     <header className="flex items-center justify-between gap-2"><div><div className="text-sm font-semibold">Scene Custom Properties</div><div className="text-[11px] text-slate-400">Universal · tidak terikat pada object tertentu</div></div><button type="button" className={button} onClick={() => setBuilder(v => !v)}><Plus className="mr-1 inline h-3.5 w-3.5"/> Add</button></header>
     <div className="flex gap-1.5 overflow-x-auto no-scrollbar">{tabs.map(item => <button key={item} type="button" onClick={() => setTab(item)} className={'min-h-9 shrink-0 rounded-lg px-3 text-xs font-semibold ' + (tab === item ? 'bg-sky-500 text-slate-950' : 'bg-[#11151d] text-slate-300')}>{item}</button>)}</div>
@@ -45,8 +46,18 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
       const numeric = typeof item.value === 'number' && (item.widget === 'number' || item.widget === 'slider');
       const driver = item.driver;
       const selectedTarget = objects.find(object => object.id === driver?.targetObjectId);
-      const evaluation = evaluateCustomPropertyDrivers(properties, {}, objects);
       const error = driver?.enabled ? evaluation.errors.get(item.id) : undefined;
+      const evaluatedValue = driver?.enabled ? evaluation.values.get(item.id) : undefined;
+      const targetPath = driver?.targetPath ?? 'shapeKeyValue';
+      const targetReady = targetPath === 'shapeKeyValue'
+        ? Boolean(selectedTarget?.mesh.shapeKeys?.some(key => key.id === driver?.targetShapeKeyId))
+        : Boolean(selectedTarget) && (targetPath !== 'smoothFactor' || Boolean(selectedTarget?.smoothMod))
+          && (targetPath !== 'shrinkwrapOffset' || Boolean(selectedTarget?.shrinkwrap))
+          && (targetPath !== 'subdivideLevels' || Boolean(selectedTarget?.subdivide));
+      const targetStatus = !driver?.targetObjectId ? 'Pilih target object.'
+        : !selectedTarget ? 'Target object tidak ditemukan.'
+          : !targetReady ? targetPath === 'shapeKeyValue' ? 'Pilih Shape Key yang valid.' : 'Modifier yang dibutuhkan belum terpasang pada object.'
+            : 'Target siap menerima nilai.';
       const dependencies = dependencyGraph.find(node => node.propertyId === item.id)?.dependencies ?? [];
       const hasCycle = cyclicDriverIds.has(item.id);
       return <div key={item.id} className="space-y-2 rounded-lg border border-white/5 bg-[#171c25] p-2.5">
@@ -85,6 +96,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
               <label className="block space-y-1 text-[10px] text-slate-400">Expression<input className={field} value={driver?.expression ?? '0'} onChange={e => updateDriver(item,{expression:e.target.value})} placeholder="Contoh: strength * 0.01"/></label>
               <div className="text-[10px] leading-relaxed text-slate-400">Target tambahan: Visibility (0/1), Smooth Factor, Shrinkwrap Offset, dan Subdivision Levels (1–6). Target modifier hanya bekerja jika modifier terkait sudah terpasang pada object. Gunakan nama variable yang dibuat di atas. Contoh: <span className="text-violet-200">strength * 0.01 + height</span>. Fungsi: sin, cos, abs, min, max, clamp, sqrt, round. Nama property/ID lama Stage 5B tetap didukung.</div>
               <div className="rounded-md border border-white/5 bg-[#11151d] p-2 text-[10px] text-slate-400"><div className="mb-1 font-semibold uppercase tracking-wide text-slate-500">Dependency graph</div>{dependencies.length ? <div className="flex flex-wrap items-center gap-1">{dependencies.map(dependency => <span key={dependency.propertyId} className="rounded-md border border-sky-400/20 bg-sky-400/10 px-2 py-1 text-sky-200">{dependency.propertyName}</span>)}</div> : <span>Driver tidak membaca Scene Custom Property lain.</span>}{hasCycle && <div className="mt-1 text-red-300">Circular dependency terdeteksi pada graph.</div>}</div>
+              <div className="rounded-md border border-violet-400/15 bg-violet-500/5 p-2 text-[10px]"><div className="mb-1 font-semibold uppercase tracking-wide text-violet-200">Evaluation monitor</div><div className="flex items-center justify-between gap-2"><span className="text-slate-400">Hasil evaluasi</span><span className="font-mono font-semibold text-slate-100">{error ? '—' : Number.isFinite(evaluatedValue) ? evaluatedValue!.toPrecision(6) : 'Tidak tersedia'}</span></div><div className="mt-1 flex items-start justify-between gap-2"><span className="shrink-0 text-slate-400">Target</span><span className={targetReady ? 'text-right text-emerald-300' : 'text-right text-amber-300'}>{targetStatus}</span></div>{!error && !targetReady && <div className="mt-1 text-slate-500">Nilai Driver tetap dihitung, tetapi belum diterapkan ke object.</div>}</div>
               {error && <div className="rounded-md border border-red-400/20 bg-red-500/10 p-2 text-[10px] text-red-300">Driver error: {error}</div>}
             </div>
           </div>
