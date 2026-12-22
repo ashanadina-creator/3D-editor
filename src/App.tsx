@@ -130,7 +130,7 @@ import {
   updateSlideSessionParams,
 } from './engine/slideTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
-import { evaluateShapeKeys, setShapeKeyVertexPosition } from './engine/shapeKeys';
+import { evaluateShapeKeys } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import { autoHealTreeParentLinks, wouldCreateObjectCycle } from './engine/sceneTree';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
@@ -955,17 +955,16 @@ export default function App() {
   // The viewport receives evaluated geometry, while the saved mesh always keeps
   // its Basis and relative Shape Key offsets as the editable source of truth.
   const viewportObjects = useMemo(() => objects.map((object) => {
-    if (selectionMode === 'object') {
-      return { ...object, mesh: evaluateShapeKeys(object.mesh, object.vertexGroups ?? []) };
+    if (selectionMode !== 'object' && object.id === activeObjectId && object.mesh.activeShapeKeyId) {
+      const editMesh = {
+        ...object.mesh,
+        shapeKeys: (object.mesh.shapeKeys ?? []).map((key) =>
+          key.id === object.mesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
+        ),
+      };
+      return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
     }
-    if (object.id !== activeObjectId || !object.mesh.activeShapeKeyId) return object;
-    const editMesh = {
-      ...object.mesh,
-      shapeKeys: (object.mesh.shapeKeys ?? []).map((key) =>
-        key.id === object.mesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
-      ),
-    };
-    return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
+    return { ...object, mesh: evaluateShapeKeys(object.mesh, object.vertexGroups ?? []) };
   }), [objects, selectionMode, activeObjectId]);
 
   const pushHistory = useCallback(
