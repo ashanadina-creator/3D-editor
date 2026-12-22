@@ -320,6 +320,42 @@ function parseOBJProject(source: string): SceneObject[] {
   });
 }
 
+function getLockedVertexIds(mesh: MeshData, vertexGroups: VertexGroup[] | undefined): Set<number> {
+  const groups = vertexGroups ?? [];
+  const lockedIds = new Set<number>();
+  // Default is implicit: it contains vertices not assigned to any named group.
+  const namedGroups = groups.filter((group) => !group.isDefault);
+  const assignedToNamedGroup = new Set(namedGroups.flatMap((group) => group.vertexIds));
+  groups.filter((group) => group.locked).forEach((group) => {
+    if (group.isDefault) {
+      mesh.vertices.forEach((vertex) => {
+        if (!assignedToNamedGroup.has(vertex.id)) lockedIds.add(vertex.id);
+      });
+    } else {
+      group.vertexIds.forEach((id) => lockedIds.add(id));
+    }
+  });
+  return lockedIds;
+}
+
+function protectLockedVertexPositions(
+  nextMesh: MeshData,
+  previousMesh: MeshData,
+  vertexGroups: VertexGroup[] | undefined
+): MeshData {
+  const lockedIds = getLockedVertexIds(previousMesh, vertexGroups);
+  if (lockedIds.size === 0) return nextMesh;
+  const previousById = new Map(previousMesh.vertices.map((vertex) => [vertex.id, vertex]));
+  return {
+    ...nextMesh,
+    vertices: nextMesh.vertices.map((vertex) => {
+      if (!lockedIds.has(vertex.id)) return vertex;
+      const previous = previousById.get(vertex.id);
+      return previous ? { ...vertex, pos: [...previous.pos] as Vec3 } : vertex;
+    }),
+  };
+}
+
 function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject): SceneObject {
   if (!previous || !previous.vertexGroups?.length) return next;
   const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
@@ -1340,8 +1376,8 @@ export default function App() {
       setObjects((prev) =>
         prev.map((o) => {
           if (o.id === objectId) {
-            // In Edit Mode, vertex transforms on an active key update its
-            // offsets, never the Basis coordinates.
+            const lockedVertexIds = getLockedVertexIds(o.mesh, o.vertexGroups);
+            // In Edit Mode, active Shape Key offsets are updated without changing locked members.
             if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
               const activeKeyId = o.mesh.activeShapeKeyId;
               const edited = {
@@ -1350,6 +1386,7 @@ export default function App() {
                   if (key.id !== activeKeyId) return key;
                   const vertexOffsets = { ...key.vertexOffsets };
                   for (const vertex of newMesh.vertices) {
+                    if (lockedVertexIds.has(vertex.id)) continue;
                     const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
                     if (!basis) continue;
                     vertexOffsets[vertex.id] = [
@@ -1365,7 +1402,7 @@ export default function App() {
             }
             return {
               ...o,
-              mesh: newMesh,
+              mesh: protectLockedVertexPositions(newMesh, o.mesh, o.vertexGroups),
               origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
             };
           }
@@ -1393,7 +1430,8 @@ export default function App() {
         : null;
       const next = objects.map((o) => {
         if (o.id === objectId) {
-          let nextMesh = cloneMeshData(afterMesh);
+          const lockedVertexIds = getLockedVertexIds(o.mesh, o.vertexGroups);
+          let nextMesh = cloneMeshData(protectLockedVertexPositions(afterMesh, o.mesh, o.vertexGroups));
           if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
             const activeKeyId = o.mesh.activeShapeKeyId;
             nextMesh = {
@@ -1402,12 +1440,13 @@ export default function App() {
                 if (key.id !== activeKeyId) return key;
                 const vertexOffsets = { ...key.vertexOffsets };
                 for (const vertex of afterMesh.vertices) {
+                  if (lockedVertexIds.has(vertex.id)) continue;
                   const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
                   if (!basis) continue;
                   vertexOffsets[vertex.id] = [
                     vertex.pos[0] - basis.pos[0],
                     vertex.pos[1] - basis.pos[1],
-                    vertex.pos[2] - basis.pos[2],
+                    vertex.pos[2] - basis[2],
                   ];
                 }
                 return { ...key, vertexOffsets };
