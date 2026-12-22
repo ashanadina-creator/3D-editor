@@ -6,12 +6,12 @@ import { useAnimationPropertyContext } from './AnimatableValue';
 type DriverTargetPath = NonNullable<CustomPropertyDefinition['driver']>['targetPath'];
 const customAnimationId = (objectId: string, propertyId: string) => `custom:${objectId}:${propertyId}`;
 
-interface Props { object: SceneObject | undefined; objects: SceneObject[]; onUpdateObject: (id: string, patch: Partial<SceneObject>) => void; }
+interface Props { object: SceneObject | undefined; objects: SceneObject[]; sceneCustomProperties?: CustomPropertyDefinition[]; onUpdateObject: (id: string, patch: Partial<SceneObject>) => void; }
 const input = 'w-full min-h-10 rounded-lg border border-white/10 bg-[#11151d] px-3 text-sm text-slate-100 outline-none focus:border-sky-400/60';
 const action = 'min-h-10 px-3 rounded-lg border border-white/10 bg-[#252b36] text-xs font-semibold text-slate-200';
 const makeId = () => 'cp_' + Date.now().toString(36).replace(/[^a-z0-9]/gi, '') + '_' + Math.random().toString(36).slice(2, 7);
 
-export const PropertiesPanel: React.FC<Props> = ({ object, objects, onUpdateObject }) => {
+export const PropertiesPanel: React.FC<Props> = ({ object, objects, sceneCustomProperties = [], onUpdateObject }) => {
   const [tab, setTab] = useState('General');
   const [name, setName] = useState('');
   const [tabName, setTabName] = useState('General');
@@ -25,7 +25,10 @@ export const PropertiesPanel: React.FC<Props> = ({ object, objects, onUpdateObje
   const tabs = Array.from(new Set(['General', ...properties.map(p => p.tab || 'General')]));
   const visible = properties.filter(p => (p.tab || 'General') === tab);
   const sections = Array.from(new Set(visible.map(p => p.section || 'Custom')));
-  const driverProperties = useMemo(() => objects.flatMap(item => (item.customProperties ?? []).map(property => ({ ...property, ownerId: item.id, ownerName: item.name }))), [objects]);
+  const driverProperties = useMemo(() => [
+    ...objects.flatMap(item => (item.customProperties ?? []).map(property => ({ ...property, ownerId: item.id, ownerName: item.name }))),
+    ...sceneCustomProperties.map(property => ({ ...property, ownerId: 'scene', ownerName: 'Scene' })),
+  ], [objects, sceneCustomProperties]);
   const animatedSources = useMemo(() => {
     const values: Record<string, number> = {};
     if (animation) for (const item of objects) for (const property of item.customProperties ?? []) {
