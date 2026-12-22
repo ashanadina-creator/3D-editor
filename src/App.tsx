@@ -1446,7 +1446,7 @@ export default function App() {
                   vertexOffsets[vertex.id] = [
                     vertex.pos[0] - basis.pos[0],
                     vertex.pos[1] - basis.pos[1],
-                    vertex.pos[2] - basis[2],
+                    vertex.pos[2] - basis.pos[2],
                   ];
                 }
                 return { ...key, vertexOffsets };
