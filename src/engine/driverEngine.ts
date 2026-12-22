@@ -119,3 +119,66 @@ export function evaluateCustomPropertyDrivers(
   });
   return { values, errors };
 }
+
+
+export interface DriverDependencyNode {
+  propertyId: string;
+  propertyName: string;
+  dependencies: Array<{ propertyId: string; propertyName: string; variableName: string }>;
+  enabled: boolean;
+}
+
+/**
+ * Describes the directed dependency graph between driven Scene Custom Properties.
+ * Edges point from a driver to the properties it reads, making evaluation order
+ * and accidental self/cyclic references visible to the editor.
+ */
+export function buildDriverDependencyGraph(properties: CustomPropertyDefinition[]): DriverDependencyNode[] {
+  const byId = new Map(properties.map(property => [property.id, property]));
+  const nameCounts = new Map<string, number>();
+  properties.forEach(property => nameCounts.set(property.name, (nameCounts.get(property.name) ?? 0) + 1));
+  const byUniqueName = new Map(properties.filter(property => nameCounts.get(property.name) === 1).map(property => [property.name, property]));
+  return properties.filter(property => property.driver?.enabled).map(property => {
+    const dependencies = new Map<string, { propertyId: string; propertyName: string; variableName: string }>();
+    for (const variable of property.driver?.variables ?? []) {
+      if (variable.sourceType !== 'sceneProperty') continue;
+      const source = byId.get(variable.sourceId);
+      if (source && source.id !== property.id) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: variable.name });
+      else if (source) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: variable.name });
+    }
+    const identifiers = property.driver?.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
+    for (const identifier of identifiers) {
+      if (identifier in fns || identifier === 'pi' || identifier === 'e') continue;
+      const source = byId.get(identifier) ?? byUniqueName.get(identifier);
+      if (source) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: identifier });
+    }
+    return {
+      propertyId: property.id,
+      propertyName: property.name,
+      dependencies: [...dependencies.values()],
+      enabled: true,
+    };
+  });
+}
+
+/** Returns property IDs that participate in a cycle in the current driver graph. */
+export function findDriverDependencyCycles(graph: DriverDependencyNode[]): Set<string> {
+  const nodes = new Map(graph.map(node => [node.propertyId, node]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const cyclic = new Set<string>();
+  const stack: string[] = [];
+  const visit = (id: string) => {
+    if (visiting.has(id)) {
+      const start = stack.lastIndexOf(id);
+      stack.slice(Math.max(0, start)).forEach(value => cyclic.add(value));
+      return;
+    }
+    if (visited.has(id)) return;
+    visiting.add(id); stack.push(id);
+    (nodes.get(id)?.dependencies ?? []).forEach(dependency => { if (nodes.has(dependency.propertyId)) visit(dependency.propertyId); });
+    stack.pop(); visiting.delete(id); visited.add(id);
+  };
+  nodes.forEach((_node, id) => visit(id));
+  return cyclic;
+}
