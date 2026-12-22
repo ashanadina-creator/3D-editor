@@ -252,6 +252,7 @@ function createDefaultMirror(): MirrorConfig {
     mergeThreshold: 0.05,
     bisect: true,
     preventCrossing: true,
+    lockMirroredSide: false,
     offsetX: 0,
     offsetY: 0,
     offsetZ: 0,
