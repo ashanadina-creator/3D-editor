@@ -320,26 +320,6 @@ function parseOBJProject(source: string): SceneObject[] {
   });
 }
 
-function protectLockedVertexPositions(
-  nextMesh: MeshData,
-  previousMesh: MeshData,
-  vertexGroups: VertexGroup[] | undefined
-): MeshData {
-  const lockedIds = new Set(
-    (vertexGroups ?? []).filter((group) => group.locked).flatMap((group) => group.vertexIds)
-  );
-  if (lockedIds.size === 0) return nextMesh;
-  const previousById = new Map(previousMesh.vertices.map((vertex) => [vertex.id, vertex]));
-  return {
-    ...nextMesh,
-    vertices: nextMesh.vertices.map((vertex) => {
-      if (!lockedIds.has(vertex.id)) return vertex;
-      const previous = previousById.get(vertex.id);
-      return previous ? { ...vertex, pos: [...previous.pos] as Vec3 } : vertex;
-    }),
-  };
-}
-
 function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject): SceneObject {
   if (!previous || !previous.vertexGroups?.length) return next;
   const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
@@ -1360,10 +1340,8 @@ export default function App() {
       setObjects((prev) =>
         prev.map((o) => {
           if (o.id === objectId) {
-            const lockedVertexIds = new Set(
-              (o.vertexGroups ?? []).filter((group) => group.locked).flatMap((group) => group.vertexIds)
-            );
-            // In Edit Mode, keep locked members' active Shape Key offsets unchanged.
+            // In Edit Mode, vertex transforms on an active key update its
+            // offsets, never the Basis coordinates.
             if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
               const activeKeyId = o.mesh.activeShapeKeyId;
               const edited = {
@@ -1372,7 +1350,6 @@ export default function App() {
                   if (key.id !== activeKeyId) return key;
                   const vertexOffsets = { ...key.vertexOffsets };
                   for (const vertex of newMesh.vertices) {
-                    if (lockedVertexIds.has(vertex.id)) continue;
                     const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
                     if (!basis) continue;
                     vertexOffsets[vertex.id] = [
@@ -1388,7 +1365,7 @@ export default function App() {
             }
             return {
               ...o,
-              mesh: selectionMode === 'object' ? newMesh : protectLockedVertexPositions(newMesh, o.mesh, o.vertexGroups),
+              mesh: newMesh,
               origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
             };
           }
@@ -1416,10 +1393,7 @@ export default function App() {
         : null;
       const next = objects.map((o) => {
         if (o.id === objectId) {
-          const lockedVertexIds = new Set(
-            (o.vertexGroups ?? []).filter((group) => group.locked).flatMap((group) => group.vertexIds)
-          );
-          let nextMesh = cloneMeshData(selectionMode === 'object' ? afterMesh : protectLockedVertexPositions(afterMesh, o.mesh, o.vertexGroups));
+          let nextMesh = cloneMeshData(afterMesh);
           if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
             const activeKeyId = o.mesh.activeShapeKeyId;
             nextMesh = {
@@ -1428,7 +1402,6 @@ export default function App() {
                 if (key.id !== activeKeyId) return key;
                 const vertexOffsets = { ...key.vertexOffsets };
                 for (const vertex of afterMesh.vertices) {
-                  if (lockedVertexIds.has(vertex.id)) continue;
                   const basis = o.mesh.vertices.find((item) => item.id === vertex.id);
                   if (!basis) continue;
                   vertexOffsets[vertex.id] = [
@@ -2740,35 +2713,7 @@ export default function App() {
   // Scene & Export
   const handleUpdateObject = useCallback(
     (id: string, patch: Partial<SceneObject>) => {
-      const currentObject = objects.find((object) => object.id === id);
-      let safePatch = patch;
-
-      // A locked vertex group protects the positions of its member vertices.
-      // Keep this guard at the object-update boundary so every viewport
-      // transform path (move, rotate, and scale) observes the same rule.
-      if (currentObject && patch.mesh && currentObject.vertexGroups?.some((group) => group.locked)) {
-        const lockedVertexIds = new Set(
-          currentObject.vertexGroups
-            .filter((group) => group.locked)
-            .flatMap((group) => group.vertexIds)
-        );
-        if (lockedVertexIds.size > 0) {
-          const originalVertices = new Map(
-            currentObject.mesh.vertices.map((vertex) => [vertex.id, vertex])
-          );
-          const protectedMesh: MeshData = {
-            ...patch.mesh,
-            vertices: patch.mesh.vertices.map((vertex) => {
-              if (!lockedVertexIds.has(vertex.id)) return vertex;
-              const original = originalVertices.get(vertex.id);
-              return original ? { ...vertex, pos: [...original.pos] as Vec3 } : vertex;
-            }),
-          };
-          safePatch = { ...patch, mesh: protectedMesh };
-        }
-      }
-
-      const next = objects.map((o) => (o.id === id ? { ...o, ...safePatch } : o));
+      const next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
       pushHistory(next);
     },
     [objects, pushHistory]
