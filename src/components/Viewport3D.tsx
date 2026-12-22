@@ -72,6 +72,7 @@ import {
   ShadingMode,
   SmearSettings,
   TransformMode,
+  GizmoOrientation,
   Vec3,
   VertexDisplaySettings,
 } from '../engine/types';
@@ -192,6 +193,7 @@ interface Viewport3DProps {
   selectionOnlyVisible: boolean;
   deleteBrushMode: boolean;
   transformMode: TransformMode;
+  gizmoOrientation: GizmoOrientation;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
   orbitLocked: boolean;
@@ -4699,34 +4701,47 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rt.anchor.position.set(gx, gy, gz);
           rt.anchor.scale.set(1, 1, 1);
 
-          if (props.transformMode === 'extrude') {
-            const selNorm = computeSelectionNormal(
-              activeObj.mesh,
-              props.selectionMode,
-              props.selectedEdges,
-              props.selectedFaces
-            );
-            selNorm
-              .set(
-                selNorm.x * activeSign[0],
-                selNorm.y * activeSign[1],
-                selNorm.z * activeSign[2]
-              )
-              .normalize();
-            if (_upVec.dot(selNorm) < -0.9999) {
+          const selectionNormal = computeSelectionNormal(
+            activeObj.mesh,
+            props.selectionMode,
+            props.selectedEdges,
+            props.selectedFaces
+          );
+          selectionNormal.set(
+            selectionNormal.x * activeSign[0],
+            selectionNormal.y * activeSign[1],
+            selectionNormal.z * activeSign[2]
+          ).normalize();
+
+          // Default preserves each tool's established orientation (notably Extrude = Normal).
+          const orientation = props.gizmoOrientation === 'default'
+            ? (props.transformMode === 'extrude' ? 'normal' : 'world')
+            : props.gizmoOrientation;
+
+          if (orientation === 'normal') {
+            if (_upVec.dot(selectionNormal) < -0.9999) {
               rt.anchor.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
             } else {
-              rt.anchor.quaternion.setFromUnitVectors(_upVec, selNorm);
+              rt.anchor.quaternion.setFromUnitVectors(_upVec, selectionNormal);
             }
             rt.transform.setSpace('local');
+          } else if (orientation === 'view') {
+            rt.anchor.quaternion.copy(rt.activeCamera.quaternion);
+            rt.transform.setSpace('local');
+          } else {
+            // Geometry is stored in world space in this editor. Local/Gimbal/Parent
+            // currently share the object's available basis and remain distinct UI choices.
+            rt.anchor.quaternion.identity();
+            rt.transform.setSpace(orientation === 'world' ? 'world' : 'local');
+          }
+
+          if (props.transformMode === 'extrude') {
             rt.transform.setMode('translate');
           } else if (
             props.transformMode === 'translate' ||
             props.transformMode === 'rotate' ||
             props.transformMode === 'scale'
           ) {
-            rt.anchor.rotation.set(0, 0, 0);
-            rt.transform.setSpace('world');
             rt.transform.setMode(props.transformMode);
           }
 
@@ -4745,6 +4760,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.selectionMode,
       props.selectionHighlightMode,
       props.transformMode,
+      props.gizmoOrientation,
       props.shadingMode,
       props.editMirrorPlane,
       props.selectedVerts,
