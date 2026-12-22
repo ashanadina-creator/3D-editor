@@ -13,11 +13,13 @@ import {
   CircleDot,
   Slash,
 } from 'lucide-react';
-import { SelectionMode, ShadingMode } from '../engine/types';
+import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
 
 interface TopBarProps {
   selectionMode: SelectionMode;
   shadingMode: ShadingMode;
+  gizmoOrientation: GizmoOrientation;
+  onChangeGizmoOrientation: (orientation: GizmoOrientation) => void;
   canUndo: boolean;
   canRedo: boolean;
   onChangeSelectionMode: (mode: SelectionMode) => void;
@@ -40,6 +42,8 @@ const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
 export const TopBar: React.FC<TopBarProps> = ({
   selectionMode,
   shadingMode,
+  gizmoOrientation,
+  onChangeGizmoOrientation,
   canUndo,
   canRedo,
   onChangeSelectionMode,
@@ -177,6 +181,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           );
         })}
       </div>
+
+      {/* Gizmo orientation */}
+      <label className="relative flex items-center shrink-0">
+        <span className="sr-only">Gizmo orientation</span>
+        <select
+          value={gizmoOrientation}
+          onChange={(event) => onChangeGizmoOrientation(event.target.value as GizmoOrientation)}
+          aria-label="Gizmo orientation"
+          title="Gizmo Orientation"
+          className="min-h-[40px] max-w-[118px] rounded-lg border border-white/10 bg-[#222630] px-2 text-[11px] font-semibold text-slate-200 outline-none focus:border-amber-400"
+        >
+          <option value="default">Default</option>
+          <option value="world">World</option>
+          <option value="local">Local</option>
+          <option value="normal">Normal</option>
+          <option value="gimbal">Gimbal</option>
+          <option value="view">View</option>
+          <option value="parent">Parent</option>
+        </select>
+      </label>
 
       {/* Zone 3: Shading & Export */}
       <div className="flex items-center gap-1 shrink-0">
