@@ -363,29 +363,64 @@ function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next
   const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
   const added = next.mesh.vertices.filter((vertex) => !previousIds.has(vertex.id));
   if (added.length === 0) return next;
+
   const groups = (next.vertexGroups ?? previous.vertexGroups).map((group) => ({ ...group, vertexIds: [...group.vertexIds] }));
-  const previousGroups = previous.vertexGroups.filter((group) => !group.isDefault && !group.locked && group.vertexIds.length > 0);
-  const explicitTarget = targetGroupId && targetGroupId !== '__auto__' ? groups.find((group) => group.id === targetGroupId && !group.locked && !group.isDefault) : undefined;
-  const vertexById = new Map(previous.mesh.vertices.map((vertex) => [vertex.id, vertex]));
-  const defaultGroup = groups.find((group) => group.isDefault);
+  const explicitTarget = targetGroupId && targetGroupId !== '__auto__'
+    ? groups.find((group) => group.id === targetGroupId && !group.locked)
+    : undefined;
+
+  // Build topology adjacency from the resulting faces. A newly-created vertex
+  // inherits from old vertices sharing a face with it, never from spatial proximity.
+  const oldNeighborsByNewVertex = new Map<number, Set<number>>();
+  const addedIds = new Set(added.map((vertex) => vertex.id));
+  next.mesh.faces.forEach((face) => {
+    const oldIds = face.vertIds.filter((id) => previousIds.has(id));
+    const newIds = face.vertIds.filter((id) => addedIds.has(id));
+    newIds.forEach((newId) => {
+      const neighbors = oldNeighborsByNewVertex.get(newId) ?? new Set<number>();
+      oldIds.forEach((oldId) => neighbors.add(oldId));
+      oldNeighborsByNewVertex.set(newId, neighbors);
+    });
+  });
+
   added.forEach((vertex) => {
     if (explicitTarget) {
-      explicitTarget.vertexIds.push(vertex.id);
+      groups.forEach((group) => {
+        if (!group.locked) group.vertexIds = group.vertexIds.filter((id) => id !== vertex.id);
+      });
+      if (!explicitTarget.vertexIds.includes(vertex.id)) explicitTarget.vertexIds.push(vertex.id);
       return;
     }
+
+    const neighbors = oldNeighborsByNewVertex.get(vertex.id);
+    if (!neighbors?.size) return; // disconnected vertices remain unassigned; never force Default.
+
+    const votes = new Map<string, number>();
+    groups.filter((group) => !group.locked).forEach((group) => {
+      const count = [...neighbors].filter((id) => group.vertexIds.includes(id)).length;
+      if (count > 0) votes.set(group.id, count);
+    });
+    if (votes.size === 0) return;
+
+    // Majority of connected source vertices wins. Stable group order resolves ties.
     let bestGroupId: string | null = null;
-    let bestDistance = Infinity;
-    previousGroups.forEach((group) => group.vertexIds.forEach((id) => {
-      const member = vertexById.get(id);
-      if (!member) return;
-      const distance = Math.hypot(vertex.pos[0] - member.pos[0], vertex.pos[1] - member.pos[1], vertex.pos[2] - member.pos[2]);
-      if (distance < bestDistance) { bestDistance = distance; bestGroupId = group.id; }
-    }));
-    if (bestGroupId) {
-      const target = groups.find((group) => group.id === bestGroupId);
-      if (target) target.vertexIds.push(vertex.id);
-    } else if (defaultGroup) defaultGroup.vertexIds.push(vertex.id);
+    let bestVotes = -1;
+    groups.forEach((group) => {
+      const count = votes.get(group.id) ?? 0;
+      if (count > bestVotes && count > 0) {
+        bestVotes = count;
+        bestGroupId = group.id;
+      }
+    });
+    if (!bestGroupId) return;
+
+    groups.forEach((group) => {
+      if (!group.locked) group.vertexIds = group.vertexIds.filter((id) => id !== vertex.id);
+    });
+    const target = groups.find((group) => group.id === bestGroupId);
+    if (target && !target.vertexIds.includes(vertex.id)) target.vertexIds.push(vertex.id);
   });
+
   return { ...next, vertexGroups: groups };
 }
 
