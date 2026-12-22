@@ -72,6 +72,8 @@ import {
   createObjectTurntablePreset,
   deleteTrackKeyframe,
   evaluateSceneAnimation,
+  getShapeKeyAnimationPropertyId,
+  samplePropertyValue,
   replaceTrackByKindAndTarget,
   togglePropertyKeyframe,
   upsertPropertyKeyframe,
@@ -955,17 +957,23 @@ export default function App() {
   // The viewport receives evaluated geometry, while the saved mesh always keeps
   // its Basis and relative Shape Key offsets as the editable source of truth.
   const viewportObjects = useMemo(() => objects.map((object) => {
-    if (selectionMode !== 'object' && object.id === activeObjectId && object.mesh.activeShapeKeyId) {
+    const animatedShapeKeys = (object.mesh.shapeKeys ?? []).map((key) => {
+      const propertyId = getShapeKeyAnimationPropertyId(object.id, key.id);
+      const animatedValue = samplePropertyValue(sceneAnimation, propertyId, sceneAnimTime);
+      return typeof animatedValue === 'number' ? { ...key, value: animatedValue } : key;
+    });
+    const animatedMesh = { ...object.mesh, shapeKeys: animatedShapeKeys };
+    if (selectionMode !== 'object' && object.id === activeObjectId && animatedMesh.activeShapeKeyId) {
       const editMesh = {
-        ...object.mesh,
-        shapeKeys: (object.mesh.shapeKeys ?? []).map((key) =>
-          key.id === object.mesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
+        ...animatedMesh,
+        shapeKeys: animatedShapeKeys.map((key) =>
+          key.id === animatedMesh.activeShapeKeyId ? { ...key, value: 1, mute: false } : key
         ),
       };
       return { ...object, mesh: evaluateShapeKeys(editMesh, object.vertexGroups ?? []) };
     }
-    return { ...object, mesh: evaluateShapeKeys(object.mesh, object.vertexGroups ?? []) };
-  }), [objects, selectionMode, activeObjectId]);
+    return { ...object, mesh: evaluateShapeKeys(animatedMesh, object.vertexGroups ?? []) };
+  }), [objects, selectionMode, activeObjectId, sceneAnimation, sceneAnimTime]);
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
@@ -3474,6 +3482,23 @@ export default function App() {
     showToast(`Keyframe kamera disimpan @ ${t.toFixed(2)}s`);
   }, [sceneAnimation, sceneAnimTime, showToast]);
 
+  const handleKeyframeShapeKey = useCallback((objectId: string, shapeKeyId: string, value: number) => {
+    const target = objects.find((item) => item.id === objectId);
+    const shapeKey = target?.mesh.shapeKeys?.find((key) => key.id === shapeKeyId);
+    if (!target || !shapeKey) return;
+    setSceneAnimPlaying(false);
+    const next = upsertPropertyKeyframe(
+      sceneAnimation,
+      getShapeKeyAnimationPropertyId(objectId, shapeKeyId),
+      target.name + ' · ' + shapeKey.name + ' Value',
+      value,
+      'number',
+      sceneAnimTime
+    );
+    setSceneAnimation(next);
+    showToast('Keyframe Shape Key "' + shapeKey.name + '" disimpan @ ' + sceneAnimTime.toFixed(2) + 's');
+  }, [objects, sceneAnimation, sceneAnimTime, showToast]);
+
   const handleKeyframeArmature = useCallback(() => {
     if (!activeArmature) return;
     setSceneAnimPlaying(false);
@@ -4884,6 +4909,7 @@ export default function App() {
             onKeyframeModifier={handleKeyframeModifier}
             onKeyframeCamera={handleKeyframeCamera}
             onKeyframeArmature={handleKeyframeArmature}
+            onKeyframeShapeKey={handleKeyframeShapeKey}
             onSelectAnimRigClip={handleSelectAnimRigClip}
             onAddArmatureTrack={handleAddArmatureTrack}
             onOpenRigTabFromAnim={() => {
