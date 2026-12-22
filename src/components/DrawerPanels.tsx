@@ -333,7 +333,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
 
   return (
     <div className="w-full max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
-      {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} onChange={onUpdateSceneCustomProperties} />}
+      {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} objects={objects} onChange={onUpdateSceneCustomProperties} />}
       {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} sceneCustomProperties={sceneCustomProperties} onUpdateObject={onUpdateObject} />}
       {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} sceneAnimTime={sceneAnimTime} onKeyframeShapeKey={onKeyframeShapeKey} />}
 
