@@ -748,7 +748,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-sky-300">Pengaturan Gizmo Transformasi</div>
-              <p className="text-[11px] text-slate-400 mt-0.5">Gunakan kontrol sederhana saat viewport berada pada tampilan Front, Back, Left, Right, Top, atau Bottom.</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Aktif pada tampilan Front, Back, Left, Right, Top, atau Bottom. Rotate: seret titik pusat sekali untuk menetapkan garis 0°, lalu seret melingkar.</p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
