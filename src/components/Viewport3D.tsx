@@ -1163,7 +1163,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const fixedGizmoDot = document.createElement('button');
       fixedGizmoDot.type = 'button';
       fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
-      fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px;border:2px solid #e0f2fe;border-radius:9999px;background:#0ea5e9;box-shadow:0 0 0 5px rgba(14,165,233,.2);padding:0;touch-action:none;pointer-events:auto;';
+      fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;';
       fixedGizmoOverlay.append(fixedGizmoRing, fixedGizmoLine, fixedGizmoDot);
       container.appendChild(fixedGizmoOverlay);
       let rotationZeroAngle: number | null = null;
@@ -1236,8 +1236,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ? rotationZeroAngle === null ? 'Seret titik pusat untuk menetapkan arah 0°' : 'Seret pada lingkaran untuk memutar'
           : mode === 'scale' ? 'Seret titik ke kiri-atas untuk mengecilkan, kanan-bawah untuk membesarkan' : 'Seret titik untuk menggeser';
         fixedGizmoRing.style.borderColor = color;
-        fixedGizmoDot.style.background = color;
-        fixedGizmoDot.style.boxShadow = `0 0 0 5px ${mode === 'translate' ? 'rgba(56,189,248,.2)' : mode === 'rotate' ? 'rgba(251,146,60,.2)' : 'rgba(167,139,250,.2)'}`;
+        const glow = mode === 'translate' ? 'rgba(56,189,248,.22)' : mode === 'rotate' ? 'rgba(251,146,60,.22)' : 'rgba(167,139,250,.22)';
+        fixedGizmoDot.style.background = `radial-gradient(circle,${color} 0 9px,${glow} 10px 18px,transparent 19px)`;
         fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
         if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
         fixedGizmoRing.style.borderStyle = 'dashed';
