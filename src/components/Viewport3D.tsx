@@ -4989,7 +4989,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const activeObj = props.objects.find((o) => o.id === props.activeObjectId);
 
       const rigHandled = (() => {
-        if (!props.rigMode || !props.rigSelection || rt.dragState.dragging || props.navigationOnly) {
+        if (!props.rigMode || !props.rigSelection || rt.dragState.dragging || props.navigationOnly || props.transformMode === 'select') {
           return false;
         }
         const arm = props.armatures.find((a) => a.id === props.rigSelection!.armatureId);
@@ -5033,6 +5033,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       if (rigHandled) {
         // Gizmo already attached to selected bone / IK handle
       } else if (
+        props.transformMode !== 'select' &&
         props.editMirrorPlane &&
         activeObj &&
         activeObj.visible &&
