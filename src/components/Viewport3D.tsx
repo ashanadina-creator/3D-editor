@@ -1257,6 +1257,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         return fixedRaycaster.ray.intersectPlane(fixedPlane, fixedPlanePoint)?.clone() ?? null;
       };
       const onFixedPointerDown = (event: PointerEvent) => {
+        if (fixedDrag || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
         if (fixedGizmoOverlay.style.display === 'none') return;
         const p = propsRef.current;
         const mode = p.transformMode;
