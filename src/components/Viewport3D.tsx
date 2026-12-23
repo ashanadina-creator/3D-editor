@@ -5205,6 +5205,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.selectionMode,
       props.selectionHighlightMode,
       props.transformMode,
+      props.fixedViewportController,
       props.gizmoOrientation,
       props.shadingMode,
       props.editMirrorPlane,
