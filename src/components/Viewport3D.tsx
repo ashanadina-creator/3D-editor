@@ -1240,7 +1240,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         fixedGizmoDot.style.boxShadow = `0 0 0 5px ${mode === 'translate' ? 'rgba(56,189,248,.2)' : mode === 'rotate' ? 'rgba(251,146,60,.2)' : 'rgba(167,139,250,.2)'}`;
         fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
         if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
-        fixedGizmoRing.style.borderStyle = mode === 'rotate' && rotationZeroAngle !== null ? 'solid' : 'dashed';
+        fixedGizmoRing.style.borderStyle = 'dashed';
       };
       syncFixedGizmoOverlay = syncFixedGizmo;
 
