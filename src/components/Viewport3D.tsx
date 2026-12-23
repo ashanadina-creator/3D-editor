@@ -1167,7 +1167,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
       fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;';
       fixedGizmoRing.append(fixedGizmoGuide, fixedGizmoDot);
-      fixedGizmoOverlay.append(fixedGizmoRing, fixedGizmoLine);
+      fixedGizmoOverlay.append(fixedGizmoLine, fixedGizmoRing);
       container.appendChild(fixedGizmoOverlay);
       let rotationZeroAngle: number | null = null;
       let rotationZeroObjectId: string | null = null;
