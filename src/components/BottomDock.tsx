@@ -199,6 +199,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   selectionOnlyVisible,
   autoSelectBeforeTransform,
   transformMode,
+  fixedViewportController,
+  onToggleFixedViewportController,
   multiSelect,
   loopSelect,
   activeDrawer,
