@@ -835,7 +835,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', flush);
     };
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
-    selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked,
+    selectionOnlyVisible, autoSelectBeforeTransform, fixedViewportController, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
