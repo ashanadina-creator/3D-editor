@@ -65,7 +65,7 @@ import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
 
-export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
+export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -77,6 +77,8 @@ interface BottomDockProps {
   selectionOnlyVisible: boolean;
   autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
+  fixedViewportController: boolean;
+  onToggleFixedViewportController: () => void;
   multiSelect: boolean;
   loopSelect: boolean;
   activeDrawer: DrawerTab | null;
@@ -733,6 +735,40 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <p className="text-[10px] text-slate-400">
                 Flip membalik arah normal otomatis. Duplicate Face/Edge/Vert mengaktifkan Geser agar langsung bisa dipindahkan.
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transform Tool Settings Panel (shown ONLY on long-press hold) */}
+      {openToolSettings === 'transform' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-sky-300">Pengaturan Gizmo Transformasi</div>
+              <p className="text-[11px] text-slate-400 mt-0.5">Gunakan kontrol sederhana saat viewport berada pada tampilan Front, Back, Left, Right, Top, atau Bottom.</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleFixedViewportController}
+                aria-pressed={fixedViewportController}
+                className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
+                  fixedViewportController
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                    : 'bg-[#262b38] border-white/10 text-slate-300'
+                }`}
+              >
+                Gizmo sederhana: {fixedViewportController ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenToolSettings(null)}
+                aria-label="Tutup pengaturan gizmo"
+                className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
         </div>
@@ -1401,7 +1437,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 : 'bg-sky-500 text-slate-950 font-semibold';
             const holdHandlers = makeHoldHandlers(
               () => onChangeTransformMode(active && tool.id !== 'select' ? 'select' : tool.id),
-              tool.id === 'smear'
+              tool.id === 'translate' || tool.id === 'rotate' || tool.id === 'scale'
+                ? () => onOpenToolSettings('transform')
+                : tool.id === 'smear'
                 ? () => onOpenToolSettings('smear')
                 : tool.id === 'select'
                 ? () => onOpenToolSettings('select')
@@ -1418,6 +1456,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
                     : tool.id === 'select'
                     ? 'Ketuk untuk Select · Tahan lama untuk mode seleksi'
+                    : tool.id === 'translate' || tool.id === 'rotate' || tool.id === 'scale'
+                    ? `Ketuk untuk ${tool.label} · Tahan lama untuk pengaturan gizmo`
                     : undefined
                 }
                 aria-pressed={active || waitingForSelection}
