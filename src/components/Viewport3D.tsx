@@ -1160,11 +1160,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       fixedGizmoRing.style.cssText = 'position:absolute;inset:4px;border:2px dashed #38bdf8;border-radius:9999px;box-sizing:border-box;pointer-events:auto;touch-action:none;';
       const fixedGizmoLine = document.createElement('div');
       fixedGizmoLine.style.cssText = 'position:absolute;left:50%;top:50%;width:200vw;height:2px;background:rgba(251,146,60,.95);transform-origin:center;display:none;pointer-events:none;box-shadow:0 0 5px rgba(251,146,60,.45);';
+      const fixedGizmoGuide = document.createElement('div');
+      fixedGizmoGuide.style.cssText = 'position:absolute;left:50%;top:50%;width:48px;height:2px;transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;display:none;';
       const fixedGizmoDot = document.createElement('button');
       fixedGizmoDot.type = 'button';
       fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
       fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;';
-      fixedGizmoRing.appendChild(fixedGizmoDot);
+      fixedGizmoRing.append(fixedGizmoGuide, fixedGizmoDot);
       fixedGizmoOverlay.append(fixedGizmoRing, fixedGizmoLine);
       container.appendChild(fixedGizmoOverlay);
       let rotationZeroAngle: number | null = null;
@@ -1237,6 +1239,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ? rotationZeroAngle === null ? 'Seret titik pusat untuk menetapkan arah 0°' : 'Seret pada lingkaran untuk memutar'
           : mode === 'scale' ? 'Seret titik ke kiri-atas untuk mengecilkan, kanan-bawah untuk membesarkan' : 'Seret titik untuk menggeser';
         fixedGizmoRing.style.borderColor = color;
+        fixedGizmoGuide.style.background = color;
+        fixedGizmoGuide.style.display = mode === 'scale' ? 'block' : 'none';
         const glow = mode === 'translate' ? 'rgba(56,189,248,.22)' : mode === 'rotate' ? 'rgba(251,146,60,.22)' : 'rgba(167,139,250,.22)';
         fixedGizmoDot.style.background = `radial-gradient(circle,${color} 0 9px,${glow} 10px 18px,transparent 19px)`;
         fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
