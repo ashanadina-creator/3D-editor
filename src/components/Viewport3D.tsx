@@ -67,6 +67,7 @@ import {
   EdgeKey,
   MeshData,
   MirrorConfig,
+  CursorSelectionSettings,
   PaintSettings,
   ProportionalEditingSettings,
   ReferenceImage,
@@ -198,10 +199,13 @@ interface Viewport3DProps {
   activeObjectId: string;
   selectionMode: SelectionMode;
   selectionToolMode: SelectionToolMode;
+  cursorSelectionSettings?: CursorSelectionSettings;
   selectionHighlightMode?: SelectionHighlightMode;
   selectionOnlyVisible: boolean;
   deleteBrushMode: boolean;
   transformMode: TransformMode;
+  pendingTransformMode?: 'translate' | 'rotate' | 'scale' | null;
+  onConfirmPendingTransform?: () => void;
   gizmoOrientation: GizmoOrientation;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
@@ -478,6 +482,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     const smearRingRef = useRef<HTMLDivElement | null>(null);
     const selectionRectRef = useRef<HTMLDivElement | null>(null);
     const brushSelectRingRef = useRef<HTMLDivElement | null>(null);
+    const virtualCursorApiRef = useRef<{
+      sync: () => void;
+      applySelection: () => void;
+    } | null>(null);
     const [contextLost, setContextLost] = useState(false);
     const fpsLabelRef = useRef<HTMLSpanElement | null>(null);
     // Shared by the WebGL lifecycle effect and the scene-sync effect.
@@ -930,6 +938,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       let frameId = 0;
       let syncFixedGizmoOverlay = () => {};
+      let syncVirtualCursorOverlay = () => {};
       let renderBusy = false;
       let renderDirty = false;
       let lastTime = performance.now();
@@ -1033,6 +1042,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.updateVertexInstances(cam);
           runtime.updateSelectionOutline(cam);
           syncFixedGizmoOverlay();
+          syncVirtualCursorOverlay();
           renderer.render(scene, cam);
           if (
             runtime.lockedMirrorOutlineMesh &&
@@ -1166,9 +1176,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       fixedGizmoDot.type = 'button';
       fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
       fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;';
-      fixedGizmoRing.append(fixedGizmoGuide, fixedGizmoDot);
+      const fixedGizmoBadge = document.createElement('div');
+      fixedGizmoBadge.style.cssText = 'position:absolute;left:50%;top:-10px;transform:translateX(-50%);padding:1px 6px;border-radius:9999px;background:#0f172a;border:1px solid rgba(56,189,248,0.7);color:#bae6fd;font-size:9px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;line-height:14px;display:none;';
+      fixedGizmoRing.append(fixedGizmoBadge, fixedGizmoGuide, fixedGizmoDot);
       fixedGizmoOverlay.append(fixedGizmoLine, fixedGizmoRing);
       container.appendChild(fixedGizmoOverlay);
+      let fixedGizmoOwnsCursorOverlay = false;
+      let ensureCursorInitFn: (w: number, h: number) => void = () => {};
+      let getVmPosFn: () => { x: number; y: number } = () => ({ x: 0, y: 0 });
+      let drawCursorReticleAtFn: (
+        x: number,
+        y: number,
+        sizePx: number,
+        accent: string,
+        fill: string,
+        cross: string,
+        tetherSolid: boolean,
+        showTether?: boolean
+      ) => void = () => {};
+      let hideCursorOverlaysFn: () => void = () => {};
+      let hideMagnetOverlaysFn: () => void = () => {};
+      let resetCursorCrossStyleFn: () => void = () => {};
+      let snapCursorToAnchorFn: () => void = () => {};
+      let cursorMultiTouchActive = false;
+      let lastFixedAnchorScreen: { x: number; y: number } | null = null;
       let rotationZeroAngle: number | null = null;
       let rotationZeroObjectId: string | null = null;
       let fixedDrag: {
@@ -1181,6 +1212,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         startAnchorScale: THREE.Vector3;
         startPlanePoint: THREE.Vector3 | null;
         startAngle: number;
+        startAnglePending?: boolean;
+        previousOrbitEnabled?: boolean;
         moved: boolean;
       } | null = null;
       const fixedRaycaster = new THREE.Raycaster();
@@ -1190,7 +1223,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const fixedViewAxis = new THREE.Vector3();
       const fixedProjected = new THREE.Vector3();
       const getFixedViewAxis = () => {
-        fixedViewAxis.copy(activeCamera.position).sub(orbit.target).normalize();
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+        fixedViewAxis.copy(cam.position).sub(orbit.target);
+        if (fixedViewAxis.lengthSq() < 1e-8) return null;
+        fixedViewAxis.normalize();
         const candidates = [
           new THREE.Vector3(1,0,0), new THREE.Vector3(-1,0,0),
           new THREE.Vector3(0,1,0), new THREE.Vector3(0,-1,0),
@@ -1202,23 +1238,35 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const next = fixedViewAxis.dot(candidate);
           if (next > score) { score = next; best = candidate; }
         }
-        return score >= 0.999 ? best.clone() : null;
+        return score >= 0.995 ? best.clone() : null;
       };
       const syncFixedGizmo = () => {
         const p = propsRef.current;
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
         const axis = getFixedViewAxis();
         const mode = p.transformMode;
+        const hasAttachedObject = Boolean(transform.object);
         const enabled = Boolean(
+          hasAttachedObject &&
+          transform.object === anchor &&
           p.fixedViewportController &&
           axis &&
           (mode === 'translate' || mode === 'rotate' || mode === 'scale') &&
-          !p.navigationOnly && !p.paintSettings.enabled && !p.editMirrorPlane &&
-          !p.rigMode && !p.rigSelection &&
-          transform.object === anchor
+          !p.drawMode && !p.navigationOnly && !p.paintSettings.enabled && !p.editMirrorPlane &&
+          !(p.rigMode && p.rigSelection)
         );
-        helper.visible = !enabled;
+        helper.visible = hasAttachedObject && !enabled;
+        transform.enabled = !p.drawMode && !p.navigationOnly && !enabled;
+        const wasOwningCursor = fixedGizmoOwnsCursorOverlay;
+        const shouldUseCursorBridge = Boolean(enabled && p.selectionToolMode === 'cursor');
+        fixedGizmoOwnsCursorOverlay = shouldUseCursorBridge;
         if (!enabled || !axis) {
           fixedGizmoOverlay.style.display = 'none';
+          fixedGizmoBadge.style.display = 'none';
+          if (wasOwningCursor) {
+            snapCursorToAnchorFn();
+            hideCursorOverlaysFn();
+          }
           return;
         }
         if (rotationZeroObjectId !== p.activeObjectId) {
@@ -1226,22 +1274,71 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rotationZeroAngle = null;
         }
         const rect = renderer.domElement.getBoundingClientRect();
-        fixedProjected.copy(anchor.position).project(activeCamera);
+        const containerRect = container.getBoundingClientRect();
+        fixedProjected.copy(anchor.position).project(cam);
         if (fixedProjected.z < -1 || fixedProjected.z > 1) {
           fixedGizmoOverlay.style.display = 'none';
+          fixedGizmoBadge.style.display = 'none';
+          if (shouldUseCursorBridge) hideCursorOverlaysFn();
           return;
         }
-        fixedGizmoOverlay.style.display = 'block';
-        fixedGizmoOverlay.style.left = `${(fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - container.getBoundingClientRect().left}px`;
-        fixedGizmoOverlay.style.top = `${(-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - container.getBoundingClientRect().top}px`;
+        const anchorScreenX =
+          (fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - containerRect.left;
+        const anchorScreenY =
+          (-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - containerRect.top;
         const color = mode === 'translate' ? '#38bdf8' : mode === 'rotate' ? '#fb923c' : '#a78bfa';
+        const fill =
+          mode === 'translate'
+            ? 'rgba(56,189,248,0.12)'
+            : mode === 'rotate'
+            ? 'rgba(251,146,60,0.12)'
+            : 'rgba(167,139,250,0.12)';
+        const cross =
+          mode === 'translate' ? '#e0f2fe' : mode === 'rotate' ? '#ffedd5' : '#ede9fe';
+        const glow =
+          mode === 'translate'
+            ? 'rgba(56,189,248,.22)'
+            : mode === 'rotate'
+            ? 'rgba(251,146,60,.22)'
+            : 'rgba(167,139,250,.22)';
+
+        if (shouldUseCursorBridge) {
+          hideMagnetOverlaysFn();
+          resetCursorCrossStyleFn();
+          lastFixedAnchorScreen = { x: anchorScreenX, y: anchorScreenY };
+          const shouldHideMouse = cursorMultiTouchActive || Boolean(p.cursorSelectionSettings?.hideMouse);
+          if (shouldHideMouse) {
+            fixedGizmoOverlay.style.display = 'none';
+            fixedGizmoBadge.style.display = 'none';
+            drawCursorReticleAtFn(anchorScreenX, anchorScreenY, 32, color, fill, cross, true, false);
+            return;
+          }
+          fixedGizmoOverlay.style.display = 'block';
+          // Keep the simple gizmo anchored right where the virtual mouse lives so your eye & thumb never lose it.
+          ensureCursorInitFn(Math.max(1, rect.width), Math.max(1, rect.height));
+          const mp = getVmPosFn();
+          fixedGizmoOverlay.style.left = `${mp.x}px`;
+          fixedGizmoOverlay.style.top = `${mp.y}px`;
+          fixedGizmoBadge.style.display = 'block';
+          fixedGizmoBadge.textContent = mode === 'translate' ? 'MOVE' : mode === 'rotate' ? 'ROT' : 'SCALE';
+          fixedGizmoBadge.style.borderColor = color;
+          fixedGizmoBadge.style.color = cross;
+          // Place the cursor reticle on the active selection with the same tether style as selection mode.
+          const isFixedTracking = (p.cursorSelectionSettings?.trackingMode ?? 'mouse') === 'fixed';
+          drawCursorReticleAtFn(anchorScreenX, anchorScreenY, 32, color, fill, cross, isFixedTracking, true);
+        } else {
+          fixedGizmoOverlay.style.display = 'block';
+          fixedGizmoOverlay.style.left = `${anchorScreenX}px`;
+          fixedGizmoOverlay.style.top = `${anchorScreenY}px`;
+          fixedGizmoBadge.style.display = 'none';
+          if (wasOwningCursor) hideCursorOverlaysFn();
+        }
         fixedGizmoRing.title = mode === 'rotate'
           ? rotationZeroAngle === null ? 'Seret titik pusat untuk menetapkan arah 0°' : 'Seret pada lingkaran untuk memutar'
           : mode === 'scale' ? 'Seret titik ke kiri-atas untuk mengecilkan, kanan-bawah untuk membesarkan' : 'Seret titik untuk menggeser';
         fixedGizmoRing.style.borderColor = color;
         fixedGizmoGuide.style.background = color;
         fixedGizmoGuide.style.display = mode === 'scale' ? 'block' : 'none';
-        const glow = mode === 'translate' ? 'rgba(56,189,248,.22)' : mode === 'rotate' ? 'rgba(251,146,60,.22)' : 'rgba(167,139,250,.22)';
         fixedGizmoDot.style.background = `radial-gradient(circle,${color} 0 9px,${glow} 10px 18px,transparent 19px)`;
         fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
         if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
@@ -1250,106 +1347,1182 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       syncFixedGizmoOverlay = syncFixedGizmo;
 
       const getFixedPlanePoint = (clientX: number, clientY: number) => {
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
         const rect = renderer.domElement.getBoundingClientRect();
         fixedPointer.set(
           ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
           -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
         );
-        fixedRaycaster.setFromCamera(fixedPointer, activeCamera);
+        fixedRaycaster.setFromCamera(fixedPointer, cam);
         const axis = getFixedViewAxis();
         if (!axis) return null;
         fixedPlane.setFromNormalAndCoplanarPoint(axis, anchor.position);
         return fixedRaycaster.ray.intersectPlane(fixedPlane, fixedPlanePoint)?.clone() ?? null;
       };
-      const onFixedPointerDown = (event: PointerEvent) => {
-        if (fixedDrag || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
-        if (fixedGizmoOverlay.style.display === 'none') return;
+      const startFixedDragInternal = (
+        event: PointerEvent,
+        opts: { moveMouseToTouch: boolean; bypassHitCheck: boolean; captureRing: boolean }
+      ): boolean => {
+        if (fixedDrag || (event.pointerType === 'mouse' && event.button !== 0)) return false;
+        if (!opts.bypassHitCheck && fixedGizmoOverlay.style.display === 'none') return false;
         const p = propsRef.current;
         const mode = p.transformMode;
-        if (mode !== 'translate' && mode !== 'rotate' && mode !== 'scale') return;
-        const rect = fixedGizmoOverlay.getBoundingClientRect();
-        const centerX = rect.left + rect.width / 2;
-        const centerY = rect.top + rect.height / 2;
-        const radius = Math.hypot(event.clientX - centerX, event.clientY - centerY);
-        const isDot = event.target === fixedGizmoDot;
-        if (mode !== 'rotate' && !isDot) return;
-        if (mode === 'rotate' && rotationZeroAngle === null && !isDot) return;
-        if (mode === 'rotate' && rotationZeroAngle !== null && radius > 48) return;
-        event.preventDefault();
-        event.stopPropagation();
-        fixedGizmoRing.setPointerCapture(event.pointerId);
+        if (mode !== 'translate' && mode !== 'rotate' && mode !== 'scale') return false;
+
+        const rendererRect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const w = Math.max(1, rendererRect.width);
+        const h = Math.max(1, rendererRect.height);
+
+        let centerX: number;
+        let centerY: number;
+        if (opts.moveMouseToTouch) {
+          ensureCursorInitFn(w, h);
+          const localX = event.clientX - containerRect.left;
+          const localY = event.clientY - containerRect.top;
+          const mp = getVmPosFn();
+          mp.x = Math.max(46, Math.min(Math.max(46, w - 46), localX));
+          mp.y = Math.max(46, Math.min(Math.max(46, h - 46), localY));
+          centerX = containerRect.left + mp.x;
+          centerY = containerRect.top + mp.y;
+          syncFixedGizmo();
+        } else {
+          const rect = fixedGizmoOverlay.getBoundingClientRect();
+          centerX = rect.left + rect.width / 2;
+          centerY = rect.top + rect.height / 2;
+          if (!opts.bypassHitCheck) {
+            const hitRadius = Math.hypot(event.clientX - centerX, event.clientY - centerY);
+            const isDot = event.target === fixedGizmoDot;
+            if (mode !== 'rotate' && !isDot) return false;
+            if (mode === 'rotate' && rotationZeroAngle === null && !isDot) return false;
+            if (mode === 'rotate' && rotationZeroAngle !== null && hitRadius > 48) return false;
+          }
+        }
+
+        const previousOrbitEnabled = orbit.enabled;
+        if (opts.captureRing) {
+          fixedGizmoRing.setPointerCapture(event.pointerId);
+        }
         if (mode === 'rotate' && rotationZeroAngle === null) {
           fixedDrag = {
-            pointerId:event.pointerId, mode:'calibrate', startX:centerX, startY:centerY,
-            startAnchorPosition:anchor.position.clone(), startAnchorQuaternion:anchor.quaternion.clone(),
-            startAnchorScale:anchor.scale.clone(), startPlanePoint:null, startAngle:0, moved:false
+            pointerId: event.pointerId,
+            mode: 'calibrate',
+            startX: opts.moveMouseToTouch ? event.clientX : centerX,
+            startY: opts.moveMouseToTouch ? event.clientY : centerY,
+            startAnchorPosition: anchor.position.clone(),
+            startAnchorQuaternion: anchor.quaternion.clone(),
+            startAnchorScale: anchor.scale.clone(),
+            startPlanePoint: null,
+            startAngle: 0,
+            startAnglePending: false,
+            previousOrbitEnabled,
+            moved: false,
           };
-          return;
+          orbit.enabled = false;
+          return true;
         }
-        const planePoint = mode === 'translate' ? getFixedPlanePoint(event.clientX,event.clientY) : null;
+        const planePoint = mode === 'translate' ? getFixedPlanePoint(event.clientX, event.clientY) : null;
         fixedDrag = {
-          pointerId:event.pointerId, mode, startX:event.clientX, startY:event.clientY,
-          startAnchorPosition:anchor.position.clone(), startAnchorQuaternion:anchor.quaternion.clone(),
-          startAnchorScale:anchor.scale.clone(), startPlanePoint:planePoint,
-          startAngle:Math.atan2(-(event.clientY-centerY),event.clientX-centerX), moved:false
+          pointerId: event.pointerId,
+          mode,
+          startX: event.clientX,
+          startY: event.clientY,
+          startAnchorPosition: anchor.position.clone(),
+          startAnchorQuaternion: anchor.quaternion.clone(),
+          startAnchorScale: anchor.scale.clone(),
+          startPlanePoint: planePoint,
+          startAngle: Math.atan2(-(event.clientY - centerY), event.clientX - centerX),
+          startAnglePending: mode === 'rotate' && opts.moveMouseToTouch,
+          previousOrbitEnabled,
+          moved: false,
         };
+        orbit.enabled = false;
         anchor.updateMatrixWorld();
-        transform.dispatchEvent({type:'dragging-changed',value:true});
+        transform.dispatchEvent({ type: 'dragging-changed', value: true });
+        return true;
+      };
+
+      const applyFixedDragMove = (event: PointerEvent) => {
+        const drag = fixedDrag;
+        if (!drag || drag.pointerId !== event.pointerId) return false;
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (drag.mode === 'calibrate') {
+          if (Math.hypot(dx, dy) > 10) {
+            rotationZeroAngle = Math.atan2(-dy, dx);
+            drag.moved = true;
+          }
+          syncFixedGizmo();
+          requestRender();
+          return true;
+        }
+        if (drag.mode === 'translate' && drag.startPlanePoint) {
+          const nextPoint = getFixedPlanePoint(event.clientX, event.clientY);
+          if (nextPoint) anchor.position.copy(drag.startAnchorPosition).add(nextPoint.sub(drag.startPlanePoint));
+        } else if (drag.mode === 'rotate') {
+          if (drag.startAnglePending) {
+            if (Math.hypot(dx, dy) < 6) return true;
+            drag.startAngle = Math.atan2(-dy, dx);
+            drag.startAnglePending = false;
+            return true;
+          }
+          const isOverlayVisible = fixedGizmoOverlay.style.display !== 'none';
+          const rect = isOverlayVisible ? fixedGizmoOverlay.getBoundingClientRect() : null;
+          const containerRect = isOverlayVisible ? null : container.getBoundingClientRect();
+          const mp = isOverlayVisible ? null : getVmPosFn();
+          const rotCenterX = rect ? rect.left + rect.width / 2 : containerRect!.left + mp!.x;
+          const rotCenterY = rect ? rect.top + rect.height / 2 : containerRect!.top + mp!.y;
+          const angle = Math.atan2(-(event.clientY - rotCenterY), event.clientX - rotCenterX);
+          let delta = angle - drag.startAngle;
+          delta = Math.atan2(Math.sin(delta), Math.cos(delta));
+          const axis = getFixedViewAxis();
+          if (axis) {
+            anchor.quaternion.copy(
+              new THREE.Quaternion().setFromAxisAngle(axis, delta).multiply(drag.startAnchorQuaternion)
+            );
+          }
+        } else if (drag.mode === 'scale') {
+          const diagonal = (dx + dy) / Math.SQRT2;
+          const factor = THREE.MathUtils.clamp(Math.exp(diagonal / 150), 0.001, 1000);
+          anchor.scale.copy(drag.startAnchorScale).multiplyScalar(factor);
+        }
+        drag.moved = drag.moved || Math.hypot(dx, dy) > 0.5;
+        anchor.updateMatrixWorld();
+        transform.dispatchEvent({ type: 'objectChange' });
+        syncFixedGizmo();
+        requestRender();
+        return true;
+      };
+
+      const releaseFixedDrag = (restoreOrbit: boolean) => {
+        const drag = fixedDrag;
+        if (!drag) return null;
+        fixedDrag = null;
+        if (drag.mode === 'calibrate') {
+          if (!drag.moved) rotationZeroAngle = null;
+        } else {
+          transform.dispatchEvent({ type: 'dragging-changed', value: false });
+        }
+        if (restoreOrbit && drag.previousOrbitEnabled !== undefined) {
+          orbit.enabled = drag.previousOrbitEnabled;
+        }
+        return drag;
+      };
+
+      const onFixedPointerDown = (event: PointerEvent) => {
+        if (fixedGizmoOwnsCursorOverlay) return;
+        if (fixedDrag || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+        if (startFixedDragInternal(event, { moveMouseToTouch: false, bypassHitCheck: false, captureRing: true })) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       };
       const onFixedPointerMove = (event: PointerEvent) => {
+        if (fixedGizmoOwnsCursorOverlay) return;
+        if (applyFixedDragMove(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
+      const finishFixedPointer = (event: PointerEvent) => {
+        if (fixedGizmoOwnsCursorOverlay) return;
         const drag = fixedDrag;
         if (!drag || drag.pointerId !== event.pointerId) return;
         event.preventDefault();
         event.stopPropagation();
-        const dx = event.clientX - drag.startX;
-        const dy = event.clientY - drag.startY;
-        if (drag.mode === 'calibrate') {
-          if (Math.hypot(dx,dy) > 10) {
-            rotationZeroAngle = Math.atan2(-dy,dx);
-            drag.moved = true;
+        releaseFixedDrag(true);
+        syncFixedGizmo();
+        requestRender();
+      };
+      fixedGizmoRing.addEventListener('pointerdown', onFixedPointerDown);
+      fixedGizmoRing.addEventListener('pointermove', onFixedPointerMove);
+      fixedGizmoRing.addEventListener('pointerup', finishFixedPointer);
+      fixedGizmoRing.addEventListener('pointercancel', finishFixedPointer);
+
+      // Virtual mouse & radius cursor overlays for selectionToolMode === 'cursor'
+      const virtualCursorTether = document.createElement('div');
+      virtualCursorTether.style.cssText = 'position:absolute;height:0;border-top:2px dashed rgba(56,189,248,0.45);transform-origin:0 50%;pointer-events:none;z-index:20;display:none;';
+
+      const virtualCursorOverlay = document.createElement('div');
+      virtualCursorOverlay.style.cssText = 'position:absolute;transform:translate(-50%,-50%);border-radius:9999px;border:2px solid #38bdf8;background:rgba(56,189,248,0.12);box-sizing:border-box;pointer-events:none;z-index:21;display:none;';
+      const vcCrossH = document.createElement('div');
+      vcCrossH.style.cssText = 'position:absolute;left:50%;top:50%;width:16px;height:2px;margin-left:-8px;margin-top:-1px;background:#e0f2fe;border-radius:1px;box-shadow:0 0 4px rgba(14,165,233,0.9);';
+      const vcCrossV = document.createElement('div');
+      vcCrossV.style.cssText = 'position:absolute;left:50%;top:50%;width:2px;height:16px;margin-left:-1px;margin-top:-8px;background:#e0f2fe;border-radius:1px;box-shadow:0 0 4px rgba(14,165,233,0.9);';
+      const vcCenterDot = document.createElement('div');
+      vcCenterDot.style.cssText = 'position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:9999px;background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,0.95);';
+      virtualCursorOverlay.append(vcCrossH, vcCrossV, vcCenterDot);
+
+      // Virtual mouse handle visually styled like "gizmo sederhana"
+      const virtualMouseOverlay = document.createElement('div');
+      virtualMouseOverlay.style.cssText = 'position:absolute;width:88px;height:88px;transform:translate(-50%,-50%);z-index:22;display:none;pointer-events:none;touch-action:none;';
+      const virtualMouseRing = document.createElement('div');
+      virtualMouseRing.style.cssText = 'position:absolute;inset:2px;border:2px dashed #38bdf8;border-radius:9999px;box-sizing:border-box;background:rgba(15,23,42,0.42);backdrop-filter:blur(4px);pointer-events:auto;touch-action:none;cursor:grab;';
+      const virtualMouseBadge = document.createElement('div');
+      virtualMouseBadge.style.cssText = 'position:absolute;left:50%;top:-10px;transform:translateX(-50%);padding:1px 6px;border-radius:9999px;background:#0f172a;border:1px solid rgba(56,189,248,0.65);color:#bae6fd;font-size:9px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;line-height:14px;';
+      virtualMouseBadge.textContent = 'MOUSE';
+      const virtualMouseDot = document.createElement('button');
+      virtualMouseDot.type = 'button';
+      virtualMouseDot.setAttribute('aria-label', 'Virtual mouse untuk menggerakkan kursor seleksi');
+      virtualMouseDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#38bdf8 0 9px,rgba(56,189,248,0.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;cursor:grab;transition:transform 0.08s ease-out;';
+      virtualMouseRing.append(virtualMouseBadge, virtualMouseDot);
+      virtualMouseOverlay.append(virtualMouseRing);
+      // Magnet snap line & orange vertex highlight overlays
+      const virtualMagnetLine = document.createElement('div');
+      virtualMagnetLine.style.cssText = 'position:absolute;height:0;border-top:2px dashed #fb923c;transform-origin:0 50%;pointer-events:none;z-index:21;display:none;filter:drop-shadow(0 0 3px rgba(249,115,22,0.75));';
+      const virtualMagnetRing = document.createElement('div');
+      virtualMagnetRing.style.cssText = 'position:absolute;width:18px;height:18px;transform:translate(-50%,-50%);border-radius:9999px;border:2.5px solid #f97316;background:rgba(249,115,22,0.22);box-shadow:0 0 10px rgba(249,115,22,0.85);box-sizing:border-box;pointer-events:none;z-index:22;display:none;';
+
+      container.append(virtualCursorTether, virtualMagnetLine, virtualCursorOverlay, virtualMagnetRing, virtualMouseOverlay);
+
+      let vmInitialized = false;
+      let vmPos = { x: 0, y: 0 };
+      let vcPos = { x: 0, y: 0 };
+      let vcFixedOffset = { x: 0, y: -110 };
+      let prevCursorTrackingMode: 'mouse' | 'fixed' | null = null;
+      let vmDrag: {
+        pointerId: number;
+        lastX: number;
+        lastY: number;
+        startX: number;
+        startY: number;
+        previousOrbitEnabled: boolean;
+      } | null = null;
+      const cursorTouchPointers = new Map<number, { x: number; y: number }>();
+      let cursorTwoFingerNav: {
+        prevMidX: number;
+        prevMidY: number;
+        prevDist: number;
+        restoreOrbitEnabled: boolean;
+      } | null = null;
+      let cursorSavedRestoreOrbit = true;
+      const _twoFingerRight = new THREE.Vector3();
+      const _twoFingerUp = new THREE.Vector3();
+      const _twoFingerOffset = new THREE.Vector3();
+      const _magnetWorld = new THREE.Vector3();
+      const _magnetProj = new THREE.Vector3();
+      const _magnetNdc = new THREE.Vector2();
+      const _magnetNormMat = new THREE.Matrix3();
+      const _magnetFaceNorm = new THREE.Vector3();
+
+      const isCursorModeVisible = () => {
+        const p = propsRef.current;
+        return Boolean(
+          p.transformMode === 'select' &&
+          p.selectionToolMode === 'cursor' &&
+          !p.drawMode &&
+          !p.navigationOnly &&
+          !p.paintSettings.enabled &&
+          !p.editMirrorPlane &&
+          !p.loopCutPickMode &&
+          !(p.rigMode && p.rigSelection)
+        );
+      };
+
+      const ensureCursorPositions = (w: number, h: number) => {
+        if (!vmInitialized && w > 20 && h > 20) {
+          vmInitialized = true;
+          vmPos = {
+            x: Math.max(52, Math.min(w - 52, w * 0.68)),
+            y: Math.max(52, Math.min(h - 52, h * 0.72)),
+          };
+          vcPos = {
+            x: Math.max(24, Math.min(w - 24, w * 0.5)),
+            y: Math.max(24, Math.min(h - 24, h * 0.45)),
+          };
+          vcFixedOffset = { x: 0, y: -110 };
+        }
+        // Keep mouse inside viewport on resize
+        vmPos.x = Math.max(46, Math.min(Math.max(46, w - 46), vmPos.x));
+        vmPos.y = Math.max(46, Math.min(Math.max(46, h - 46), vmPos.y));
+        const mode = propsRef.current.cursorSelectionSettings?.trackingMode ?? 'mouse';
+        if (mode === 'fixed') {
+          vcPos.x = vmPos.x + vcFixedOffset.x;
+          vcPos.y = vmPos.y + vcFixedOffset.y;
+        } else {
+          vcPos.x = Math.max(12, Math.min(Math.max(12, w - 12), vcPos.x));
+          vcPos.y = Math.max(12, Math.min(Math.max(12, h - 12), vcPos.y));
+        }
+      };
+
+      const sameSetSorted = <T extends string | number>(current: T[], next: Set<T>): boolean => {
+        if (current.length !== next.size) return false;
+        for (let i = 0; i < current.length; i++) {
+          if (!next.has(current[i])) return false;
+        }
+        return true;
+      };
+
+      const hideMagnetOverlays = () => {
+        virtualMagnetLine.style.display = 'none';
+        virtualMagnetRing.style.display = 'none';
+      };
+      hideMagnetOverlaysFn = hideMagnetOverlays;
+      resetCursorCrossStyleFn = () => {
+        vcCrossH.style.width = '16px';
+        vcCrossH.style.marginLeft = '-8px';
+        vcCrossH.style.boxShadow = '0 0 4px rgba(14,165,233,0.9)';
+        vcCrossV.style.height = '16px';
+        vcCrossV.style.marginTop = '-8px';
+        vcCrossV.style.boxShadow = '0 0 4px rgba(14,165,233,0.9)';
+        vcCenterDot.style.display = 'block';
+      };
+
+      type MagnetHit =
+        | { kind: 'vertex'; origVertId: number; x: number; y: number; dist: number; objectId: string }
+        | { kind: 'edge'; origEdgeKey: EdgeKey; x: number; y: number; dist: number; objectId: string }
+        | { kind: 'face'; origFaceId: number; x: number; y: number; dist: number; objectId: string };
+
+      const findNearestMagnetTarget = (px: number, py: number, radius: number): MagnetHit | null => {
+        const p = propsRef.current;
+        const activeObj = p.objects.find((obj) => obj.id === p.activeObjectId);
+        if (!activeObj?.visible) return null;
+        const rt = runtimeRef.current;
+        if (!rt) return null;
+        const mirrorEval = rt.mirrorEvalByObj.get(activeObj.id);
+        const hasMirror = Boolean(
+          mirrorEval &&
+            activeObj.mirror.enabled &&
+            (activeObj.mirror.axisX || activeObj.mirror.axisY || activeObj.mirror.axisZ)
+        );
+        const candidateMesh: MeshData =
+          rt.cageMeshByObj.get(activeObj.id) ??
+          (hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh);
+        const occlusionEntry =
+          rt.cageHitMeshes.get(activeObj.id) ?? rt.baseHitMeshes.get(activeObj.id);
+        const occlusionMesh = occlusionEntry?.mesh;
+        const cam = rt.activeCamera ?? activeCamera;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const rectW = Math.max(1, rect.width);
+        const rectH = Math.max(1, rect.height);
+        const offX = rect.left - containerRect.left;
+        const offY = rect.top - containerRect.top;
+
+        const isMagnetPointVisible = (
+          worldPoint: THREE.Vector3,
+          ndcX: number,
+          ndcY: number,
+          expectedFaceId?: number
+        ) => {
+          if (!p.selectionOnlyVisible || !occlusionMesh) return true;
+          _magnetNdc.set(ndcX, ndcY);
+          raycaster.setFromCamera(_magnetNdc, cam);
+          const hits = raycaster.intersectObject(occlusionMesh, false);
+          const firstHit = hits[0];
+          if (!firstHit || !firstHit.face) return false;
+          _magnetNormMat.getNormalMatrix(firstHit.object.matrixWorld);
+          _magnetFaceNorm.copy(firstHit.face.normal).applyMatrix3(_magnetNormMat).normalize();
+          if (_magnetFaceNorm.dot(raycaster.ray.direction) >= -1e-5) return false;
+          if (expectedFaceId !== undefined) {
+            const hitFaceId = occlusionEntry?.triToFaceId[firstHit.faceIndex ?? -1];
+            return hitFaceId === expectedFaceId;
+          }
+          const pointDist = raycaster.ray.origin.distanceTo(worldPoint);
+          return Math.abs(firstHit.distance - pointDist) <= 0.12;
+        };
+
+        let best: MagnetHit | null = null;
+        let bestDist = radius + 0.001;
+
+        if (p.selectionMode === 'edge') {
+          const vertices = getVertMap(candidateMesh);
+          const originalEdges = getEdgeMap(activeObj.mesh);
+          for (const edge of getEdgeMap(candidateMesh).values()) {
+            const va = vertices.get(edge.a);
+            const vb = vertices.get(edge.b);
+            if (!va || !vb) continue;
+
+            _magnetWorld.set(va.pos[0], va.pos[1], va.pos[2]);
+            _magnetProj.copy(_magnetWorld).project(cam);
+            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+            const ax = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
+            const ay = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+
+            _magnetWorld.set(vb.pos[0], vb.pos[1], vb.pos[2]);
+            _magnetProj.copy(_magnetWorld).project(cam);
+            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+            const bx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
+            const by = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+
+            const abx = bx - ax;
+            const aby = by - ay;
+            const abLenSq = abx * abx + aby * aby;
+            const t = abLenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / abLenSq)) : 0.5;
+            const cx = ax + abx * t;
+            const cy = ay + aby * t;
+            const d = Math.hypot(cx - px, cy - py);
+            if (d >= bestDist) continue;
+
+            let originalKey = edge.key;
+            if (hasMirror && mirrorEval) {
+              const originA = mirrorEval.vertOrigins.get(edge.a);
+              const originB = mirrorEval.vertOrigins.get(edge.b);
+              if (
+                !originA ||
+                !originB ||
+                originA.origVertId === null ||
+                originB.origVertId === null ||
+                (activeObj.mirror.lockMirroredSide && (isMirroredSign(originA.sign) || isMirroredSign(originB.sign)))
+              ) {
+                continue;
+              }
+              originalKey = makeEdgeKey(originA.origVertId, originB.origVertId);
+            }
+            if (!originalEdges.has(originalKey)) continue;
+
+            _magnetWorld.set(
+              (va.pos[0] + vb.pos[0]) * 0.5,
+              (va.pos[1] + vb.pos[1]) * 0.5,
+              (va.pos[2] + vb.pos[2]) * 0.5
+            );
+            _magnetProj.copy(_magnetWorld).project(cam);
+            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+            if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
+
+            bestDist = d;
+            best = { kind: 'edge', origEdgeKey: originalKey, x: cx, y: cy, dist: d, objectId: activeObj.id };
+          }
+          return best;
+        }
+
+        if (p.selectionMode === 'face') {
+          const vertices = getVertMap(candidateMesh);
+          for (const face of candidateMesh.faces) {
+            let sumX = 0;
+            let sumY = 0;
+            let sumZ = 0;
+            let count = 0;
+            for (const id of face.vertIds) {
+              const vertex = vertices.get(id);
+              if (!vertex) continue;
+              sumX += vertex.pos[0];
+              sumY += vertex.pos[1];
+              sumZ += vertex.pos[2];
+              count++;
+            }
+            if (count === 0) continue;
+            _magnetWorld.set(sumX / count, sumY / count, sumZ / count);
+            _magnetProj.copy(_magnetWorld).project(cam);
+            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+            const fx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
+            const fy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+            const d = Math.hypot(fx - px, fy - py);
+            if (d >= bestDist) continue;
+
+            const origin = hasMirror && mirrorEval ? mirrorEval.faceOrigins.get(face.id) : undefined;
+            if (activeObj.mirror.lockMirroredSide && origin && isMirroredSign(origin.sign)) continue;
+            if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y, face.id)) continue;
+
+            bestDist = d;
+            best = {
+              kind: 'face',
+              origFaceId: origin?.origFaceId ?? face.id,
+              x: fx,
+              y: fy,
+              dist: d,
+              objectId: activeObj.id,
+            };
+          }
+          return best;
+        }
+
+        for (const vertex of candidateMesh.vertices) {
+          _magnetWorld.set(vertex.pos[0], vertex.pos[1], vertex.pos[2]);
+          _magnetProj.copy(_magnetWorld).project(cam);
+          if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+          const sx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
+          const sy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+          const d = Math.hypot(sx - px, sy - py);
+          if (d >= bestDist) continue;
+
+          let originalId = vertex.id;
+          if (hasMirror && mirrorEval) {
+            const origin = mirrorEval.vertOrigins.get(vertex.id);
+            if (!origin || origin.origVertId === null) continue;
+            if (activeObj.mirror.lockMirroredSide && isMirroredSign(origin.sign)) continue;
+            originalId = origin.origVertId;
+          }
+
+          if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
+
+          bestDist = d;
+          best = { kind: 'vertex', origVertId: originalId, x: sx, y: sy, dist: d, objectId: activeObj.id };
+        }
+        return best;
+      };
+
+      let skipNextAutoCursorSelect = false;
+
+      const applyVirtualCursorSelection = () => {
+        if (!isCursorModeVisible()) return;
+        if (skipNextAutoCursorSelect) {
+          skipNextAutoCursorSelect = false;
+          return;
+        }
+        const p = propsRef.current;
+        const radius = Math.max(16, Math.min(120, p.cursorSelectionSettings?.radius ?? 38));
+        const isMagnet = Boolean(p.cursorSelectionSettings?.magnet);
+
+        if (isMagnet) {
+          const magnetHit = findNearestMagnetTarget(vcPos.x, vcPos.y, radius);
+          if (p.selectionMode === 'object') {
+            if (magnetHit) {
+              if (magnetHit.objectId !== p.activeObjectId) p.onSelectObject(magnetHit.objectId);
+            } else if (!p.multiSelect && p.activeObjectId) {
+              p.onDeselectObject();
+            }
+            return;
+          }
+          const nextVerts = p.multiSelect ? new Set(p.selectedVerts) : new Set<number>();
+          const nextEdges = p.multiSelect ? new Set(p.selectedEdges) : new Set<EdgeKey>();
+          const nextFaces = p.multiSelect ? new Set(p.selectedFaces) : new Set<number>();
+          if (magnetHit) {
+            if (magnetHit.kind === 'vertex') nextVerts.add(magnetHit.origVertId);
+            else if (magnetHit.kind === 'edge') nextEdges.add(magnetHit.origEdgeKey);
+            else if (magnetHit.kind === 'face') nextFaces.add(magnetHit.origFaceId);
+          }
+          const changed =
+            !sameSetSorted(p.selectedVerts, nextVerts) ||
+            !sameSetSorted(p.selectedEdges, nextEdges) ||
+            !sameSetSorted(p.selectedFaces, nextFaces);
+          if (changed) {
+            p.onUpdateSelection(Array.from(nextVerts), Array.from(nextEdges), Array.from(nextFaces));
+          }
+          return;
+        }
+
+        const result = collectSelectionArea(vcPos.x, vcPos.y, radius);
+
+        if (p.selectionMode === 'object') {
+          const hitId = Array.from(result.objectIds).at(-1);
+          if (hitId) {
+            if (hitId !== p.activeObjectId) p.onSelectObject(hitId);
+          } else if (!p.multiSelect && p.activeObjectId) {
+            p.onDeselectObject();
+          }
+          return;
+        }
+
+        let nextVerts: Set<number>;
+        let nextEdges: Set<EdgeKey>;
+        let nextFaces: Set<number>;
+        if (p.multiSelect) {
+          nextVerts = new Set(p.selectedVerts);
+          nextEdges = new Set(p.selectedEdges);
+          nextFaces = new Set(p.selectedFaces);
+          result.verts.forEach((v) => nextVerts.add(v));
+          result.edges.forEach((e) => nextEdges.add(e));
+          result.faces.forEach((f) => nextFaces.add(f));
+        } else {
+          // Non-multi mode: only keep elements currently inside the cursor radius (auto-deselect on move away)
+          nextVerts = result.verts;
+          nextEdges = result.edges;
+          nextFaces = result.faces;
+        }
+
+        const changed =
+          !sameSetSorted(p.selectedVerts, nextVerts) ||
+          !sameSetSorted(p.selectedEdges, nextEdges) ||
+          !sameSetSorted(p.selectedFaces, nextFaces);
+        if (!changed) return;
+
+        p.onUpdateSelection(
+          Array.from(nextVerts),
+          Array.from(nextEdges),
+          Array.from(nextFaces)
+        );
+      };
+
+      const drawCursorReticleAt = (
+        cx: number,
+        cy: number,
+        diameterPx: number,
+        accent: string,
+        fill: string,
+        cross: string,
+        tetherSolid: boolean,
+        showTether = true
+      ) => {
+        virtualCursorOverlay.style.display = 'block';
+        virtualCursorOverlay.style.left = `${cx}px`;
+        virtualCursorOverlay.style.top = `${cy}px`;
+        virtualCursorOverlay.style.width = `${diameterPx}px`;
+        virtualCursorOverlay.style.height = `${diameterPx}px`;
+        virtualCursorOverlay.style.borderColor = accent;
+        virtualCursorOverlay.style.background = fill;
+        vcCrossH.style.background = cross;
+        vcCrossV.style.background = cross;
+        vcCenterDot.style.background = accent;
+
+        if (!showTether) {
+          virtualCursorTether.style.display = 'none';
+          return;
+        }
+        const dx = cx - vmPos.x;
+        const dy = cy - vmPos.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 4) {
+          const angle = Math.atan2(dy, dx);
+          virtualCursorTether.style.display = 'block';
+          virtualCursorTether.style.left = `${vmPos.x}px`;
+          virtualCursorTether.style.top = `${vmPos.y}px`;
+          virtualCursorTether.style.width = `${len}px`;
+          virtualCursorTether.style.transform = `rotate(${angle}rad)`;
+          virtualCursorTether.style.borderTopColor = tetherSolid
+            ? accent
+            : 'rgba(56,189,248,0.18)';
+          virtualCursorTether.style.borderTopStyle = tetherSolid ? 'solid' : 'dashed';
+          virtualCursorTether.style.opacity = tetherSolid ? '0.85' : '0.32';
+        } else {
+          virtualCursorTether.style.display = 'none';
+        }
+      };
+
+      const hideCursorOverlays = () => {
+        virtualMouseOverlay.style.display = 'none';
+        virtualCursorOverlay.style.display = 'none';
+        virtualCursorTether.style.display = 'none';
+        hideMagnetOverlays();
+      };
+
+      const snapCursorToAnchor = () => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        ensureCursorPositions(w, h);
+        let target: { x: number; y: number } | null = lastFixedAnchorScreen;
+        if (transform.object) {
+          const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+          fixedProjected.copy(anchor.position).project(cam);
+          if (fixedProjected.z >= -1 && fixedProjected.z <= 1) {
+            target = {
+              x: (fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - containerRect.left,
+              y: (-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - containerRect.top,
+            };
+          }
+        }
+        if (!target) return;
+        vcPos.x = Math.max(12, Math.min(Math.max(12, w - 12), target.x));
+        vcPos.y = Math.max(12, Math.min(Math.max(12, h - 12), target.y));
+        if ((propsRef.current.cursorSelectionSettings?.trackingMode ?? 'mouse') === 'fixed') {
+          const ox = vcPos.x - vmPos.x;
+          const oy = vcPos.y - vmPos.y;
+          if (Math.hypot(ox, oy) >= 12) {
+            vcFixedOffset = { x: ox, y: oy };
+          }
+        }
+      };
+
+      ensureCursorInitFn = ensureCursorPositions;
+      getVmPosFn = () => vmPos;
+      drawCursorReticleAtFn = drawCursorReticleAt;
+      hideCursorOverlaysFn = hideCursorOverlays;
+      snapCursorToAnchorFn = snapCursorToAnchor;
+
+      const syncVirtualCursor = () => {
+        if (fixedGizmoOwnsCursorOverlay) {
+          // Fixed gizmo acts as the virtual mouse at vmPos and draws the cursor reticle on the selection.
+          virtualMouseOverlay.style.display = 'none';
+          return;
+        }
+        const visible = isCursorModeVisible();
+        if (!visible) {
+          hideCursorOverlays();
+          return;
+        }
+        const p = propsRef.current;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        const trackingMode = p.cursorSelectionSettings?.trackingMode ?? 'mouse';
+        const radius = Math.max(16, Math.min(120, p.cursorSelectionSettings?.radius ?? 38));
+
+        if (!vmInitialized) {
+          ensureCursorPositions(w, h);
+        }
+        // Snapshot the current offset whenever switching into fixed-distance mode so distance locks seamlessly
+        if (prevCursorTrackingMode !== trackingMode) {
+          if (trackingMode === 'fixed' && prevCursorTrackingMode !== null) {
+            const ox = vcPos.x - vmPos.x;
+            const oy = vcPos.y - vmPos.y;
+            const dist = Math.hypot(ox, oy);
+            vcFixedOffset = dist >= 24 ? { x: ox, y: oy } : { x: 0, y: -110 };
+          }
+          prevCursorTrackingMode = trackingMode;
+        }
+        ensureCursorPositions(w, h);
+
+        const isFixed = trackingMode === 'fixed';
+        const isMagnet = Boolean(p.cursorSelectionSettings?.magnet);
+        const magnetHit = isMagnet ? findNearestMagnetTarget(vcPos.x, vcPos.y, radius) : null;
+        const mouseAccent = isFixed ? '#a78bfa' : '#38bdf8';
+        const mouseGlow = isFixed ? 'rgba(167,139,250,0.24)' : 'rgba(56,189,248,0.24)';
+        const cursorAccent = isMagnet
+          ? magnetHit
+            ? '#fb923c'
+            : p.multiSelect
+            ? '#f59e0b'
+            : '#38bdf8'
+          : p.multiSelect
+          ? '#f59e0b'
+          : '#38bdf8';
+        const cursorFill = isMagnet
+          ? 'transparent'
+          : p.multiSelect
+          ? 'rgba(245,158,11,0.14)'
+          : 'rgba(56,189,248,0.12)';
+        const cursorBorder = isMagnet ? 'transparent' : cursorAccent;
+        const cursorCross = isMagnet
+          ? magnetHit
+            ? '#ffedd5'
+            : p.multiSelect
+            ? '#fef3c7'
+            : '#e0f2fe'
+          : p.multiSelect
+          ? '#fef3c7'
+          : '#e0f2fe';
+        const crossLen = isMagnet ? 20 : 16;
+        vcCrossH.style.width = `${crossLen}px`;
+        vcCrossH.style.marginLeft = `${-crossLen * 0.5}px`;
+        vcCrossH.style.boxShadow =
+          isMagnet && magnetHit
+            ? '0 0 6px rgba(249,115,22,0.95)'
+            : '0 0 4px rgba(14,165,233,0.9)';
+        vcCrossV.style.height = `${crossLen}px`;
+        vcCrossV.style.marginTop = `${-crossLen * 0.5}px`;
+        vcCrossV.style.boxShadow =
+          isMagnet && magnetHit
+            ? '0 0 6px rgba(249,115,22,0.95)'
+            : '0 0 4px rgba(14,165,233,0.9)';
+        vcCenterDot.style.display = isMagnet ? 'none' : 'block';
+
+        if (isMagnet && magnetHit) {
+          virtualMagnetRing.style.display = 'block';
+          virtualMagnetRing.style.left = `${magnetHit.x}px`;
+          virtualMagnetRing.style.top = `${magnetHit.y}px`;
+          const mdx = magnetHit.x - vcPos.x;
+          const mdy = magnetHit.y - vcPos.y;
+          const mlen = Math.hypot(mdx, mdy);
+          if (mlen > 2) {
+            virtualMagnetLine.style.display = 'block';
+            virtualMagnetLine.style.left = `${vcPos.x}px`;
+            virtualMagnetLine.style.top = `${vcPos.y}px`;
+            virtualMagnetLine.style.width = `${mlen}px`;
+            virtualMagnetLine.style.transform = `rotate(${Math.atan2(mdy, mdx)}rad)`;
+          } else {
+            virtualMagnetLine.style.display = 'none';
+          }
+        } else {
+          hideMagnetOverlays();
+        }
+
+        const pending = p.pendingTransformMode;
+        const pendingLabel =
+          pending === 'translate' ? '2× MOVE' : pending === 'rotate' ? '2× ROT' : pending === 'scale' ? '2× SCALE' : null;
+        const pendingColor =
+          pending === 'translate' ? '#38bdf8' : pending === 'rotate' ? '#fb923c' : '#a78bfa';
+
+        const shouldHideMouse = cursorMultiTouchActive || Boolean(p.cursorSelectionSettings?.hideMouse);
+        if (shouldHideMouse) {
+          virtualMouseOverlay.style.display = 'none';
+          drawCursorReticleAt(
+            vcPos.x,
+            vcPos.y,
+            radius * 2,
+            cursorBorder,
+            cursorFill,
+            cursorCross,
+            isFixed,
+            false
+          );
+          return;
+        }
+
+        virtualMouseOverlay.style.display = 'block';
+        virtualMouseOverlay.style.left = `${vmPos.x}px`;
+        virtualMouseOverlay.style.top = `${vmPos.y}px`;
+        virtualMouseRing.style.borderColor = pending ? pendingColor : mouseAccent;
+        virtualMouseBadge.textContent = pendingLabel ?? (isFixed ? 'FIXED' : 'MOUSE');
+        virtualMouseBadge.style.borderColor = pending
+          ? pendingColor
+          : isFixed
+          ? 'rgba(167,139,250,0.7)'
+          : 'rgba(56,189,248,0.7)';
+        virtualMouseBadge.style.color = pending
+          ? '#f8fafc'
+          : isFixed
+          ? '#ddd6fe'
+          : '#bae6fd';
+        virtualMouseDot.style.background = `radial-gradient(circle,${pending ? pendingColor : mouseAccent} 0 9px,${mouseGlow} 10px 18px,transparent 19px)`;
+
+        drawCursorReticleAt(
+          vcPos.x,
+          vcPos.y,
+          radius * 2,
+          cursorBorder,
+          cursorFill,
+          cursorCross,
+          isFixed,
+          true
+        );
+      };
+      syncVirtualCursorOverlay = syncVirtualCursor;
+      virtualCursorApiRef.current = {
+        sync: () => {
+          syncFixedGizmo();
+          syncVirtualCursor();
+        },
+        applySelection: applyVirtualCursorSelection,
+      };
+
+      let lastVmTapTime = 0;
+      let lastFixedTapTime = 0;
+
+      const releaseVmDrag = (restoreOrbit: boolean) => {
+        if (!vmDrag) return null;
+        const prev = vmDrag;
+        vmDrag = null;
+        if (restoreOrbit) {
+          orbit.enabled = prev.previousOrbitEnabled;
+        }
+        virtualMouseDot.style.transform = 'translate(0px, 0px)';
+        virtualMouseRing.style.cursor = 'grab';
+        virtualMouseDot.style.cursor = 'grab';
+        return prev;
+      };
+
+      const startVmDrag = (event: PointerEvent, moveMouseToTouch: boolean) => {
+        skipNextAutoCursorSelect = false;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        ensureCursorPositions(w, h);
+        if (moveMouseToTouch) {
+          const localX = event.clientX - containerRect.left;
+          const localY = event.clientY - containerRect.top;
+          vmPos.x = Math.max(46, Math.min(Math.max(46, w - 46), localX));
+          vmPos.y = Math.max(46, Math.min(Math.max(46, h - 46), localY));
+        }
+        vmDrag = {
+          pointerId: event.pointerId,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          startX: event.clientX,
+          startY: event.clientY,
+          previousOrbitEnabled: orbit.enabled,
+        };
+        orbit.enabled = false;
+        virtualMouseRing.style.cursor = 'grabbing';
+        virtualMouseDot.style.cursor = 'grabbing';
+        syncVirtualCursor();
+        applyVirtualCursorSelection();
+      };
+
+      const applyTwoFingerPanZoom = (
+        p0: { x: number; y: number },
+        p1: { x: number; y: number }
+      ) => {
+        const nav = cursorTwoFingerNav;
+        if (!nav) return;
+        const midX = (p0.x + p1.x) * 0.5;
+        const midY = (p0.y + p1.y) * 0.5;
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const dx = midX - nav.prevMidX;
+        const dy = midY - nav.prevMidY;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+        cam.updateMatrixWorld();
+
+        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+          let panX = 0;
+          let panY = 0;
+          if ((cam as THREE.PerspectiveCamera).isPerspectiveCamera) {
+            const persp = cam as THREE.PerspectiveCamera;
+            _twoFingerOffset.copy(persp.position).sub(orbit.target);
+            const targetDist =
+              _twoFingerOffset.length() *
+              Math.tan(THREE.MathUtils.degToRad(persp.fov * 0.5));
+            panX = -(2 * dx * targetDist) / h;
+            panY = (2 * dy * targetDist) / h;
+          } else {
+            const ortho = cam as THREE.OrthographicCamera;
+            panX = -(dx * (ortho.right - ortho.left)) / (Math.max(0.05, ortho.zoom) * w);
+            panY = (dy * (ortho.top - ortho.bottom)) / (Math.max(0.05, ortho.zoom) * h);
+          }
+          _twoFingerRight.setFromMatrixColumn(cam.matrixWorld, 0).multiplyScalar(panX);
+          _twoFingerUp.setFromMatrixColumn(cam.matrixWorld, 1).multiplyScalar(panY);
+          _twoFingerOffset.copy(_twoFingerRight).add(_twoFingerUp);
+          cam.position.add(_twoFingerOffset);
+          orbit.target.add(_twoFingerOffset);
+        }
+
+        if (dist > 4 && nav.prevDist > 4) {
+          const scale = THREE.MathUtils.clamp(nav.prevDist / dist, 0.5, 2.0);
+          if ((cam as THREE.PerspectiveCamera).isPerspectiveCamera) {
+            const persp = cam as THREE.PerspectiveCamera;
+            _twoFingerOffset.copy(persp.position).sub(orbit.target);
+            const nextLen = THREE.MathUtils.clamp(
+              _twoFingerOffset.length() * scale,
+              orbit.minDistance,
+              orbit.maxDistance
+            );
+            _twoFingerOffset.setLength(nextLen);
+            persp.position.copy(orbit.target).add(_twoFingerOffset);
+          } else {
+            const ortho = cam as THREE.OrthographicCamera;
+            ortho.zoom = THREE.MathUtils.clamp(
+              ortho.zoom / scale,
+              orbit.minZoom,
+              orbit.maxZoom
+            );
+            ortho.updateProjectionMatrix();
+          }
+        }
+
+        nav.prevMidX = midX;
+        nav.prevMidY = midY;
+        nav.prevDist = dist;
+        orbit.update();
+        requestRender();
+      };
+
+      const onCursorContainerPointerDown = (event: PointerEvent) => {
+        const isFixedBridge = fixedGizmoOwnsCursorOverlay;
+        if (!isCursorModeVisible() && !isFixedBridge) return;
+        const target = event.target as HTMLElement | null;
+        const isMouseHandle = !isFixedBridge && (target === virtualMouseRing || target === virtualMouseDot);
+        const isFixedHandle = isFixedBridge && (target === fixedGizmoRing || target === fixedGizmoDot);
+        const isCanvas = target === renderer.domElement;
+        if (!isMouseHandle && !isFixedHandle && !isCanvas) return;
+        if (event.pointerType === 'mouse' && event.button !== 0 && cursorTouchPointers.size === 0) {
+          return;
+        }
+
+        cursorTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+        if (cursorTouchPointers.size >= 2) {
+          lastVmTapTime = 0;
+          lastFixedTapTime = 0;
+          cursorMultiTouchActive = true;
+          if (vmDrag) {
+            const prevDrag = releaseVmDrag(false);
+            const pts = Array.from(cursorTouchPointers.values());
+            cursorSavedRestoreOrbit = prevDrag?.previousOrbitEnabled ?? true;
+            cursorTwoFingerNav = {
+              prevMidX: (pts[0].x + pts[1].x) * 0.5,
+              prevMidY: (pts[0].y + pts[1].y) * 0.5,
+              prevDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+              restoreOrbitEnabled: cursorSavedRestoreOrbit,
+            };
+            orbit.enabled = false;
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (fixedDrag && isFixedBridge) {
+            const prevFixed = releaseFixedDrag(false);
+            const pts = Array.from(cursorTouchPointers.values());
+            cursorSavedRestoreOrbit = prevFixed?.previousOrbitEnabled ?? true;
+            cursorTwoFingerNav = {
+              prevMidX: (pts[0].x + pts[1].x) * 0.5,
+              prevMidY: (pts[0].y + pts[1].y) * 0.5,
+              prevDist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+              restoreOrbitEnabled: cursorSavedRestoreOrbit,
+            };
+            orbit.enabled = false;
+            event.preventDefault();
+            event.stopPropagation();
+          } else if (cursorTwoFingerNav) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          syncFixedGizmo();
+          syncVirtualCursor();
+          return;
+        }
+
+        if (cursorMultiTouchActive) return;
+        const trackingMode = propsRef.current.cursorSelectionSettings?.trackingMode ?? 'mouse';
+        const isMouseHidden = Boolean(propsRef.current.cursorSelectionSettings?.hideMouse);
+        const allowCanvasDrag = trackingMode === 'mouse' || isMouseHidden;
+        if (isFixedBridge) {
+          if (isFixedHandle && !isMouseHidden) {
+            if (startFixedDragInternal(event, { moveMouseToTouch: false, bypassHitCheck: false, captureRing: false })) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            return;
+          }
+          if (isCanvas && allowCanvasDrag) {
+            if (startFixedDragInternal(event, { moveMouseToTouch: true, bypassHitCheck: true, captureRing: false })) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }
+          return;
+        }
+        if (isMouseHandle && !isMouseHidden) {
+          event.preventDefault();
+          event.stopPropagation();
+          startVmDrag(event, false);
+          return;
+        }
+        if (isCanvas && allowCanvasDrag) {
+          event.preventDefault();
+          event.stopPropagation();
+          startVmDrag(event, trackingMode === 'mouse');
+        }
+      };
+
+      const onCursorWindowPointerMove = (event: PointerEvent) => {
+        if (cursorTouchPointers.has(event.pointerId)) {
+          cursorTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        }
+        if (cursorMultiTouchActive) {
+          if (cursorTwoFingerNav && cursorTouchPointers.size >= 2) {
+            const pts = Array.from(cursorTouchPointers.values());
+            applyTwoFingerPanZoom(pts[0], pts[1]);
+            event.preventDefault();
+          }
+          return;
+        }
+        if (fixedDrag && fixedGizmoOwnsCursorOverlay && fixedDrag.pointerId === event.pointerId) {
+          if (applyFixedDragMove(event)) event.preventDefault();
+          return;
+        }
+        if (!vmDrag || vmDrag.pointerId !== event.pointerId) return;
+        if (!isCursorModeVisible()) {
+          releaseVmDrag(true);
+          syncVirtualCursor();
+          return;
+        }
+        event.preventDefault();
+        const rect = renderer.domElement.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        const dx = event.clientX - vmDrag.lastX;
+        const dy = event.clientY - vmDrag.lastY;
+        vmDrag.lastX = event.clientX;
+        vmDrag.lastY = event.clientY;
+
+        const trackingMode = propsRef.current.cursorSelectionSettings?.trackingMode ?? 'mouse';
+        if (trackingMode === 'fixed') {
+          vmPos.x = Math.max(46, Math.min(Math.max(46, w - 46), vmPos.x + dx));
+          vmPos.y = Math.max(46, Math.min(Math.max(46, h - 46), vmPos.y + dy));
+          vcPos.x = vmPos.x + vcFixedOffset.x;
+          vcPos.y = vmPos.y + vcFixedOffset.y;
+          virtualMouseDot.style.transform = 'translate(0px, 0px)';
+        } else {
+          vcPos.x = Math.max(12, Math.min(Math.max(12, w - 12), vcPos.x + dx));
+          vcPos.y = Math.max(12, Math.min(Math.max(12, h - 12), vcPos.y + dy));
+          const ox = event.clientX - vmDrag.startX;
+          const oy = event.clientY - vmDrag.startY;
+          const dist = Math.hypot(ox, oy);
+          const maxPull = 20;
+          const scale = dist > maxPull ? maxPull / dist : 1;
+          virtualMouseDot.style.transform = `translate(${ox * scale}px, ${oy * scale}px)`;
+        }
+        syncVirtualCursor();
+        applyVirtualCursorSelection();
+      };
+
+      const finishCursorPointer = (event: PointerEvent) => {
+        const hadPointer = cursorTouchPointers.delete(event.pointerId);
+        if (cursorMultiTouchActive) {
+          if (cursorTouchPointers.size < 2 && cursorTwoFingerNav) {
+            cursorSavedRestoreOrbit = cursorTwoFingerNav.restoreOrbitEnabled;
+            cursorTwoFingerNav = null;
+          }
+          if (cursorTouchPointers.size === 0) {
+            cursorMultiTouchActive = false;
+            orbit.enabled = cursorSavedRestoreOrbit;
+            cursorSavedRestoreOrbit = true;
+            syncFixedGizmo();
+            syncVirtualCursor();
+          }
+          if (hadPointer) event.preventDefault();
+          return;
+        }
+        if (fixedDrag && fixedGizmoOwnsCursorOverlay && fixedDrag.pointerId === event.pointerId) {
+          event.preventDefault();
+          const dragDist = Math.hypot(event.clientX - fixedDrag.startX, event.clientY - fixedDrag.startY);
+          releaseFixedDrag(true);
+          if (event.type === 'pointerup' && dragDist <= 10) {
+            const now = performance.now();
+            if (now - lastFixedTapTime <= 340) {
+              lastFixedTapTime = 0;
+              const p = propsRef.current;
+              if (p.selectionMode === 'object') {
+                if (p.activeObjectId) {
+                  skipNextAutoCursorSelect = true;
+                  p.onDeselectObject();
+                }
+              } else if (
+                p.selectedVerts.length > 0 ||
+                p.selectedEdges.length > 0 ||
+                p.selectedFaces.length > 0
+              ) {
+                skipNextAutoCursorSelect = true;
+                p.onUpdateSelection([], [], []);
+              }
+            } else {
+              lastFixedTapTime = now;
+            }
+          } else {
+            lastFixedTapTime = 0;
           }
           syncFixedGizmo();
           requestRender();
           return;
         }
-        if (drag.mode === 'translate' && drag.startPlanePoint) {
-          const nextPoint = getFixedPlanePoint(event.clientX,event.clientY);
-          if (nextPoint) anchor.position.copy(drag.startAnchorPosition).add(nextPoint.sub(drag.startPlanePoint));
-        } else if (drag.mode === 'rotate') {
-          const rect = fixedGizmoOverlay.getBoundingClientRect();
-          const angle = Math.atan2(-(event.clientY-(rect.top+rect.height/2)),event.clientX-(rect.left+rect.width/2));
-          let delta = angle-drag.startAngle;
-          delta = Math.atan2(Math.sin(delta),Math.cos(delta));
-          const axis = getFixedViewAxis();
-          if (axis) anchor.quaternion.copy(new THREE.Quaternion().setFromAxisAngle(axis,delta).multiply(drag.startAnchorQuaternion));
-        } else if (drag.mode === 'scale') {
-          const diagonal = (dx + dy) / Math.SQRT2;
-          const factor = THREE.MathUtils.clamp(Math.exp(diagonal / 150),0.001,1000);
-          anchor.scale.copy(drag.startAnchorScale).multiplyScalar(factor);
-        }
-        drag.moved = drag.moved || Math.hypot(dx,dy) > 0.5;
-        anchor.updateMatrixWorld();
-        transform.dispatchEvent({type:'objectChange'});
-        requestRender();
-      };
-      const finishFixedPointer = (event: PointerEvent) => {
-        const drag = fixedDrag;
-        if (!drag || drag.pointerId !== event.pointerId) return;
+        if (!vmDrag || vmDrag.pointerId !== event.pointerId) return;
         event.preventDefault();
-        event.stopPropagation();
-        if (drag.mode === 'calibrate') {
-          if (!drag.moved) rotationZeroAngle = null;
+        const dragDist = Math.hypot(event.clientX - vmDrag.startX, event.clientY - vmDrag.startY);
+        releaseVmDrag(true);
+        if (event.type === 'pointerup' && dragDist <= 10) {
+          const now = performance.now();
+          if (now - lastVmTapTime <= 340) {
+            lastVmTapTime = 0;
+            propsRef.current.onConfirmPendingTransform?.();
+          } else {
+            lastVmTapTime = now;
+          }
         } else {
-          transform.dispatchEvent({type:'dragging-changed',value:false});
+          lastVmTapTime = 0;
         }
-        fixedDrag = null;
-        syncFixedGizmo();
-        requestRender();
+        syncVirtualCursor();
       };
-      fixedGizmoRing.addEventListener('pointerdown',onFixedPointerDown);
-      fixedGizmoRing.addEventListener('pointermove',onFixedPointerMove);
-      fixedGizmoRing.addEventListener('pointerup',finishFixedPointer);
-      fixedGizmoRing.addEventListener('pointercancel',finishFixedPointer);
+
+      const resetCursorPointers = () => {
+        const hadMulti = cursorMultiTouchActive;
+        const hadTwoNav = Boolean(cursorTwoFingerNav);
+        const hadDrag = Boolean(vmDrag);
+        const hadFixedDrag = Boolean(fixedDrag && fixedGizmoOwnsCursorOverlay);
+        cursorTouchPointers.clear();
+        cursorMultiTouchActive = false;
+        cursorTwoFingerNav = null;
+        lastVmTapTime = 0;
+        lastFixedTapTime = 0;
+        if (hadDrag) {
+          releaseVmDrag(true);
+        } else if (hadFixedDrag) {
+          releaseFixedDrag(true);
+        } else if (hadMulti && hadTwoNav) {
+          orbit.enabled = cursorSavedRestoreOrbit;
+        }
+        cursorSavedRestoreOrbit = true;
+        syncFixedGizmo();
+        syncVirtualCursor();
+      };
+
+      container.addEventListener('pointerdown', onCursorContainerPointerDown, true);
+      window.addEventListener('pointermove', onCursorWindowPointerMove, { passive: false });
+      window.addEventListener('pointerup', finishCursorPointer);
+      window.addEventListener('pointercancel', finishCursorPointer);
+      window.addEventListener('blur', resetCursorPointers);
 
       const updateVertexInstances = (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
@@ -4176,6 +5349,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
         renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
         fixedGizmoOverlay.remove();
+        container.removeEventListener('pointerdown', onCursorContainerPointerDown, true);
+        window.removeEventListener('pointermove', onCursorWindowPointerMove);
+        window.removeEventListener('pointerup', finishCursorPointer);
+        window.removeEventListener('pointercancel', finishCursorPointer);
+        window.removeEventListener('blur', resetCursorPointers);
+        virtualCursorTether.remove();
+        virtualMagnetLine.remove();
+        virtualCursorOverlay.remove();
+        virtualMagnetRing.remove();
+        virtualMouseOverlay.remove();
+        virtualCursorApiRef.current = null;
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
         orbit.dispose();
@@ -5403,6 +6587,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     useEffect(() => {
       runtimeRef.current?.requestRender();
     }, [props.vertexDisplay]);
+
+    // 7. Keep virtual mouse & cursor reticle synced with cursor selection settings and modes
+    useEffect(() => {
+      virtualCursorApiRef.current?.sync();
+      if (props.selectionToolMode === 'cursor' && props.transformMode === 'select') {
+        virtualCursorApiRef.current?.applySelection();
+      }
+      runtimeRef.current?.requestRender();
+    }, [
+      props.selectionToolMode,
+      props.cursorSelectionSettings,
+      props.fixedViewportController,
+      props.transformMode,
+      props.pendingTransformMode,
+      props.selectionMode,
+      props.multiSelect,
+      props.drawMode,
+      props.navigationOnly,
+      props.paintSettings.enabled,
+      props.editMirrorPlane,
+      props.loopCutPickMode,
+      props.rigMode,
+      props.rigSelection,
+    ]);
 
     return (
       <div className="relative w-full h-full bg-[#111318] overflow-hidden">

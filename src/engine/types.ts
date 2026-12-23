@@ -52,7 +52,14 @@ export interface MeshData {
 export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 
 export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
-export type SelectionToolMode = 'single' | 'rectangle' | 'brush' | 'shortestPath';
+export type SelectionToolMode = 'single' | 'rectangle' | 'brush' | 'shortestPath' | 'cursor';
+export type CursorTrackingMode = 'mouse' | 'fixed';
+export interface CursorSelectionSettings {
+  trackingMode: CursorTrackingMode;
+  radius: number;
+  magnet: boolean;
+  hideMouse: boolean;
+}
 export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
 export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
 
@@ -174,6 +181,59 @@ export interface IKChain {
   iterations: number; // Used by FABRIK when chainLength !== 2
 }
 
+export type ConstraintKind =
+  | 'ik'
+  | 'copyLocation'
+  | 'copyRotation'
+  | 'copyScale'
+  | 'limitLocation'
+  | 'trackTo'
+  | 'floor';
+
+export type ConstraintOwnerKind = 'object' | 'bone';
+
+export type ConstraintTrackAxis = 'z' | '-z' | 'y' | '-y' | 'x' | '-x';
+
+export interface ConstraintIKConfig {
+  childBoneId?: string | null;
+  chainLength: number;
+  targetPos: Vec3;
+  polePos: Vec3 | null;
+  iterations: number;
+}
+
+export interface ConstraintDefinition {
+  id: string;
+  name: string;
+  kind: ConstraintKind;
+  enabled: boolean;
+  influence: number; // 0..1
+  ownerKind: ConstraintOwnerKind;
+  ownerId: string; // objectId (for object constraints) or armatureId (for bone constraints)
+  ownerBoneId?: string; // effector boneId when kind === 'ik'
+  targetObjectId?: string | null;
+  useX?: boolean;
+  useY?: boolean;
+  useZ?: boolean;
+  useOffset?: boolean;
+  offset?: Vec3;
+  useMinX?: boolean;
+  minX?: number;
+  useMaxX?: boolean;
+  maxX?: number;
+  useMinY?: boolean;
+  minY?: number;
+  useMaxY?: boolean;
+  maxY?: number;
+  useMinZ?: boolean;
+  minZ?: number;
+  useMaxZ?: boolean;
+  maxZ?: number;
+  trackAxis?: ConstraintTrackAxis;
+  floorOffset?: number;
+  ik?: ConstraintIKConfig;
+}
+
 export interface BoneKeyframeValue {
   rotation?: Vec3;
   position?: Vec3;
@@ -291,6 +351,8 @@ export interface AnimationTrack {
   speed?: number;
   // Optional metadata for generic property tracks when kind === 'property'
   propertyType?: AnimatableValueType;
+  // Optional world-origin snapshot when kind === 'object' so moved objects record exact delta without double-applying
+  baseOrigin?: Vec3;
   keyframes: AnimationTrackKeyframe[];
 }
 

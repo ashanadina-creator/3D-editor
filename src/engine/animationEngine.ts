@@ -9,6 +9,9 @@ import {
   AnimationTrackKeyframe,
   AnimationTrackKind,
   ArmatureData,
+  ConstraintDefinition,
+  CustomPropertyDefinition,
+  DriverTransformChannel,
   SceneAnimationState,
   SceneObject,
   Vec3,
@@ -16,6 +19,7 @@ import {
 import { sampleArmatureAnimation } from './rigging';
 import { computeMeshOrigin } from './meshModifiers';
 import { evaluateCustomPropertyDrivers } from './driverEngine';
+import { evaluateObjectConstraints } from './constraintEngine';
 
 export const ANIMATION_EASINGS: { id: AnimationEasing; label: string; short: string }[] = [
   { id: 'linear', label: 'Linear', short: 'Lin' },
@@ -172,7 +176,7 @@ function interpolatePropertyValue(
 
 export interface EvaluatedSceneAnimation {
   preview: AnimationFramePreview;
-  modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number }>;
+  modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number; subdivideLevels?: number }>;
   properties: Record<string, AnimatableValue>;
   sampledArmatures: ArmatureData[];
 }
@@ -181,7 +185,9 @@ export function evaluateSceneAnimation(
   state: SceneAnimationState,
   timeSec: number,
   armatures: ArmatureData[],
-  _objects: SceneObject[]
+  _objects: SceneObject[],
+  sceneCustomProperties: CustomPropertyDefinition[] = [],
+  constraints: ConstraintDefinition[] = []
 ): EvaluatedSceneAnimation {
   const duration = Math.max(0.1, state.duration);
   const tNorm = state.loop
@@ -189,7 +195,7 @@ export function evaluateSceneAnimation(
     : Math.max(0, Math.min(duration, timeSec));
 
   const objectStates: Record<string, AnimatedObjectPreviewState> = {};
-  const modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number }> = {};
+  const modifierOverrides: Record<string, { smoothFactor?: number; shrinkwrapOffset?: number; subdivideLevels?: number }> = {};
   const properties: Record<string, AnimatableValue> = {};
   let cameraState: AnimatedCameraPreviewState | null = null;
   const armMap = new Map<string, ArmatureData>();
@@ -230,11 +236,22 @@ export function evaluateSceneAnimation(
       const v0 = k0.object;
       const v1 = k1.object;
       if (v0?.posOffset || v1?.posOffset) {
-        st.posOffset = lerpVec3(
+        const sampledOffset = lerpVec3(
           v0?.posOffset ?? [0, 0, 0],
           v1?.posOffset ?? v0?.posOffset ?? [0, 0, 0],
           alpha
         );
+        if (track.baseOrigin) {
+          const targetObj = _objects.find((item) => item.id === track.targetId);
+          const curOrigin = targetObj?.origin ?? track.baseOrigin;
+          st.posOffset = [
+            sampledOffset[0] + (track.baseOrigin[0] - curOrigin[0]),
+            sampledOffset[1] + (track.baseOrigin[1] - curOrigin[1]),
+            sampledOffset[2] + (track.baseOrigin[2] - curOrigin[2]),
+          ];
+        } else {
+          st.posOffset = sampledOffset;
+        }
       }
       if (v0?.rotation || v1?.rotation) {
         st.rotation = lerpVec3(
@@ -317,51 +334,123 @@ export function evaluateSceneAnimation(
     }
   }
 
-  // Evaluate scene-wide custom-property drivers against animated values without mutating the scene.
-  const allCustomProperties = _objects.flatMap((item) => item.customProperties ?? []);
-  const animatedCustomValues: Record<string, number> = {};
-  for (const sourceObject of _objects) {
-    for (const property of sourceObject.customProperties ?? []) {
-      const sampled = properties[`custom:${sourceObject.id}:${property.id}`];
-      if (typeof sampled === 'number') animatedCustomValues[property.id] = sampled;
+  // Build animated object channel overrides so drivers evaluate deterministically after keyframes:
+  // Pipeline order: Base State -> Keyframe Animation -> Drivers -> Preview (non-destructive).
+  const objectOverrides: Record<string, Partial<Record<DriverTransformChannel, number>>> = {};
+  for (const obj of _objects) {
+    const st = objectStates[obj.id];
+    const mod = modifierOverrides[obj.id];
+    if (!st && !mod) continue;
+    const ov: Partial<Record<DriverTransformChannel, number>> = {};
+    if (st) {
+      ov.locationX = (obj.origin?.[0] ?? 0) + st.posOffset[0];
+      ov.locationY = (obj.origin?.[1] ?? 0) + st.posOffset[1];
+      ov.locationZ = (obj.origin?.[2] ?? 0) + st.posOffset[2];
+      if (st.roughness !== undefined) ov.roughness = st.roughness;
+      if (st.metalness !== undefined) ov.metalness = st.metalness;
+      if (st.opacity !== undefined) ov.opacity = st.opacity;
+      if (st.visible !== undefined) ov.visible = st.visible ? 1 : 0;
     }
+    if (mod) {
+      if (mod.smoothFactor !== undefined) ov.smoothFactor = mod.smoothFactor;
+      if (mod.shrinkwrapOffset !== undefined) ov.shrinkwrapOffset = mod.shrinkwrapOffset;
+      if (mod.subdivideLevels !== undefined) ov.subdivideLevels = mod.subdivideLevels;
+    }
+    objectOverrides[obj.id] = ov;
   }
-  const drivenProperties = evaluateCustomPropertyDrivers(allCustomProperties, animatedCustomValues);
-  for (const sourceObject of _objects) {
-    for (const property of sourceObject.customProperties ?? []) {
-      if (!property.driver?.enabled || !property.driver.targetPath) continue;
-      const result = drivenProperties.values.get(property.id);
-      if (result === undefined) continue;
-      const targetId = property.driver.targetObjectId || sourceObject.id;
-      const target = _objects.find((item) => item.id === targetId);
-      if (!target) continue;
-      const state = ensureObjState(targetId);
-      const path = property.driver.targetPath;
-      if (path === 'roughness' || path === 'metalness' || path === 'opacity') {
-        state[path] = Math.max(0, Math.min(1, result));
-      } else {
-        const axis = path === 'locationX' ? 0 : path === 'locationY' ? 1 : 2;
-        state.posOffset[axis] = result - (target.origin?.[axis] ?? 0);
+
+  const applyDriverTarget = (property: CustomPropertyDefinition, result: number, fallbackObjectId?: string) => {
+    const driver = property.driver;
+    if (!driver?.enabled || !driver.targetPath) return;
+    if (driver.targetPath === 'shapeKeyValue') {
+      if (driver.targetObjectId && driver.targetShapeKeyId) {
+        properties[getShapeKeyAnimationPropertyId(driver.targetObjectId, driver.targetShapeKeyId)] = result;
+      }
+      return;
+    }
+    const targetId = driver.targetObjectId || fallbackObjectId;
+    if (!targetId) return;
+    const target = _objects.find((item) => item.id === targetId);
+    if (!target) return;
+    const objState = ensureObjState(targetId);
+    const path = driver.targetPath;
+    if (path === 'roughness' || path === 'metalness' || path === 'opacity') {
+      objState[path] = Math.max(0, Math.min(1, result));
+    } else if (path === 'visible') {
+      objState.visible = result >= 0.5;
+    } else if (path === 'smoothFactor') {
+      modifierOverrides[targetId] = { ...modifierOverrides[targetId], smoothFactor: Math.max(0, Math.min(1, result)) };
+    } else if (path === 'shrinkwrapOffset') {
+      modifierOverrides[targetId] = { ...modifierOverrides[targetId], shrinkwrapOffset: result };
+    } else if (path === 'subdivideLevels') {
+      modifierOverrides[targetId] = { ...modifierOverrides[targetId], subdivideLevels: Math.max(1, Math.min(6, Math.round(result))) };
+    } else if (path === 'locationX' || path === 'locationY' || path === 'locationZ') {
+      const axis = path === 'locationX' ? 0 : path === 'locationY' ? 1 : 2;
+      objState.posOffset[axis] = result - (target.origin?.[axis] ?? 0);
+    }
+  };
+
+  // Evaluate both scene-level and object-level custom-property drivers with full object + time context.
+  const driverContext = { timeSec: tNorm, fps: state.fps, objectOverrides };
+
+  const allObjectCustomProperties = _objects.flatMap((item) => item.customProperties ?? []);
+  if (allObjectCustomProperties.length > 0) {
+    const animatedObjectCustomValues: Record<string, number> = {};
+    for (const sourceObject of _objects) {
+      for (const property of sourceObject.customProperties ?? []) {
+        const sampled = properties[`custom:${sourceObject.id}:${property.id}`];
+        if (typeof sampled === 'number') animatedObjectCustomValues[property.id] = sampled;
+      }
+    }
+    const drivenObjectProps = evaluateCustomPropertyDrivers(
+      allObjectCustomProperties,
+      animatedObjectCustomValues,
+      _objects,
+      driverContext
+    );
+    for (const sourceObject of _objects) {
+      for (const property of sourceObject.customProperties ?? []) {
+        const result = drivenObjectProps.values.get(property.id);
+        if (result !== undefined) applyDriverTarget(property, result, sourceObject.id);
       }
     }
   }
 
-  // Fallback: if no explicit armature track exists, still keep active armature clip playable
-  const hasArmTrack = state.tracks.some((t) => t.kind === 'armature');
-  if (!hasArmTrack) {
-    for (const arm of armatures) {
-      const clip = arm.animations.find((c) => c.id === arm.activeAnimationId) ?? arm.animations[0];
-      if (!clip || clip.keyframes.length === 0) continue;
-      armMap.set(arm.id, sampleArmatureAnimation(arm, clip, tNorm));
+  if (sceneCustomProperties.length > 0) {
+    const animatedSceneValues: Record<string, number> = {};
+    for (const property of sceneCustomProperties) {
+      const sampled = properties[property.id];
+      if (typeof sampled === 'number') animatedSceneValues[property.id] = sampled;
+    }
+    const drivenSceneProps = evaluateCustomPropertyDrivers(
+      sceneCustomProperties,
+      animatedSceneValues,
+      _objects,
+      driverContext
+    );
+    for (const property of sceneCustomProperties) {
+      const result = drivenSceneProps.values.get(property.id);
+      if (result !== undefined) {
+        properties[property.id] = result;
+        applyDriverTarget(property, result);
+      }
     }
   }
+
+
+  // Step 4: Evaluate shared Object Constraints deterministically after Keyframes & Drivers.
+  // Pipeline order: Base State -> Keyframe Animation -> Drivers -> Constraints -> Preview.
+  const finalObjectStates =
+    constraints.length > 0
+      ? evaluateObjectConstraints(constraints, _objects, objectStates)
+      : objectStates;
 
   const sampledArmatures = Array.from(armMap.values());
   const hasProps = Object.keys(properties).length > 0;
   return {
     preview: {
       armatures: sampledArmatures,
-      objects: Object.keys(objectStates).length > 0 ? objectStates : undefined,
+      objects: Object.keys(finalObjectStates).length > 0 ? finalObjectStates : undefined,
       camera: cameraState,
       properties: hasProps ? properties : undefined,
     },

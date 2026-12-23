@@ -644,17 +644,17 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
               <div className="flex items-center justify-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => onApplyPreset('mannequinWalk')}
+                  onClick={onOpenRigTab}
                   className="min-h-[38px] px-3.5 rounded-lg bg-amber-500 text-slate-950 font-semibold text-xs"
                 >
-                  Buat Mannequin + Animasi Walk
+                  Buka Tab Rig
                 </button>
                 <button
                   type="button"
-                  onClick={onOpenRigTab}
+                  onClick={() => onApplyPreset('mannequinWalk')}
                   className="min-h-[38px] px-3.5 rounded-lg bg-[#181c24] border border-white/10 text-slate-200 font-semibold text-xs"
                 >
-                  Buka Tab Rig
+                  Muat Preset Walk
                 </button>
               </div>
             </div>
@@ -716,6 +716,11 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
                       })}
                     </div>
 
+                    {!track && (
+                      <div className="text-[11px] text-slate-400">
+                        Belum ada di Timeline — ketuk <strong className="text-amber-300">Ke Timeline</strong> atau simpan keyframe untuk memutar.
+                      </div>
+                    )}
                     {track && (
                       <label className="flex items-center gap-2 text-xs text-slate-300">
                         <span className="w-20 shrink-0">Kecepatan</span>

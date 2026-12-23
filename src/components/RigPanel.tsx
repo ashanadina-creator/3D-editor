@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   ArmatureData,
+  ConstraintDefinition,
   RigSelection,
   SceneObject,
   SkeletalAnimationClip,
@@ -47,6 +48,10 @@ interface RigPanelProps {
   onAddKeyframe: () => void;
   onDeleteKeyframe: (kfId: string) => void;
   onCreateNewClip: () => void;
+  onOpenAnimTab?: () => void;
+  constraints?: ConstraintDefinition[];
+  onUpdateConstraint?: (id: string, patch: Partial<ConstraintDefinition>) => void;
+  onOpenConstraintTab?: () => void;
 }
 
 type RigSubTab = 'bones' | 'ik' | 'anim';
@@ -74,6 +79,10 @@ export const RigPanel: React.FC<RigPanelProps> = ({
   onAddKeyframe,
   onDeleteKeyframe,
   onCreateNewClip,
+  onOpenAnimTab,
+  constraints = [],
+  onUpdateConstraint,
+  onOpenConstraintTab,
 }) => {
   const [subTab, setSubTab] = useState<RigSubTab>('bones');
   const armCfg = getArmatureModifierConfig(activeObject);
@@ -124,7 +133,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
           className="min-h-[46px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
         >
           <UserPlus className="w-4 h-4 shrink-0" />
-          <span>Buat Mannequin + Rig</span>
+          <span>Mannequin + Rig (T-Pose)</span>
         </button>
         <button
           type="button"
@@ -133,7 +142,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
           className="min-h-[46px] px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 disabled:opacity-40 text-sky-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
         >
           <Link2 className="w-4 h-4 shrink-0" />
-          <span>Humanoid &amp; Bind</span>
+          <span>Bind Humanoid ke Objek</span>
         </button>
         <button
           type="button"
@@ -141,7 +150,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
           className="min-h-[46px] px-3 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
         >
           <Plus className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>Preset Humanoid</span>
+          <span>Armature Kosong</span>
         </button>
       </div>
 
@@ -149,8 +158,8 @@ export const RigPanel: React.FC<RigPanelProps> = ({
         <div className="py-5 px-4 rounded-xl bg-[#111318] border border-white/10 text-center text-xs text-slate-400 space-y-1">
           <div className="text-slate-200 font-semibold">Belum ada Armature / Rig di scene.</div>
           <div>
-            Ketuk <strong className="text-amber-300">Buat Mannequin + Rig</strong> untuk langsung mencoba skeletal animation &amp; IK, atau{' '}
-            <strong className="text-sky-300">Humanoid &amp; Bind</strong> untuk memasang Armature Modifier ke objek aktif.
+            Ketuk <strong className="text-amber-300">Mannequin + Rig (T-Pose)</strong> untuk mesh uji dengan IK, atau{' '}
+            <strong className="text-sky-300">Bind Humanoid ke Objek</strong> untuk memasang rig ke objek aktif.
           </div>
         </div>
       ) : (
@@ -404,150 +413,170 @@ export const RigPanel: React.FC<RigPanelProps> = ({
             </div>
           )}
 
-          {/* IK SUB-TAB */}
+          {/* IK SUB-TAB (Backed by shared Constraint Engine) */}
           {subTab === 'ik' && (
             <div className="space-y-2">
-              {activeArmature.ikChains.map((ik) => {
-                const targetSel =
-                  rigSelection?.kind === 'ikTarget' &&
-                  rigSelection.armatureId === activeArmature.id &&
-                  rigSelection.ikId === ik.id;
-                const poleSel =
-                  rigSelection?.kind === 'ikPole' &&
-                  rigSelection.armatureId === activeArmature.id &&
-                  rigSelection.ikId === ik.id;
-                return (
-                  <div
-                    key={ik.id}
-                    className="p-2.5 rounded-xl bg-[#222630] border border-white/10 space-y-2"
+              <div className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-2 rounded-xl bg-[#181c24] border border-white/10">
+                <span className="text-sky-300 font-semibold">
+                  Dikelola oleh Constraint Engine
+                </span>
+                {onOpenConstraintTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenConstraintTab}
+                    className="min-h-[28px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-semibold"
                   >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-slate-100">{ik.name}</span>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSelectRig({
-                              kind: 'ikTarget',
-                              armatureId: activeArmature.id,
-                              ikId: ik.id,
-                            })
-                          }
-                          className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
-                            targetSel
-                              ? 'bg-amber-500 text-slate-950 border-amber-400'
-                              : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
-                          }`}
-                        >
-                          Target
-                        </button>
-                        {ik.polePos && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectRig({
-                                kind: 'ikPole',
-                                armatureId: activeArmature.id,
-                                ikId: ik.id,
-                              })
-                            }
-                            className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
-                              poleSel
-                                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                                : 'bg-pink-500/15 border-pink-400/40 text-pink-200'
-                            }`}
-                          >
-                            Pole
-                          </button>
+                    Kelola di Tab Constraint →
+                  </button>
+                )}
+              </div>
+              {(() => {
+                const ikConstraints = constraints.filter(
+                  (c) =>
+                    c.kind === 'ik' &&
+                    c.ownerKind === 'bone' &&
+                    c.ownerId === activeArmature.id &&
+                    c.ik
+                );
+                if (ikConstraints.length > 0 && onUpdateConstraint) {
+                  return ikConstraints.map((c) => {
+                    const ik = c.ik!;
+                    const targetSel =
+                      rigSelection?.kind === 'ikTarget' &&
+                      rigSelection.armatureId === activeArmature.id &&
+                      rigSelection.ikId === c.id;
+                    const poleSel =
+                      rigSelection?.kind === 'ikPole' &&
+                      rigSelection.armatureId === activeArmature.id &&
+                      rigSelection.ikId === c.id;
+                    return (
+                      <div
+                        key={c.id}
+                        className="p-2.5 rounded-xl bg-[#222630] border border-white/10 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-slate-100">{c.name}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectRig({
+                                  kind: 'ikTarget',
+                                  armatureId: activeArmature.id,
+                                  ikId: c.id,
+                                })
+                              }
+                              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                targetSel
+                                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                  : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
+                              }`}
+                            >
+                              Target
+                            </button>
+                            {ik.polePos && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSelectRig({
+                                    kind: 'ikPole',
+                                    armatureId: activeArmature.id,
+                                    ikId: c.id,
+                                  })
+                                }
+                                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                                  poleSel
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                    : 'bg-pink-500/15 border-pink-400/40 text-pink-200'
+                                }`}
+                              >
+                                Pole
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onUpdateConstraint(c.id, { enabled: !c.enabled })}
+                              className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold ${
+                                c.enabled
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-[#181c24] text-slate-400 border border-white/10'
+                              }`}
+                            >
+                              {c.enabled ? 'ON' : 'OFF'}
+                            </button>
+                          </div>
+                        </div>
+                        {c.enabled && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                            <label className="flex items-center gap-2 text-xs text-slate-300">
+                              <span className="w-16 shrink-0">Influence</span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                value={c.influence}
+                                onChange={(e) =>
+                                  onUpdateConstraint(c.id, {
+                                    influence: parseFloat(e.target.value),
+                                  })
+                                }
+                                className="touch-slider flex-1"
+                              />
+                              <span className="w-9 text-right font-mono-num">
+                                {Math.round(c.influence * 100)}%
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-2 text-xs text-slate-300">
+                              <span className="w-16 shrink-0">Chain</span>
+                              <input
+                                type="range"
+                                min={1}
+                                max={6}
+                                step={1}
+                                value={ik.chainLength}
+                                onChange={(e) =>
+                                  onUpdateConstraint(c.id, {
+                                    ik: { ...ik, chainLength: parseInt(e.target.value, 10) },
+                                  })
+                                }
+                                className="touch-slider flex-1"
+                              />
+                              <span className="w-9 text-right font-mono-num">{ik.chainLength}</span>
+                            </label>
+                          </div>
                         )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateArmature(
-                              {
-                                ...activeArmature,
-                                ikChains: activeArmature.ikChains.map((c) =>
-                                  c.id === ik.id ? { ...c, enabled: !c.enabled } : c
-                                ),
-                              },
-                              true
-                            )
-                          }
-                          className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold ${
-                            ik.enabled
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-[#181c24] text-slate-400 border border-white/10'
-                          }`}
-                        >
-                          {ik.enabled ? 'ON' : 'OFF'}
-                        </button>
                       </div>
-                    </div>
-
-                    {ik.enabled && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
-                        <label className="flex items-center gap-2 text-xs text-slate-300">
-                          <span className="w-14 shrink-0">Weight</span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.05}
-                            value={ik.weight}
-                            onChange={(e) =>
-                              onUpdateArmature(
-                                {
-                                  ...activeArmature,
-                                  ikChains: activeArmature.ikChains.map((c) =>
-                                    c.id === ik.id ? { ...c, weight: parseFloat(e.target.value) } : c
-                                  ),
-                                },
-                                false
-                              )
-                            }
-                            onPointerUp={() => onUpdateArmature(activeArmature, true)}
-                            className="touch-slider flex-1"
-                          />
-                          <span className="w-9 text-right font-mono-num">
-                            {Math.round(ik.weight * 100)}%
-                          </span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs text-slate-300">
-                          <span className="w-14 shrink-0">Chain</span>
-                          <input
-                            type="range"
-                            min={1}
-                            max={4}
-                            step={1}
-                            value={ik.chainLength}
-                            onChange={(e) =>
-                              onUpdateArmature(
-                                {
-                                  ...activeArmature,
-                                  ikChains: activeArmature.ikChains.map((c) =>
-                                    c.id === ik.id
-                                      ? { ...c, chainLength: parseInt(e.target.value, 10) }
-                                      : c
-                                  ),
-                                },
-                                true
-                              )
-                            }
-                            className="touch-slider flex-1"
-                          />
-                          <span className="w-9 text-right font-mono-num">{ik.chainLength}</span>
-                        </label>
-                      </div>
-                    )}
+                    );
+                  });
+                }
+                return (
+                  <div className="py-4 px-3 rounded-xl bg-[#181c24] border border-dashed border-white/10 text-center text-xs text-slate-400">
+                    Belum ada IK Constraint pada rig ini. Tambahkan lewat{' '}
+                    <strong className="text-amber-300">Tab Constraint → Rig / Bone (IK)</strong>.
                   </div>
                 );
-              })}
+              })()}
             </div>
           )}
 
           {/* ANIMATION SUB-TAB */}
           {subTab === 'anim' && (
             <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] pb-2 border-b border-white/10">
+                <span className="text-emerald-300 font-semibold">
+                  Sinkron dengan Timeline Scene (preview-only)
+                </span>
+                {onOpenAnimTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenAnimTab}
+                    className="min-h-[26px] px-2 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-semibold"
+                  >
+                    Buka Timeline →
+                  </button>
+                )}
+              </div>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {activeArmature.animations.map((clip) => (
@@ -594,7 +623,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                       className="min-h-[36px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
-                      <span>+ Key</span>
+                      <span>+ Key Pose</span>
                     </button>
                   </div>
                 )}

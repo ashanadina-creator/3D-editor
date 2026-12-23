@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Crosshair,
   Film,
   FlipHorizontal2,
   Folder,
@@ -15,6 +16,7 @@ import {
   HelpCircle,
   Image,
   Layers,
+  Link2,
   MoreHorizontal,
   Palette,
   Maximize2,
@@ -43,6 +45,8 @@ import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
   BridgeSettings,
+  CursorSelectionSettings,
+  CursorTrackingMode,
   LoopCutSettings,
   SceneCollection,
   SceneObject,
@@ -74,6 +78,7 @@ interface BottomDockProps {
   selectionMode: SelectionMode;
   pendingTransformMode: 'translate' | 'rotate' | 'scale' | null;
   selectionToolMode: SelectionToolMode;
+  cursorSelectionSettings: CursorSelectionSettings;
   selectionOnlyVisible: boolean;
   autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
@@ -89,6 +94,7 @@ interface BottomDockProps {
   helpOpen?: boolean;
   onOpenHelp?: () => void;
   activeModifierCount: number;
+  activeConstraintCount?: number;
   armatureCount: number;
   animTrackCount: number;
   enabledAddonCount: number;
@@ -150,6 +156,7 @@ interface BottomDockProps {
   onDeleteCollection: (collectionId: string) => void;
   onChangeTransformMode: (m: TransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
+  onUpdateCursorSelectionSettings: (patch: Partial<CursorSelectionSettings>) => void;
   onToggleAutoSelectBeforeTransform: () => void;
   onToggleSelectionOnlyVisible: () => void;
   onOpenToolSettings: (tab: ToolSettingsTab | null) => void;
@@ -196,6 +203,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   selectionMode,
   pendingTransformMode,
   selectionToolMode,
+  cursorSelectionSettings,
   selectionOnlyVisible,
   autoSelectBeforeTransform,
   transformMode,
@@ -211,6 +219,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   helpOpen = false,
   onOpenHelp,
   activeModifierCount,
+  activeConstraintCount = 0,
   armatureCount,
   animTrackCount,
   enabledAddonCount,
@@ -282,6 +291,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onDeleteCollection,
   onChangeTransformMode,
   onChangeSelectionToolMode,
+  onUpdateCursorSelectionSettings,
   onToggleAutoSelectBeforeTransform,
   onToggleSelectionOnlyVisible,
   onOpenToolSettings,
@@ -439,18 +449,119 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               value={selectionToolMode}
               onChange={onChangeSelectionToolMode}
               accent="sky"
-              columns={4}
+              columns={3}
               options={[
                 { id: 'single', label: 'Satu-satu', icon: <MousePointer className="w-3.5 h-3.5" /> },
                 { id: 'rectangle', label: 'Rectangle', icon: <SquareDashedMousePointer className="w-3.5 h-3.5" /> },
                 { id: 'brush', label: 'Brush', icon: <Brush className="w-3.5 h-3.5" /> },
                 { id: 'shortestPath', label: 'Shortest Path', icon: <Route className="w-3.5 h-3.5" /> },
+                { id: 'cursor', label: 'Cursor', icon: <Crosshair className="w-3.5 h-3.5" /> },
               ]}
             />
             {selectionToolMode === 'shortestPath' && (
               <p className="text-[11px] text-sky-300/90 px-1">
                 Shortest Path aktif: ketuk titik awal, lalu ketuk titik tujuan untuk memilih jalur terpendek.
               </p>
+            )}
+            {selectionToolMode === 'cursor' && (
+              <div className="rounded-xl border border-sky-400/30 bg-sky-500/5 p-2.5 space-y-2">
+                <RadioGroup<CursorTrackingMode>
+                  label="Kontrol Virtual Mouse"
+                  ariaLabel="Kontrol Virtual Mouse"
+                  value={cursorSelectionSettings.trackingMode}
+                  onChange={(trackingMode) =>
+                    onUpdateCursorSelectionSettings({ trackingMode })
+                  }
+                  accent="sky"
+                  columns={2}
+                  options={[
+                    {
+                      id: 'mouse',
+                      label: 'Seperti Mouse',
+                      description: 'Gerak relatif (kursor diam saat dilepas)',
+                    },
+                    {
+                      id: 'fixed',
+                      label: 'Jarak Tetap',
+                      description: 'Jarak mouse & kursor selalu sama',
+                    },
+                  ]}
+                />
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-300">
+                    <span>Radius {cursorSelectionSettings.magnet ? 'Magnet' : 'Seleksi Kursor'}</span>
+                    <span className="font-mono text-sky-300">
+                      {Math.round(cursorSelectionSettings.radius)} px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={16}
+                    max={120}
+                    step={2}
+                    value={cursorSelectionSettings.radius}
+                    onChange={(e) =>
+                      onUpdateCursorSelectionSettings({
+                        radius: Number(e.target.value),
+                      })
+                    }
+                    className="touch-slider w-full"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateCursorSelectionSettings({
+                      magnet: !cursorSelectionSettings.magnet,
+                    })
+                  }
+                  aria-pressed={cursorSelectionSettings.magnet}
+                  className={`w-full min-h-[38px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 transition ${
+                    cursorSelectionSettings.magnet
+                      ? 'border-orange-400/70 bg-orange-500/20 text-orange-100'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <span>Mode Magnet (Snap Elemen)</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
+                      cursorSelectionSettings.magnet
+                        ? 'bg-orange-500/35 text-orange-200'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {cursorSelectionSettings.magnet ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateCursorSelectionSettings({
+                      hideMouse: !cursorSelectionSettings.hideMouse,
+                    })
+                  }
+                  aria-pressed={cursorSelectionSettings.hideMouse}
+                  className={`w-full min-h-[38px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 transition ${
+                    cursorSelectionSettings.hideMouse
+                      ? 'border-sky-400/70 bg-sky-500/20 text-sky-100'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <span>Sembunyikan Virtual Mouse</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
+                      cursorSelectionSettings.hideMouse
+                        ? 'bg-sky-500/35 text-sky-200'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {cursorSelectionSettings.hideMouse ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <p className="text-[10.5px] text-slate-400 leading-snug">
+                  Pada mode <strong className="text-sky-300">Seperti Mouse</strong>, sentuh di mana saja untuk menempatkan virtual mouse (berlaku juga pada Move/Rotate/Scale) dan geser untuk mengontrol. Ketuk <strong>2×</strong> saat Move/Rotate/Scale untuk melepas seleksi. Gunakan <strong>2 jari</strong> untuk pan &amp; zoom. Saat <strong className="text-orange-300">Magnet</strong> aktif, kursor menjadi tanda cross dan menempel ke vertex/edge/face terdekat.
+                </p>
+              </div>
             )}
             <button
               type="button"
@@ -1631,6 +1742,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   id: 'modifiers',
                   label: activeModifierCount > 0 ? `Mod · ${activeModifierCount}` : 'Modifier',
                   icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />,
+                },
+                {
+                  id: 'constraints',
+                  label: activeConstraintCount > 0 ? `Constraint · ${activeConstraintCount}` : 'Constraint',
+                  icon: <Link2 className="w-3.5 h-3.5 shrink-0" />,
                 },
                 {
                   id: 'rig',

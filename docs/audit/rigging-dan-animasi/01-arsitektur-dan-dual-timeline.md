@@ -1,26 +1,32 @@
-# Arsitektur & Dual Timeline (Audit Developer)
+# Arsitektur Terpadu Rig, Animasi & Driver (Audit Developer)
 
-Dokumen ini khusus untuk developer untuk menelusuri penyebab adanya dua timeline terpisah pada sistem Rigging dan Animasi.
+Dokumen ini khusus untuk developer dan mencatat arsitektur **terpadu** setelah sinkronisasi sistem Rigging, Animation, dan Driver.
 
-## Akar Masalah
-
-- **`RigPanel.tsx`** dibuat lebih dulu dengan pemutar klip tulang lokal: `rigTime` & `rigPlaying` (`src/App.tsx:525–526`), langsung membaca/menulis `ArmatureData.animations` (`SkeletalAnimationClip[]`).
-- **`AnimationPanel.tsx`** ditambahkan belakangan di atas **Scene Animation Engine** (`src/engine/animationEngine.ts`) dengan jam global terpisah: `sceneAnimTime` & `sceneAnimPlaying` (`src/App.tsx:551–552`).
+## Arsitektur Saat Ini (Single Source of Truth)
 
 ```text
 +-----------------------------------+      +----------------------------------------+
 | Tab Rig (RigPanel.tsx)            |      | Tab Anim (AnimationPanel.tsx)          |
-| Jam lokal: rigTime / rigPlaying   |      | Jam global: sceneAnimTime /            |
-|                                   |      |             sceneAnimPlaying           |
-| ArmatureData.animations[]         | <--- | Armature track (referensi clipId)      |
-| (Menulis pose langsung saat stop) |      | Object/Material/Modifier/Camera/Prop   |
-|                                   |      | (Preview-only via viewportRef)         |
+| Jam TUNGGAL: sceneAnimTime /      | <==> | Jam TUNGGAL: sceneAnimTime /           |
+|              sceneAnimPlaying     |      |              sceneAnimPlaying          |
+| ArmatureData.animations[]         |      | Armature track (referensi clipId)      |
+| (Preview-only via viewportRef)    |      | Object/Material/Modifier/Camera/Prop   |
 +-----------------------------------+      +----------------------------------------+
+                                                            |
+                                                            v
+                  evaluateSceneAnimation() — Pipeline Deterministik (Preview-only)
+                  1. Base State (objects, armatures, custom properties)
+                  2. Keyframe Animation (tracks + skeletal clip sampling)
+                  3. Driver Evaluation (object.customProperties + sceneCustomProperties)
+                     - Membaca channel objek teranimasi (objectOverrides) + time & frame
+                     - Menulis target: transform, material, visible, modifier, shapeKeyValue
+                  4. Viewport Preview (tanpa memutasi data dasar)
 ```
 
-## Ketidaksinkronan Utama
+## Perubahan Sinkronisasi Utama
 
-- `rigTime` ≠ `sceneAnimTime`, `rigPlaying` ≠ `sceneAnimPlaying`.
-- Memulai `sceneAnimPlaying` mematikan `rigPlaying` (`App.tsx:3677`), tetapi memulai `rigPlaying` **tidak** mematikan `sceneAnimPlaying`.
-- Menghentikan playback di Rig **menimpa** `poseRotation` dasar (`App.tsx:3185–3242`); Scene Anim playback bersifat **preview-only** (`App.tsx:3632–3674`).
-- `Auto-Key` di Tab Anim ikut memengaruhi `handleCommitArmatureChange` di Tab Rig dengan target waktu `sceneAnimTimeRef.current || rigTime` (`App.tsx:3259`).
+- State/clock duplikat (`rigTime`, `rigPlaying`, `rigPlaybackBaseRef`, `rigLastSampledRef`) dan RAF loop yang menimpa `poseRotation` di `src/App.tsx` telah **dihapus**.
+- Semua playback (baik dari `Tab Rig` maupun `Tab Anim`) memakai `sceneAnimPlaying` / `sceneAnimTime` secara **preview-only** dan tetap berjalan mulus saat berpindah antara `Rig` dan `Anim`.
+- Auto-fallback armature di `animationEngine.ts` telah **dihapus** sehingga Timeline 100% jujur: menghapus atau me-mute track `armature` benar-benar menghentikan pemutaran klip tersebut.
+- Aksi `Auto-Key`, `Rig + Key Pose`, `Rig Play`, `Pilih Klip`, dan `+ Clip` otomatis memastikan track `armature` terdaftar di `sceneAnimation.tracks`.
+- Driver (`src/engine/driverEngine.ts`) kini disinkronkan penuh dengan `evaluateSceneAnimation`: menerima `objects`, `objectOverrides` dari keyframe, `sceneCustomProperties`, serta variabel built-in `time` & `frame`.

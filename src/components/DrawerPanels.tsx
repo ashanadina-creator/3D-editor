@@ -26,6 +26,8 @@ import { AnimatableSlider } from './AnimatableValue';
 import {
   ArmatureData,
   ArmatureModifierConfig,
+  ConstraintDefinition,
+  ConstraintKind,
   GeometryNodesModifierConfig,
   MirrorConfig,
   PaintSettings,
@@ -47,6 +49,7 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
+import { ConstraintPanel } from './ConstraintPanel';
 import { PropertiesPanel } from './PropertiesPanel';
 import { SceneCustomPropertiesPanel } from './SceneCustomPropertiesPanel';
 import { AddonsPanel } from './AddonsPanel';
@@ -57,7 +60,7 @@ import { ShapeKeysPanel } from './ShapeKeysPanel';
 import { RadioGroup } from './RadioGroup';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
-export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings' | 'shapeKeys';
+export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'constraints' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings' | 'shapeKeys';
 
 interface DrawerPanelsProps {
   activeTab: DrawerTab;
@@ -158,6 +161,18 @@ interface DrawerPanelsProps {
   onSelectAnimRigClip: (armatureId: string, clipId: string) => void;
   onAddArmatureTrack: (armatureId: string) => void;
   onOpenRigTabFromAnim: () => void;
+  onOpenAnimTabFromRig?: () => void;
+  onOpenConstraintTabFromRig?: () => void;
+  constraints: ConstraintDefinition[];
+  onAddConstraint: (
+    kind: ConstraintKind,
+    ownerKind: 'object' | 'bone',
+    ownerId: string,
+    ownerBoneId?: string
+  ) => void;
+  onUpdateConstraint: (id: string, patch: Partial<ConstraintDefinition>) => void;
+  onDeleteConstraint: (id: string) => void;
+  onReorderConstraint: (id: string, direction: 'up' | 'down') => void;
   onApplyAnimPreset: (preset: 'turntable' | 'bounce' | 'float' | 'materialPulse' | 'cameraOrbit' | 'mannequinWalk') => void;
   onDeleteAnimTrack: (trackId: string) => void;
   onDeleteAnimKeyframe: (trackId: string, keyframeId: string) => void;
@@ -295,6 +310,13 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onSelectAnimRigClip,
   onAddArmatureTrack,
   onOpenRigTabFromAnim,
+  onOpenAnimTabFromRig,
+  onOpenConstraintTabFromRig,
+  constraints,
+  onAddConstraint,
+  onUpdateConstraint,
+  onDeleteConstraint,
+  onReorderConstraint,
   onApplyAnimPreset,
   onDeleteAnimTrack,
   onDeleteAnimKeyframe,
@@ -1198,6 +1220,23 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
         </div>
       )}
 
+      {activeTab === 'constraints' && (
+        <ConstraintPanel
+          constraints={constraints}
+          objects={objects}
+          activeObject={activeObject}
+          armatures={armatures}
+          activeArmature={activeArmature}
+          rigSelection={rigSelection}
+          onSelectArmature={onSelectArmature}
+          onSelectRig={onSelectRig}
+          onAddConstraint={onAddConstraint}
+          onUpdateConstraint={onUpdateConstraint}
+          onDeleteConstraint={onDeleteConstraint}
+          onReorderConstraint={onReorderConstraint}
+        />
+      )}
+
       {activeTab === 'rig' && (
         <RigPanel
           armatures={armatures}
@@ -1206,6 +1245,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           rigSelection={rigSelection}
           rigPlaying={rigPlaying}
           rigTime={rigTime}
+          constraints={constraints}
+          onUpdateConstraint={onUpdateConstraint}
+          onOpenConstraintTab={onOpenConstraintTabFromRig}
           onSelectArmature={onSelectArmature}
           onCreateHumanoid={onCreateHumanoid}
           onSpawnRiggedMannequin={onSpawnRiggedMannequin}
@@ -1222,6 +1264,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onAddKeyframe={onAddRigKeyframe}
           onDeleteKeyframe={onDeleteRigKeyframe}
           onCreateNewClip={onCreateNewRigClip}
+          onOpenAnimTab={onOpenAnimTabFromRig}
         />
       )}
 

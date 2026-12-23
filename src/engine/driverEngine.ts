@@ -1,4 +1,10 @@
-import type { CustomPropertyDefinition, SceneObject } from './types';
+import type { CustomPropertyDefinition, DriverTransformChannel, SceneObject } from './types';
+
+export interface DriverEvaluationContext {
+  timeSec?: number;
+  fps?: number;
+  objectOverrides?: Record<string, Partial<Record<DriverTransformChannel, number>>>;
+}
 
 const fns: Record<string, (...args: number[]) => number> = {
   abs: Math.abs, sin: Math.sin, cos: Math.cos, tan: Math.tan, sqrt: Math.sqrt,
@@ -57,6 +63,7 @@ export function evaluateCustomPropertyDrivers(
   properties: CustomPropertyDefinition[],
   animatedValues: Record<string, number> = {},
   objects: SceneObject[] = [],
+  context?: DriverEvaluationContext,
 ) {
   const byId = new Map(properties.map(p => [p.id, p]));
   const nameCounts = new Map<string, number>();
@@ -66,6 +73,22 @@ export function evaluateCustomPropertyDrivers(
   const values = new Map<string, number>();
   const errors = new Map<string, string>();
   const visiting = new Set<string>();
+  const resolveObjectChannel = (object: SceneObject, channel: DriverTransformChannel | undefined): number | undefined => {
+    if (!channel) return undefined;
+    const override = context?.objectOverrides?.[object.id]?.[channel];
+    if (typeof override === 'number' && Number.isFinite(override)) return override;
+    if (channel === 'locationX') return object.origin?.[0] ?? 0;
+    if (channel === 'locationY') return object.origin?.[1] ?? 0;
+    if (channel === 'locationZ') return object.origin?.[2] ?? 0;
+    if (channel === 'roughness') return object.roughness;
+    if (channel === 'metalness') return object.metalness;
+    if (channel === 'opacity') return object.opacity ?? 1;
+    if (channel === 'visible') return object.visible ? 1 : 0;
+    if (channel === 'smoothFactor') return object.smoothMod?.factor ?? 0;
+    if (channel === 'shrinkwrapOffset') return object.shrinkwrap?.offset ?? 0;
+    if (channel === 'subdivideLevels') return object.subdivide?.levels ?? 1;
+    return undefined;
+  };
   const resolve = (id: string): number => {
     if (values.has(id)) return values.get(id)!;
     const p = byId.get(id);
@@ -75,9 +98,12 @@ export function evaluateCustomPropertyDrivers(
     let result = Number.isFinite(animatedValues[id]) ? animatedValues[id] : p.value as number;
     if (p.driver?.enabled) {
       const vars: Record<string, number> = {};
+      if (typeof context?.timeSec === 'number' && Number.isFinite(context.timeSec)) {
+        vars.time = context.timeSec;
+        vars.frame = context.timeSec * (context.fps ?? 30);
+      }
       for (const variable of p.driver.variables ?? []) {
         if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(variable.name)) throw new Error('Invalid variable name: ' + variable.name);
-        if (Object.prototype.hasOwnProperty.call(vars, variable.name)) throw new Error('Duplicate variable name: ' + variable.name);
         if (variable.sourceType === 'sceneProperty') {
           const source = byId.get(variable.sourceId);
           if (!source) throw new Error('Missing source property for variable ' + variable.name);
@@ -86,14 +112,7 @@ export function evaluateCustomPropertyDrivers(
         } else {
           const object = objectById.get(variable.sourceId);
           if (!object) throw new Error('Missing source object for variable ' + variable.name);
-          const channel = variable.channel;
-          let value: number | undefined;
-          if (channel === 'locationX') value = object.origin?.[0] ?? 0;
-          else if (channel === 'locationY') value = object.origin?.[1] ?? 0;
-          else if (channel === 'locationZ') value = object.origin?.[2] ?? 0;
-          else if (channel === 'roughness') value = object.roughness;
-          else if (channel === 'metalness') value = object.metalness;
-          else if (channel === 'opacity') value = object.opacity ?? 1;
+          const value = resolveObjectChannel(object, variable.channel);
           if (!Number.isFinite(value)) throw new Error('Invalid object channel for variable ' + variable.name);
           vars[variable.name] = value!;
         }
@@ -143,8 +162,7 @@ export function buildDriverDependencyGraph(properties: CustomPropertyDefinition[
     for (const variable of property.driver?.variables ?? []) {
       if (variable.sourceType !== 'sceneProperty') continue;
       const source = byId.get(variable.sourceId);
-      if (source && source.id !== property.id) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: variable.name });
-      else if (source) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: variable.name });
+      if (source) dependencies.set(source.id, { propertyId: source.id, propertyName: source.name, variableName: variable.name });
     }
     const identifiers = property.driver?.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
     for (const identifier of identifiers) {

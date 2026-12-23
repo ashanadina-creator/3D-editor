@@ -5,6 +5,7 @@ import {
   ArmatureModifierConfig,
   BoneData,
   BoneWeightEntry,
+  ConstraintDefinition,
   IKChain,
   MeshData,
   MeshFace,
@@ -14,6 +15,7 @@ import {
   SkeletalKeyframe,
   Vec3,
 } from './types';
+import { solveIKConstraintsForArmature } from './constraintEngine';
 
 export function createDefaultArmatureModifier(): ArmatureModifierConfig {
   return {
@@ -188,219 +190,10 @@ function getBoneLength(b: BoneData): number {
   );
 }
 
-function getWorldRotationOffsetForDirection(
-  fromDir: THREE.Vector3,
-  toDir: THREE.Vector3
-): THREE.Quaternion {
-  const f = fromDir.clone().normalize();
-  const t = toDir.clone().normalize();
-  const dot = Math.max(-1, Math.min(1, f.dot(t)));
-  if (dot > 0.99999) return new THREE.Quaternion();
-  if (dot < -0.99999) {
-    const ortho = Math.abs(f.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
-    const axis = ortho.cross(f).normalize();
-    return new THREE.Quaternion().setFromAxisAngle(axis, Math.PI);
-  }
-  return new THREE.Quaternion().setFromUnitVectors(f, t);
-}
-
-function collectBoneChain(
-  bonesById: Map<string, EvaluatedBone>,
-  effectorBoneId: string,
-  chainLength: number
-): EvaluatedBone[] {
-  const chain: EvaluatedBone[] = [];
-  let cur = bonesById.get(effectorBoneId);
-  const count = Math.max(1, Math.min(8, Math.round(chainLength)));
-  while (cur && chain.length < count) {
-    chain.unshift(cur);
-    if (!cur.bone.parentId) break;
-    cur = bonesById.get(cur.bone.parentId);
-  }
-  return chain;
-}
-
-function solveTwoBoneAnalyticIK(
-  rootBone: EvaluatedBone,
-  midBone: EvaluatedBone,
-  targetWorld: THREE.Vector3,
-  poleWorld: THREE.Vector3 | null,
-  weight: number
-): THREE.Vector3 {
-  const aPos = rootBone.head.clone();
-  const bPos = midBone.head.clone();
-  const cPos = midBone.tail.clone();
-
-  const len1 = Math.max(1e-4, aPos.distanceTo(bPos));
-  const len2 = Math.max(1e-4, bPos.distanceTo(cPos));
-  const toTarget = targetWorld.clone().sub(aPos);
-  const rawDist = toTarget.length();
-  const maxReach = Math.max(1e-4, len1 + len2 - 1e-4);
-  const minReach = Math.max(1e-4, Math.abs(len1 - len2) + 1e-4);
-  const dist = Math.max(minReach, Math.min(maxReach, rawDist));
-
-  const dir = rawDist > 1e-6 ? toTarget.clone().multiplyScalar(1 / rawDist) : new THREE.Vector3(0, -1, 0);
-
-  // Law of cosines for root-to-mid angle
-  const cosAngle = Math.max(-1, Math.min(1, (len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist)));
-  const sinAngle = Math.sqrt(Math.max(0, 1 - cosAngle * cosAngle));
-
-  // Determine bend plane perpendicular axis using pole vector (or current mid joint)
-  let bendHint: THREE.Vector3;
-  if (poleWorld) {
-    bendHint = poleWorld.clone().sub(aPos);
-  } else {
-    bendHint = bPos.clone().sub(aPos);
-  }
-  // Project bendHint perpendicular to dir
-  const proj = bendHint.dot(dir);
-  const bendPerp = bendHint.sub(dir.clone().multiplyScalar(proj));
-  if (bendPerp.lengthSq() < 1e-6) {
-    // Fallback perpendicular
-    const fallback = Math.abs(dir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
-    bendPerp.copy(fallback).sub(dir.clone().multiplyScalar(fallback.dot(dir)));
-  }
-  bendPerp.normalize();
-
-  // Solved mid joint and end joint positions in world space
-  const solvedMid = aPos
-    .clone()
-    .addScaledVector(dir, len1 * cosAngle)
-    .addScaledVector(bendPerp, len1 * sinAngle);
-  const solvedEnd = aPos.clone().addScaledVector(dir, dist);
-
-  const curDir1 = bPos.clone().sub(aPos).normalize();
-  const newDir1 = solvedMid.clone().sub(aPos).normalize();
-  const qDelta1 = getWorldRotationOffsetForDirection(curDir1, newDir1);
-  if (weight < 1) {
-    qDelta1.slerp(new THREE.Quaternion(), 1 - weight);
-  }
-
-  // Apply rotation delta around rootBone.head
-  const rotMat1 = new THREE.Matrix4().makeRotationFromQuaternion(qDelta1);
-  const newRootWorld = new THREE.Matrix4()
-    .makeTranslation(-aPos.x, -aPos.y, -aPos.z)
-    .premultiply(rotMat1)
-    .premultiply(new THREE.Matrix4().makeTranslation(aPos.x, aPos.y, aPos.z))
-    .multiply(rootBone.worldMatrix);
-  rootBone.worldMatrix.copy(newRootWorld);
-  rootBone.head.copy(aPos);
-  const lenRoot = getBoneLength(rootBone.bone);
-  rootBone.tail.copy(
-    new THREE.Vector3(0, lenRoot, 0).applyMatrix4(rootBone.worldMatrix)
-  );
-
-  // Move midBone relative to rotated rootBone (preserving offset if non-connected)
-  const localMidInRoot = midBone.restMatrix.clone().premultiply(rootBone.restMatrixInv);
-  const midAfterRoot = rootBone.worldMatrix.clone().multiply(localMidInRoot);
-  const midOriginAfterRoot = new THREE.Vector3().setFromMatrixPosition(midAfterRoot);
-  const midTailAfterRoot = new THREE.Vector3(0, len2, 0).applyMatrix4(midAfterRoot);
-
-  // Rotate midBone toward solvedEnd (or blended target if weight < 1)
-  const curDir2 = midTailAfterRoot.clone().sub(midOriginAfterRoot).normalize();
-  const targetForMid = solvedEnd.clone().lerp(midTailAfterRoot, 1 - weight);
-  const desiredDir2 = targetForMid.sub(midOriginAfterRoot);
-  if (desiredDir2.lengthSq() > 1e-8) {
-    desiredDir2.normalize();
-    const qDelta2 = getWorldRotationOffsetForDirection(curDir2, desiredDir2);
-    const rotMat2 = new THREE.Matrix4().makeRotationFromQuaternion(qDelta2);
-    const newMidWorld = new THREE.Matrix4()
-      .makeTranslation(-midOriginAfterRoot.x, -midOriginAfterRoot.y, -midOriginAfterRoot.z)
-      .premultiply(rotMat2)
-      .premultiply(
-        new THREE.Matrix4().makeTranslation(
-          midOriginAfterRoot.x,
-          midOriginAfterRoot.y,
-          midOriginAfterRoot.z
-        )
-      )
-      .multiply(midAfterRoot);
-    midBone.worldMatrix.copy(newMidWorld);
-  } else {
-    midBone.worldMatrix.copy(midAfterRoot);
-  }
-  midBone.head.setFromMatrixPosition(midBone.worldMatrix);
-  midBone.tail.copy(
-    new THREE.Vector3(0, len2, 0).applyMatrix4(midBone.worldMatrix)
-  );
-
-  return midBone.head.clone();
-}
-
-function solveFabrikIK(
-  chain: EvaluatedBone[],
-  targetWorld: THREE.Vector3,
-  weight: number,
-  iterations: number
-): THREE.Vector3 {
-  if (chain.length === 0) return new THREE.Vector3();
-  const n = chain.length;
-  const points: THREE.Vector3[] = chain.map((eb) => eb.head.clone());
-  points.push(chain[n - 1].tail.clone());
-  const lengths: number[] = chain.map((eb) => Math.max(1e-4, eb.head.distanceTo(eb.tail)));
-  const rootFixed = points[0].clone();
-
-  const totalLen = lengths.reduce((a, b) => a + b, 0);
-  const distToTarget = rootFixed.distanceTo(targetWorld);
-  const iters = Math.max(2, Math.min(24, Math.round(iterations || 8)));
-
-  if (distToTarget >= totalLen - 1e-4) {
-    const dir = targetWorld.clone().sub(rootFixed).normalize();
-    for (let i = 0; i < n; i++) {
-      points[i + 1].copy(points[i]).addScaledVector(dir, lengths[i]);
-    }
-  } else {
-    for (let it = 0; it < iters; it++) {
-      // Backward reaching
-      points[n].copy(targetWorld);
-      for (let i = n - 1; i >= 0; i--) {
-        const dir = points[i].clone().sub(points[i + 1]);
-        const l = dir.length();
-        if (l > 1e-6) {
-          points[i].copy(points[i + 1]).addScaledVector(dir, lengths[i] / l);
-        }
-      }
-      // Forward reaching
-      points[0].copy(rootFixed);
-      for (let i = 0; i < n; i++) {
-        const dir = points[i + 1].clone().sub(points[i]);
-        const l = dir.length();
-        if (l > 1e-6) {
-          points[i + 1].copy(points[i]).addScaledVector(dir, lengths[i] / l);
-        }
-      }
-      if (points[n].distanceTo(targetWorld) < 1e-3) break;
-    }
-  }
-
-  // Apply solved directions back into bone world matrices
-  for (let i = 0; i < n; i++) {
-    const eb = chain[i];
-    const parent = eb.bone.parentId ? undefined : null;
-    void parent;
-    const startHead = eb.head.clone();
-    const curDir = eb.tail.clone().sub(startHead).normalize();
-    const solvedDir = points[i + 1].clone().sub(points[i]).normalize();
-    const qDelta = getWorldRotationOffsetForDirection(curDir, solvedDir);
-    if (weight < 1) {
-      qDelta.slerp(new THREE.Quaternion(), 1 - weight);
-    }
-    const targetHead = i === 0 ? startHead : chain[i - 1].tail.clone();
-    const rotMat = new THREE.Matrix4().makeRotationFromQuaternion(qDelta);
-    const shifted = new THREE.Matrix4()
-      .makeTranslation(-startHead.x, -startHead.y, -startHead.z)
-      .premultiply(rotMat)
-      .premultiply(new THREE.Matrix4().makeTranslation(targetHead.x, targetHead.y, targetHead.z))
-      .multiply(eb.worldMatrix);
-    eb.worldMatrix.copy(shifted);
-    eb.head.setFromMatrixPosition(eb.worldMatrix);
-    eb.tail.copy(new THREE.Vector3(0, lengths[i], 0).applyMatrix4(eb.worldMatrix));
-  }
-
-  return chain[Math.floor(n / 2)].head.clone();
-}
-
-export function evaluateArmaturePose(armature: ArmatureData): EvaluatedArmature {
+export function evaluateArmaturePose(
+  armature: ArmatureData,
+  externalConstraints?: ConstraintDefinition[]
+): EvaluatedArmature {
   const ordered = buildTopologicalOrder(armature.bones);
   const bonesById = new Map<string, EvaluatedBone>();
   const childrenMap = new Map<string, BoneData[]>();
@@ -485,37 +278,13 @@ export function evaluateArmaturePose(armature: ArmatureData): EvaluatedArmature 
     }
   };
 
-  // 4. Solve Active IK Chains
-  const ikDebug: EvaluatedArmature['ikDebug'] = [];
-  for (const ik of armature.ikChains) {
-    if (!ik.enabled || ik.weight <= 0.0001) continue;
-    const chain = collectBoneChain(bonesById, ik.effectorBoneId, ik.chainLength);
-    if (chain.length === 0) continue;
-
-    const targetVec = new THREE.Vector3(ik.targetPos[0], ik.targetPos[1], ik.targetPos[2]);
-    const poleVec = ik.polePos
-      ? new THREE.Vector3(ik.polePos[0], ik.polePos[1], ik.polePos[2])
-      : null;
-    const weight = Math.max(0, Math.min(1, ik.weight));
-
-    let midPos: THREE.Vector3;
-    if (chain.length === 2) {
-      midPos = solveTwoBoneAnalyticIK(chain[0], chain[1], targetVec, poleVec, weight);
-    } else {
-      midPos = solveFabrikIK(chain, targetVec, weight, ik.iterations);
-    }
-
-    // Re-propagate children attached to the effector (e.g. hand/foot/toe)
-    propagateDescendants(ik.effectorBoneId);
-
-    ikDebug.push({
-      ikId: ik.id,
-      midJointPos: midPos,
-      targetPos: targetVec,
-      polePos: poleVec,
-      solvedChainIds: chain.map((c) => c.bone.id),
-    });
-  }
+  // 4. Solve Active IK Constraints via shared ConstraintEngine
+  const ikDebug: EvaluatedArmature['ikDebug'] = solveIKConstraintsForArmature(
+    bonesById,
+    armature,
+    propagateDescendants,
+    externalConstraints
+  );
 
   // 5. Finalize Skin Matrices & Dual Quaternions
   const orderedBones: EvaluatedBone[] = [];
