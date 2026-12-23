@@ -391,6 +391,16 @@ export default function App() {
   const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
+  const [fixedViewportController, setFixedViewportController] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { fixedViewportController?: boolean };
+        if (typeof parsed.fixedViewportController === 'boolean') return parsed.fixedViewportController;
+      }
+    } catch { /* Ignore invalid settings */ }
+    return true;
+  });
   const [pendingTransformMode, setPendingTransformMode] = useState<
     'translate' | 'rotate' | 'scale' | null
   >(null);
@@ -707,6 +717,7 @@ export default function App() {
       if (state.selectionToolMode) setSelectionToolMode(state.selectionToolMode);
       if (typeof state.selectionOnlyVisible === 'boolean') setSelectionOnlyVisible(state.selectionOnlyVisible);
       if (typeof state.autoSelectBeforeTransform === 'boolean') setAutoSelectBeforeTransform(state.autoSelectBeforeTransform);
+      if (typeof state.fixedViewportController === 'boolean') setFixedViewportController(state.fixedViewportController);
       if (state.shadingMode) setShadingMode(state.shadingMode);
       if (state.cameraProjection) setCameraProjection(state.cameraProjection);
       if (typeof state.orbitLocked === 'boolean') setOrbitLocked(state.orbitLocked);
@@ -791,7 +802,7 @@ export default function App() {
         application: 'Zeliya',
         state: {
           objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
-          selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+          selectionOnlyVisible, autoSelectBeforeTransform, fixedViewportController, shadingMode, cameraProjection,
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
@@ -866,12 +877,13 @@ export default function App() {
           autoSelectBeforeTransform,
           selectionOnlyVisible,
           selectionHighlightMode,
+          fixedViewportController,
         })
       );
     } catch {
       // Ignore storage errors
     }
-  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible, selectionHighlightMode]);
+  }, [selectionToolMode, autoSelectBeforeTransform, selectionOnlyVisible, selectionHighlightMode, fixedViewportController]);
 
   useEffect(() => {
     try {
@@ -4718,6 +4730,7 @@ export default function App() {
           gizmoOrientation={gizmoOrientation}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
+          fixedViewportController={fixedViewportController}
           orbitLocked={orbitLocked}
           navigationOnly={navigationOnly}
           loopCutPickMode={loopCutPickMode}
@@ -4940,6 +4953,8 @@ export default function App() {
         selectionOnlyVisible={selectionOnlyVisible}
         autoSelectBeforeTransform={autoSelectBeforeTransform}
         transformMode={transformMode}
+        fixedViewportController={fixedViewportController}
+        onToggleFixedViewportController={() => setFixedViewportController((enabled) => !enabled)}
         multiSelect={multiSelect}
         loopSelect={loopSelect}
         activeDrawer={activeDrawer}
