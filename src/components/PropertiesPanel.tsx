@@ -3,6 +3,7 @@ import { AlertCircle, Link2, Plus, Trash2, Unlink } from 'lucide-react';
 import type { CustomPropertyDefinition, CustomPropertyWidget, SceneObject } from '../engine/types';
 import { evaluateCustomPropertyDrivers } from '../engine/driverEngine';
 import { useAnimationPropertyContext } from './AnimatableValue';
+import { Tabs } from './Tabs';
 type DriverTargetPath = NonNullable<CustomPropertyDefinition['driver']>['targetPath'];
 const customAnimationId = (objectId: string, propertyId: string) => `custom:${objectId}:${propertyId}`;
 
@@ -85,7 +86,15 @@ export const PropertiesPanel: React.FC<Props> = ({ object, objects, sceneCustomP
     </section>
     <section className="space-y-3 rounded-xl border border-white/10 bg-[#202530] p-3">
       <div className="flex items-center justify-between gap-2"><div><div className="text-xs font-semibold">Custom Properties</div><div className="text-[10px] text-slate-500">Saved with this object</div></div><button type="button" className={action} onClick={() => setBuilder(v => !v)}><Plus className="mr-1 inline h-3.5 w-3.5"/>Add</button></div>
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar">{tabs.map(t => <button key={t} type="button" onClick={() => setTab(t)} className={'min-h-9 shrink-0 rounded-lg px-3 text-xs font-semibold ' + (tab === t ? 'bg-sky-500 text-slate-950' : 'bg-[#11151d] text-slate-300')}>{t}</button>)}</div>
+      <Tabs
+        ariaLabel="Object Custom Property Tabs"
+        value={tab}
+        onChange={setTab}
+        accent="sky"
+        surfaceClassName="bg-[#171c25]"
+        panelClassName="p-2.5 space-y-3"
+        items={tabs.map((t) => ({ id: t, label: t }))}
+      >
       {builder && <div className="space-y-2 rounded-lg border border-sky-400/20 bg-sky-400/5 p-3"><div className="text-xs font-semibold text-sky-200">Create property</div><input className={input} value={name} onChange={e => setName(e.target.value)} placeholder="Property name"/><div className="grid grid-cols-2 gap-2"><input className={input} value={tabName} onChange={e => setTabName(e.target.value)} placeholder="Tab"/><input className={input} value={section} onChange={e => setSection(e.target.value)} placeholder="Section"/></div><select className={input} value={widget} onChange={e => setWidget(e.target.value as CustomPropertyWidget)}><option value="number">Number</option><option value="slider">Slider</option><option value="color">Color picker</option><option value="text">Textbox</option><option value="checkbox">Checkbox</option></select><div className="flex gap-2"><button type="button" className={action + ' flex-1'} onClick={() => setBuilder(false)}>Cancel</button><button type="button" disabled={!name.trim()} className="min-h-10 flex-1 rounded-lg bg-sky-500 text-xs font-bold text-slate-950 disabled:opacity-40" onClick={create}>Create</button></div></div>}
       {sections.map(s => <div key={s} className="space-y-2"><div className="border-b border-white/5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{s}</div>{visible.filter(p => (p.section || 'Custom') === s).map(p => {
         const driven = Boolean(p.driver?.enabled); const result = evaluation.values.get(p.id); const error = evaluation.errors.get(p.id); const animatedValue = animation?.sampledValues[customAnimationId(object.id,p.id)]; const baseValue = animatedValue !== undefined ? animatedValue : p.value; const value = driven && result !== undefined ? result : baseValue;
@@ -100,6 +109,7 @@ export const PropertiesPanel: React.FC<Props> = ({ object, objects, sceneCustomP
         </div>;
       })}</div>)}
       {visible.length === 0 && <div className="rounded-lg border border-dashed border-white/10 p-4 text-center text-xs text-slate-500">No properties in this tab yet.</div>}
+      </Tabs>
     </section>
     <p className="px-1 text-[10px] text-slate-500">Custom property definitions and values are stored on the object and included in scene history and Zeliya serialization.</p>
   </div>;

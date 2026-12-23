@@ -25,6 +25,7 @@ import {
   AnimatableTextBox,
   AnimatableToggle,
 } from './AnimatableValue';
+import { Tabs } from './Tabs';
 import {
   ANIMATION_EASINGS,
   buildEasingSvgPath,
@@ -318,30 +319,20 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="grid grid-cols-4 gap-1.5">
-        {(
-          [
-            { id: 'timeline', label: 'Timeline', icon: <Film className="w-3.5 h-3.5" /> },
-            { id: 'skeletal', label: 'Skeletal', icon: <Bone className="w-3.5 h-3.5" /> },
-            { id: 'presets', label: 'Preset', icon: <Sparkles className="w-3.5 h-3.5" /> },
-            { id: 'curves', label: 'Kurva', icon: <Activity className="w-3.5 h-3.5" /> },
-          ] as { id: AnimSubTab; label: string; icon: React.ReactNode }[]
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setSubTab(tab.id)}
-            className={`min-h-[36px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 border transition-colors ${
-              subTab === tab.id
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                : 'bg-[#181c24] border-white/10 text-slate-300'
-            }`}
-          >
-            {tab.icon}
-            <span>{tab.label}</span>
-          </button>
-        ))}
-      </div>
+      <Tabs<AnimSubTab>
+        ariaLabel="Tab Animasi"
+        value={subTab}
+        onChange={setSubTab}
+        accent="amber"
+        fullWidth
+        surfaceClassName="bg-[#181c24]"
+        items={[
+          { id: 'timeline', label: 'Timeline', icon: <Film className="w-3.5 h-3.5" /> },
+          { id: 'skeletal', label: 'Skeletal', icon: <Bone className="w-3.5 h-3.5" /> },
+          { id: 'presets', label: 'Preset', icon: <Sparkles className="w-3.5 h-3.5" /> },
+          { id: 'curves', label: 'Kurva', icon: <Activity className="w-3.5 h-3.5" /> },
+        ]}
+      >
 
       {/* TIMELINE / DOPE SHEET TAB */}
       {subTab === 'timeline' && (
@@ -868,6 +859,7 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
           </div>
         </div>
       )}
+      </Tabs>
     </div>
   );
 };

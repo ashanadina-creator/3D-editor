@@ -62,6 +62,7 @@ import { SequenceStepEdit } from './SequenceStepEdit';
 import { CollectionTreeView } from './CollectionTreeView';
 import { VertexGroupsPanel } from './VertexGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
+import { Tabs } from './Tabs';
 
 export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
 
@@ -1246,140 +1247,120 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Collection & Contextual Vertex Groups Panel */}
       {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
-          <div className="max-w-3xl mx-auto space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setCollectionSubTab('collections')}
-                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
-                    effectiveCollectionSubTab === 'collections'
-                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                      : 'bg-[#262b38] border-white/10 text-slate-300 hover:text-slate-100'
-                  }`}
-                >
-                  <Folder className="w-3.5 h-3.5" />
-                  <span>Collection</span>
-                  <span className="text-[10px] opacity-75 font-mono-num">
-                    {collections.length}
-                  </span>
-                </button>
-                {canShowVertexGroupSubTab && (
+          <div className="max-w-3xl mx-auto">
+            <Tabs<'collections' | 'vertexGroups'>
+              ariaLabel="Collection dan Vertex Groups"
+              value={effectiveCollectionSubTab}
+              onChange={(next) => setCollectionSubTab(next)}
+              accent="amber"
+              surfaceClassName="bg-[#181c24]"
+              panelClassName="p-2.5 max-h-[52vh] sm:max-h-[42vh] overflow-y-auto"
+              items={[
+                { id: 'collections', label: 'Collection', badge: collections.length, icon: <Folder className="w-3.5 h-3.5" /> },
+                ...(canShowVertexGroupSubTab
+                  ? [{ id: 'vertexGroups' as const, label: 'Vertex Groups', badge: `${selectedVertexCount}v`, icon: <Users className="w-3.5 h-3.5" /> }]
+                  : []),
+              ]}
+              rightSlot={
+                <>
+                  {effectiveCollectionSubTab === 'vertexGroups' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVertexDisplay({
+                            constantScreenSize: !vertexDisplay.constantScreenSize,
+                          })
+                        }
+                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                          vertexDisplay.constantScreenSize
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-[#262b38] border-white/10 text-slate-300'
+                        }`}
+                      >
+                        Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                        }
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
+                      >
+                        Reset
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setCollectionSubTab('vertexGroups')}
-                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
-                      effectiveCollectionSubTab === 'vertexGroups'
-                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                        : 'bg-[#262b38] border-white/10 text-slate-300 hover:text-slate-100'
-                    }`}
+                    onClick={() => onOpenToolSettings(null)}
+                    aria-label="Tutup panel Collection"
+                    className="min-w-[32px] min-h-[32px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Vertex Groups</span>
-                    <span className="text-[10px] opacity-75 font-mono-num">
-                      {selectedVertexCount}v
-                    </span>
+                    <X className="w-4 h-4" />
                   </button>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {effectiveCollectionSubTab === 'vertexGroups' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateVertexDisplay({
-                          constantScreenSize: !vertexDisplay.constantScreenSize,
-                        })
-                      }
-                      className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
-                        vertexDisplay.constantScreenSize
-                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                          : 'bg-[#262b38] border-white/10 text-slate-300'
-                      }`}
-                    >
-                      Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
-                      }
-                      className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
-                    >
-                      Reset
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenToolSettings(null)}
-                  aria-label="Tutup panel Collection"
-                  className="min-w-[32px] min-h-[32px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {effectiveCollectionSubTab === 'collections' ? (
-              <CollectionTreeView
-                objects={objects}
-                collections={collections}
-                activeObjectId={activeObjectId}
-                addonsState={addonsState}
-                compact
-                onSelectObject={onSelectObject}
-                onUpdateObject={onUpdateObject}
-                onDeleteObject={onDeleteObjectById}
-                onSetObjectParent={onSetObjectParent}
-                onMoveObjectToCollection={onMoveObjectToCollection}
-                onToggleObjectCollection={onToggleObjectCollection}
-                onToggleObjectMultiCollection={onToggleObjectMultiCollection}
-                onCreateCollection={onCreateCollection}
-                onToggleCollectionVisibility={onToggleCollectionVisibility}
-                onToggleCollectionCollapsed={onToggleCollectionCollapsed}
-                onDeleteCollection={onDeleteCollection}
-              />
-            ) : (
-              <div className="space-y-2">
-                <label className="flex items-center gap-2 text-xs text-slate-200">
-                  <span className="w-24 shrink-0">Ukuran Vertex</span>
-                  <input
-                    type="range"
-                    min={0.2}
-                    max={1.8}
-                    step={0.05}
-                    value={vertexDisplay.size}
-                    onChange={(e) =>
-                      onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
-                    }
-                    className="touch-slider flex-1"
-                  />
-                  <span className="w-12 text-right font-mono-num">
-                    {Math.round(vertexDisplay.size * 100)}%
-                  </span>
-                </label>
-                <VertexGroupsPanel
-                  vertexGroups={vertexGroups}
-                  vertexGroupCollections={vertexGroupCollections}
-                  activeCollectionId={activeVertexGroupCollectionId}
-                  vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
-                  selectedVertexCount={selectedVertexCount}
-                  onActiveCollectionChange={onActiveVertexGroupCollectionChange}
-                  onCreateCollection={onCreateVertexGroupCollection}
-                  onToggleCollectionCollapsed={onToggleVertexGroupCollectionCollapsed}
-                  onDeleteCollection={onDeleteVertexGroupCollection}
-                  onMoveGroupToCollection={onMoveVertexGroupToCollection}
-                  onVertexGroupNewVertexTargetChange={onVertexGroupNewVertexTargetChange}
-                  onCreateVertexGroup={onCreateVertexGroup}
-                  onToggleVertexGroupVisibility={onToggleVertexGroupVisibility}
-                  onToggleVertexGroupLock={onToggleVertexGroupLock}
-                  onToggleVertexGroupExclusive={onToggleVertexGroupExclusive}
-                  onAssignSelectedToGroup={onAssignSelectedToGroup}
+                </>
+              }
+            >
+              {effectiveCollectionSubTab === 'collections' ? (
+                <CollectionTreeView
+                  objects={objects}
+                  collections={collections}
+                  activeObjectId={activeObjectId}
+                  addonsState={addonsState}
+                  compact
+                  onSelectObject={onSelectObject}
+                  onUpdateObject={onUpdateObject}
+                  onDeleteObject={onDeleteObjectById}
+                  onSetObjectParent={onSetObjectParent}
+                  onMoveObjectToCollection={onMoveObjectToCollection}
+                  onToggleObjectCollection={onToggleObjectCollection}
+                  onToggleObjectMultiCollection={onToggleObjectMultiCollection}
+                  onCreateCollection={onCreateCollection}
+                  onToggleCollectionVisibility={onToggleCollectionVisibility}
+                  onToggleCollectionCollapsed={onToggleCollectionCollapsed}
+                  onDeleteCollection={onDeleteCollection}
                 />
-              </div>
-            )}
+              ) : (
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-200">
+                    <span className="w-24 shrink-0">Ukuran Vertex</span>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1.8}
+                      step={0.05}
+                      value={vertexDisplay.size}
+                      onChange={(e) =>
+                        onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
+                      }
+                      className="touch-slider flex-1"
+                    />
+                    <span className="w-12 text-right font-mono-num">
+                      {Math.round(vertexDisplay.size * 100)}%
+                    </span>
+                  </label>
+                  <VertexGroupsPanel
+                    vertexGroups={vertexGroups}
+                    vertexGroupCollections={vertexGroupCollections}
+                    activeCollectionId={activeVertexGroupCollectionId}
+                    vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
+                    selectedVertexCount={selectedVertexCount}
+                    onActiveCollectionChange={onActiveVertexGroupCollectionChange}
+                    onCreateCollection={onCreateVertexGroupCollection}
+                    onToggleCollectionCollapsed={onToggleVertexGroupCollectionCollapsed}
+                    onDeleteCollection={onDeleteVertexGroupCollection}
+                    onMoveGroupToCollection={onMoveVertexGroupToCollection}
+                    onVertexGroupNewVertexTargetChange={onVertexGroupNewVertexTargetChange}
+                    onCreateVertexGroup={onCreateVertexGroup}
+                    onToggleVertexGroupVisibility={onToggleVertexGroupVisibility}
+                    onToggleVertexGroupLock={onToggleVertexGroupLock}
+                    onToggleVertexGroupExclusive={onToggleVertexGroupExclusive}
+                    onAssignSelectedToGroup={onAssignSelectedToGroup}
+                  />
+                </div>
+              )}
+            </Tabs>
           </div>
         </div>
       )}
@@ -1390,8 +1371,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       </div>
 
       {/* Primary Thumb-Friendly Tool Bar */}
-      <div className="w-full bg-[#161920] border-t border-white/10 px-2 pt-0.5 pb-0.5">
-        <div className="flex items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
+      <div
+        className={`w-full bg-[#161920] px-2 pb-0.5 ${
+          activeDrawer || openToolSettings === 'vertex'
+            ? 'pt-0 sm:pt-0.5 sm:border-t sm:border-white/10'
+            : 'pt-0.5 border-t border-white/10'
+        }`}
+      >
+        <div
+          className={`${
+            activeDrawer || openToolSettings === 'vertex' ? 'hidden sm:flex' : 'flex'
+          } items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto`}
+        >
           {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
@@ -1589,8 +1580,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
 
         {/* Drawer Tab Row */}
-        <div className="mt-1.5 pt-1.5 border-t border-white/5 flex items-center justify-between gap-1 w-full min-w-0 max-w-5xl mx-auto">
-          <div className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar">
+        <div
+          className={`flex items-stretch justify-between gap-1 w-full min-w-0 max-w-5xl mx-auto ${
+            activeDrawer || openToolSettings === 'vertex'
+              ? 'mt-0 pt-0 sm:mt-1.5 sm:pt-1.5 sm:border-t sm:border-white/15'
+              : 'mt-1.5 pt-1.5 border-t border-white/10'
+          }`}
+        >
+          <div role="tablist" aria-label="Menu Panel Bawah" className="flex items-stretch flex-1 min-w-0 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar pb-0.5">
             {(
               [
                 { id: 'properties', label: 'Properties', icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" /> },
@@ -1638,7 +1635,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 { id: 'settings', label: 'Setting', icon: <Settings className="w-3.5 h-3.5 shrink-0" /> },
                 { id: 'help', label: 'Help', icon: <HelpCircle className="w-3.5 h-3.5 shrink-0" /> },
               ] as { id: DrawerTab | 'vertex' | 'geonodes' | 'help'; label: string; icon: React.ReactNode }[]
-            ).map((tab) => {
+            ).map((tab, idx) => {
+              const hasOpenPanel = Boolean(activeDrawer || openToolSettings === 'vertex');
               const isOpen = tab.id === 'vertex'
                 ? openToolSettings === 'vertex'
                 : tab.id === 'geonodes'
@@ -1647,35 +1645,51 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 ? helpOpen
                 : activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
               return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    if (tab.id === 'vertex') {
-                      onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
-                      onCloseDrawer();
-                    } else if (tab.id === 'material') {
-                      onOpenMaterialWorkspace();
-                    } else if (tab.id === 'geonodes') {
-                      onOpenGeometryWorkspace?.();
-                    } else if (tab.id === 'help') {
-                      onOpenHelp?.();
-                    } else {
-                      onToggleDrawer(tab.id);
-                    }
-                  }}
-                  aria-pressed={isOpen}
-                  className={`shrink-0 sm:flex-1 min-h-[40px] px-2.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                    isOpen
-                      ? 'bg-[#2a303d] text-amber-300'
-                      : 'text-slate-300 hover:bg-white/5'
-                  }`}
-                >
-                  {tab.icon}
-                  <span>{tab.label}</span>
-                </button>
+                <React.Fragment key={tab.id}>
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`w-1 shrink-0 ${hasOpenPanel ? 'border-t border-white/15 sm:border-t-0' : ''}`}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isOpen}
+                    onClick={() => {
+                      if (tab.id === 'vertex') {
+                        onOpenToolSettings(openToolSettings === 'vertex' ? null : 'vertex');
+                        onCloseDrawer();
+                      } else if (tab.id === 'material') {
+                        onOpenMaterialWorkspace();
+                      } else if (tab.id === 'geonodes') {
+                        onOpenGeometryWorkspace?.();
+                      } else if (tab.id === 'help') {
+                        onOpenHelp?.();
+                      } else {
+                        onToggleDrawer(tab.id);
+                      }
+                    }}
+                    className={`shrink-0 sm:flex-1 min-h-[40px] px-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap border rounded-b-lg transition-colors ${
+                      isOpen
+                        ? 'bg-[#181c24] border-x-white/15 border-t-transparent border-b-2 border-b-amber-400 text-amber-300'
+                        : `bg-[#12161e] border-x-white/10 border-b-white/10 text-slate-400 hover:bg-[#191f2a] hover:text-slate-200 ${
+                            hasOpenPanel ? 'border-t-white/15 sm:border-t-transparent' : 'border-t-transparent'
+                          }`
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                </React.Fragment>
               );
             })}
+            <span
+              aria-hidden="true"
+              className={`flex-1 min-w-[4px] ${
+                activeDrawer || openToolSettings === 'vertex' ? 'border-t border-white/15 sm:border-t-0' : ''
+              }`}
+            />
           </div>
 
           {activeDrawer && (

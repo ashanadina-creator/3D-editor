@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Trash2, Zap } from 'lucide-react';
 import type { CustomPropertyDefinition, CustomPropertyWidget, SceneObject, CustomPropertyDriverVariable, DriverTransformChannel } from '../engine/types';
 import { buildDriverDependencyGraph, evaluateCustomPropertyDrivers, findDriverDependencyCycles } from '../engine/driverEngine';
+import { Tabs } from './Tabs';
 
 interface Props { properties: CustomPropertyDefinition[]; objects: SceneObject[]; onChange: (properties: CustomPropertyDefinition[]) => void; }
 const field = 'w-full min-h-10 rounded-lg border border-white/10 bg-[#11151d] px-3 text-sm text-slate-100 outline-none focus:border-sky-400/60';
@@ -39,7 +40,15 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
   const evaluation = evaluateCustomPropertyDrivers(properties, {}, objects);
   return <div className="mx-auto w-full max-w-3xl space-y-3 pb-2">
     <header className="flex items-center justify-between gap-2"><div><div className="text-sm font-semibold">Scene Custom Properties</div><div className="text-[11px] text-slate-400">Universal · tidak terikat pada object tertentu</div></div><button type="button" className={button} onClick={() => setBuilder(v => !v)}><Plus className="mr-1 inline h-3.5 w-3.5"/> Add</button></header>
-    <div className="flex gap-1.5 overflow-x-auto no-scrollbar">{tabs.map(item => <button key={item} type="button" onClick={() => setTab(item)} className={'min-h-9 shrink-0 rounded-lg px-3 text-xs font-semibold ' + (tab === item ? 'bg-sky-500 text-slate-950' : 'bg-[#11151d] text-slate-300')}>{item}</button>)}</div>
+    <Tabs
+      ariaLabel="Scene Custom Property Tabs"
+      value={tab}
+      onChange={setTab}
+      accent="sky"
+      surfaceClassName="bg-[#181d27]"
+      panelClassName="p-2.5 space-y-3"
+      items={tabs.map((item) => ({ id: item, label: item }))}
+    >
     {builder && <section className="space-y-2 rounded-xl border border-sky-400/20 bg-[#202530] p-3"><div className="text-xs font-semibold text-sky-200">Create scene property</div><input className={field} value={name} onChange={e => setName(e.target.value)} placeholder="Property name"/><input className={field} value={section} onChange={e => setSection(e.target.value)} placeholder="Section"/><select className={field} value={widget} onChange={e => setWidget(e.target.value as CustomPropertyWidget)}><option value="number">Number</option><option value="slider">Slider</option><option value="color">Color picker</option><option value="text">Textbox</option><option value="checkbox">Checkbox</option></select><div className="flex gap-2"><button type="button" className={button + ' flex-1'} onClick={() => setBuilder(false)}>Cancel</button><button type="button" disabled={!name.trim()} className="min-h-10 flex-1 rounded-lg bg-sky-500 text-xs font-bold text-slate-950 disabled:opacity-40" onClick={create}>Create</button></div></section>}
     {visible.length === 0 && <div className="rounded-xl border border-dashed border-white/10 p-5 text-center text-xs text-slate-500">Belum ada Custom Property pada Scene. Tambahkan property untuk dipakai lintas object.</div>}
     {Array.from(new Set(visible.map(item => item.section || 'Custom'))).map(group => <section key={group} className="space-y-2 rounded-xl border border-white/10 bg-[#202530] p-3"><div className="border-b border-white/5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{group}</div>{visible.filter(item => (item.section || 'Custom') === group).map(item => {
@@ -103,6 +112,7 @@ export const SceneCustomPropertiesPanel: React.FC<Props> = ({ properties, object
         </details>}
       </div>;
     })}</section>)}
+    </Tabs>
     <p className="px-1 text-[10px] text-slate-500">Scene Custom Properties disimpan bersama project, bukan pada object yang sedang dipilih.</p>
   </div>;
 };

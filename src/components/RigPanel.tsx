@@ -22,6 +22,7 @@ import {
   SkeletalAnimationClip,
 } from '../engine/types';
 import { getArmatureModifierConfig } from '../engine/rigging';
+import { Tabs } from './Tabs';
 
 interface RigPanelProps {
   armatures: ArmatureData[];
@@ -272,29 +273,19 @@ export const RigPanel: React.FC<RigPanelProps> = ({
           </div>
 
           {/* Sub-Tabs: Bones | IK | Animation */}
-          <div className="grid grid-cols-3 gap-1.5 bg-[#111318] p-1 rounded-xl border border-white/10">
-            {(
-              [
-                { id: 'bones', label: `Bones (${activeArmature.bones.length})`, icon: <Bone className="w-3.5 h-3.5" /> },
-                { id: 'ik', label: `IK (${activeArmature.ikChains.filter((c) => c.enabled).length})`, icon: <Crosshair className="w-3.5 h-3.5" /> },
-                { id: 'anim', label: `Anim (${activeArmature.animations.length})`, icon: <Activity className="w-3.5 h-3.5" /> },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id)}
-                className={`min-h-[38px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  subTab === t.id
-                    ? 'bg-[#2a303d] text-amber-300'
-                    : 'text-slate-300 hover:bg-white/5'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </div>
+          <Tabs<RigSubTab>
+            ariaLabel="Tab Rig"
+            value={subTab}
+            onChange={setSubTab}
+            accent="amber"
+            fullWidth
+            surfaceClassName="bg-[#111318]"
+            items={[
+              { id: 'bones', label: 'Bones', badge: activeArmature.bones.length, icon: <Bone className="w-3.5 h-3.5" /> },
+              { id: 'ik', label: 'IK', badge: activeArmature.ikChains.filter((c) => c.enabled).length, icon: <Crosshair className="w-3.5 h-3.5" /> },
+              { id: 'anim', label: 'Anim', badge: activeArmature.animations.length, icon: <Activity className="w-3.5 h-3.5" /> },
+            ]}
+          >
 
           {/* BONES SUB-TAB */}
           {subTab === 'bones' && (
@@ -722,6 +713,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
               )}
             </div>
           )}
+          </Tabs>
         </>
       )}
     </div>
