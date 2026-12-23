@@ -19,6 +19,82 @@ export interface MirrorEvalResult {
   faceOrigins: Map<number, MirrorFaceOrigin>;
 }
 
+export type MirrorQuat = [number, number, number, number]; // [x, y, z, w]
+
+const IDENTITY_QUAT: MirrorQuat = [0, 0, 0, 1];
+const IDENTITY_SCALE: Vec3 = [1, 1, 1];
+
+export function normalizeQuat(q: MirrorQuat): MirrorQuat {
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (len < 1e-8) return [0, 0, 0, 1];
+  return [q[0] / len, q[1] / len, q[2] / len, q[3] / len];
+}
+
+export function getMirrorLocalRotation(config: MirrorConfig): MirrorQuat {
+  return config.localRotation ? normalizeQuat(config.localRotation) : IDENTITY_QUAT;
+}
+
+export function getMirrorLocalScale(config: MirrorConfig): Vec3 {
+  if (!config.localScale) return IDENTITY_SCALE;
+  return [
+    Math.max(1e-4, Math.abs(config.localScale[0]) || 1),
+    Math.max(1e-4, Math.abs(config.localScale[1]) || 1),
+    Math.max(1e-4, Math.abs(config.localScale[2]) || 1),
+  ];
+}
+
+function hasCustomMirrorBasis(config: MirrorConfig): boolean {
+  const q = config.localRotation;
+  const s = config.localScale;
+  const hasRot = Boolean(
+    q && (Math.abs(q[0]) > 1e-6 || Math.abs(q[1]) > 1e-6 || Math.abs(q[2]) > 1e-6 || Math.abs(q[3] - 1) > 1e-6)
+  );
+  const hasScale = Boolean(
+    s && (Math.abs(s[0] - 1) > 1e-6 || Math.abs(s[1] - 1) > 1e-6 || Math.abs(s[2] - 1) > 1e-6)
+  );
+  return hasRot || hasScale;
+}
+
+export function rotateVecByQuat(v: Vec3, q: MirrorQuat): Vec3 {
+  const [vx, vy, vz] = v;
+  const [qx, qy, qz, qw] = q;
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  return [
+    vx + qw * tx + (qy * tz - qz * ty),
+    vy + qw * ty + (qz * tx - qx * tz),
+    vz + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+export function invRotateVecByQuat(v: Vec3, q: MirrorQuat): Vec3 {
+  return rotateVecByQuat(v, [-q[0], -q[1], -q[2], q[3]]);
+}
+
+export function worldToMirrorLocal(p: Vec3, origin: Vec3, config: MirrorConfig): Vec3 {
+  const q = getMirrorLocalRotation(config);
+  const s = getMirrorLocalScale(config);
+  const rel: Vec3 = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+  const r = invRotateVecByQuat(rel, q);
+  return [r[0] / s[0], r[1] / s[1], r[2] / s[2]];
+}
+
+export function mirrorLocalToWorld(lp: Vec3, origin: Vec3, config: MirrorConfig): Vec3 {
+  const q = getMirrorLocalRotation(config);
+  const s = getMirrorLocalScale(config);
+  const scaled: Vec3 = [lp[0] * s[0], lp[1] * s[1], lp[2] * s[2]];
+  const r = rotateVecByQuat(scaled, q);
+  return [origin[0] + r[0], origin[1] + r[1], origin[2] + r[2]];
+}
+
+export function worldDeltaToMirrorLocalDelta(delta: Vec3, config: MirrorConfig): Vec3 {
+  const q = getMirrorLocalRotation(config);
+  const s = getMirrorLocalScale(config);
+  const r = invRotateVecByQuat(delta, q);
+  return [r[0] / s[0], r[1] / s[1], r[2] / s[2]];
+}
+
 export function getMirrorOffsets(config: MirrorConfig): Vec3 {
   return [config.offsetX ?? 0, config.offsetY ?? 0, config.offsetZ ?? 0];
 }
@@ -27,11 +103,11 @@ export function getMirrorWorldOffsets(
   config: MirrorConfig,
   origin: Vec3 = [0, 0, 0]
 ): Vec3 {
-  return [
-    origin[0] + (config.offsetX ?? 0),
-    origin[1] + (config.offsetY ?? 0),
-    origin[2] + (config.offsetZ ?? 0),
-  ];
+  const localOff = getMirrorOffsets(config);
+  if (!hasCustomMirrorBasis(config)) {
+    return [origin[0] + localOff[0], origin[1] + localOff[1], origin[2] + localOff[2]];
+  }
+  return mirrorLocalToWorld(localOff, origin, config);
 }
 
 export function clampVertexMirrorCrossing(
@@ -43,29 +119,34 @@ export function clampVertexMirrorCrossing(
   if (!config.enabled || config.preventCrossing === false) {
     return nextPos;
   }
-  const out: Vec3 = [nextPos[0], nextPos[1], nextPos[2]];
-  const [offX, offY, offZ] = getMirrorWorldOffsets(config, origin);
+  const useLocal = hasCustomMirrorBasis(config);
+  const bPos = useLocal ? worldToMirrorLocal(beforePos, origin, config) : beforePos;
+  const nPos = useLocal ? worldToMirrorLocal(nextPos, origin, config) : nextPos;
+  const out: Vec3 = [nPos[0], nPos[1], nPos[2]];
+  const [offX, offY, offZ] = useLocal
+    ? getMirrorOffsets(config)
+    : getMirrorWorldOffsets(config, origin);
   const eps = 1e-4;
 
   if (config.axisX) {
     out[0] =
-      beforePos[0] >= offX - eps
+      bPos[0] >= offX - eps
         ? Math.max(offX, out[0])
         : Math.min(offX, out[0]);
   }
   if (config.axisY) {
     out[1] =
-      beforePos[1] >= offY - eps
+      bPos[1] >= offY - eps
         ? Math.max(offY, out[1])
         : Math.min(offY, out[1]);
   }
   if (config.axisZ) {
     out[2] =
-      beforePos[2] >= offZ - eps
+      bPos[2] >= offZ - eps
         ? Math.max(offZ, out[2])
         : Math.min(offZ, out[2]);
   }
-  return out;
+  return useLocal ? mirrorLocalToWorld(out, origin, config) : out;
 }
 
 function flipSign(sign: MirrorSign, axis: 0 | 1 | 2): MirrorSign {
@@ -372,10 +453,27 @@ export function applyMirrorModifierWithOrigins(
     return state;
   }
 
-  const [offX, offY, offZ] = getMirrorWorldOffsets(config, origin);
+  const useLocal = hasCustomMirrorBasis(config);
+  if (useLocal) {
+    state.mesh.vertices = state.mesh.vertices.map((v) => ({
+      ...v,
+      pos: worldToMirrorLocal(v.pos, origin, config),
+    }));
+  }
+
+  const [offX, offY, offZ] = useLocal
+    ? getMirrorOffsets(config)
+    : getMirrorWorldOffsets(config, origin);
   if (config.axisX) state = mirrorAcrossAxis(state, 0, offX, config);
   if (config.axisY) state = mirrorAcrossAxis(state, 1, offY, config);
   if (config.axisZ) state = mirrorAcrossAxis(state, 2, offZ, config);
+
+  if (useLocal) {
+    state.mesh.vertices = state.mesh.vertices.map((v) => ({
+      ...v,
+      pos: mirrorLocalToWorld(v.pos, origin, config),
+    }));
+  }
   return state;
 }
 

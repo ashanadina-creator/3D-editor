@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  Link2,
   Puzzle,
   Trash2,
 } from 'lucide-react';
@@ -16,6 +17,8 @@ import {
   buildCollectionTreeRows,
   buildObjectTreeRows,
   getDescendantObjectIds,
+  getObjectCollectionIds,
+  isObjectInCollection,
   wouldCreateCollectionCycle,
 } from '../engine/sceneTree';
 import { getAddonLabel, isAddonEnabled } from '../addons/registry';
@@ -33,6 +36,8 @@ interface CollectionTreeViewProps {
   onDeleteObject: (id: string) => void;
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
+  onToggleObjectCollection: (objectId: string, collectionId: string) => void;
+  onToggleObjectMultiCollection: (objectId: string) => void;
   onCreateCollection: (name: string, parentCollectionId?: string) => void;
   onToggleCollectionVisibility: (collectionId: string) => void;
   onToggleCollectionCollapsed: (collectionId: string) => void;
@@ -50,6 +55,8 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   onDeleteObject,
   onSetObjectParent,
   onMoveObjectToCollection,
+  onToggleObjectCollection,
+  onToggleObjectMultiCollection,
   onCreateCollection,
   onToggleCollectionVisibility,
   onToggleCollectionCollapsed,
@@ -69,13 +76,17 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
     [collections]
   );
 
-  // Root objects (no collection or pointing to a deleted collection)
+  // Root objects (no valid collection assigned)
   const ungroupedObjects = useMemo(
-    () => objects.filter((o) => !o.collectionId || !collectionById.has(o.collectionId)),
+    () =>
+      objects.filter(
+        (o) => !getObjectCollectionIds(o).some((cid) => collectionById.has(cid))
+      ),
     [objects, collectionById]
   );
 
   const renderObjectRow = (
+    containerKey: string,
     obj: SceneObject,
     depth: number,
     hasChildren: boolean,
@@ -85,21 +96,28 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
     const ownerAddonId = resolveObjectAddonId(obj);
     const ownerAddonEnabled = isAddonEnabled(addonsState, ownerAddonId);
     const showControls = expandedObjControlsId === obj.id;
+    const isMarkedMulti = Boolean(obj.allowMultiCollection);
+    const objColIds = getObjectCollectionIds(obj).filter((cid) => collectionById.has(cid));
+    const isLinkedMultiple = objColIds.length > 1;
     const invalidParentIds = getDescendantObjectIds(objects, obj.id);
     invalidParentIds.add(obj.id);
     const parentObj = obj.parentId ? objects.find((o) => o.id === obj.parentId) : undefined;
     const indentPx = Math.min(4, depth) * 14;
 
+    const rowSurfaceClass = isMarkedMulti
+      ? isSel
+        ? 'bg-cyan-500/20 border-cyan-300/75 ring-1 ring-amber-400/50'
+        : 'bg-cyan-950/65 border-cyan-400/45 hover:border-cyan-300/70'
+      : isSel
+        ? 'bg-amber-500/15 border-amber-500/45'
+        : 'bg-[#222630] border-white/10 hover:border-white/20';
+
     return (
-      <div key={obj.id} className="space-y-1">
+      <div key={`${containerKey}:${obj.id}`} className="space-y-1">
         <div
           className={`rounded-xl border flex items-center justify-between gap-1.5 transition-colors ${
             compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
-          } ${
-            isSel
-              ? 'bg-amber-500/15 border-amber-500/45'
-              : 'bg-[#222630] border-white/10 hover:border-white/20'
-          } ${isChildOfHidden ? 'opacity-60' : ''}`}
+          } ${rowSurfaceClass} ${isChildOfHidden ? 'opacity-60' : ''}`}
           style={{ marginLeft: indentPx }}
         >
           <button
@@ -141,6 +159,14 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 <Puzzle className="w-2.5 h-2.5" />
               </span>
             )}
+            {isLinkedMultiple && (
+              <span
+                title={`Tertaut di ${objColIds.length} folder collection (bukan duplikasi)`}
+                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-cyan-400/45 bg-cyan-500/20 text-cyan-200 font-mono-num"
+              >
+                {objColIds.length}F
+              </span>
+            )}
             <span className="text-[10px] text-slate-400 font-mono-num shrink-0 hidden sm:inline">
               {obj.mesh.vertices.length}v
             </span>
@@ -162,6 +188,28 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
               }`}
             >
               <GitBranch className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleObjectMultiCollection(obj.id)}
+              aria-label={
+                isMarkedMulti
+                  ? `Matikan multi-collection untuk ${obj.name}`
+                  : `Mark ${obj.name} agar bisa dikoleksi ke banyak folder`
+              }
+              aria-pressed={isMarkedMulti}
+              title={
+                isMarkedMulti
+                  ? 'Opt-In aktif: objek bisa ditautkan ke banyak folder (checkbox)'
+                  : 'Mark Opt-In: izinkan objek ditautkan ke banyak folder (bukan duplikasi)'
+              }
+              className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
+                isMarkedMulti
+                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                  : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -209,23 +257,63 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                   ))}
               </select>
             </label>
-            <label className="flex items-center gap-1.5 text-[10px] text-slate-400 min-w-0">
-              <span className="shrink-0 w-14">Collection</span>
-              <select
-                value={obj.collectionId && collectionById.has(obj.collectionId) ? obj.collectionId : ''}
-                onChange={(e) =>
-                  onMoveObjectToCollection(obj.id, e.target.value || undefined)
-                }
-                className="min-w-0 flex-1 h-7 px-1.5 rounded bg-[#0f131a] border border-white/10 text-[10px] text-slate-100"
-              >
-                <option value="">Scene Root</option>
-                {collections.map((col) => (
-                  <option key={col.id} value={col.id}>
-                    {col.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {isMarkedMulti ? (
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="text-cyan-300 font-semibold">Collection (Multi-link)</span>
+                  <span className="text-slate-400 font-mono-num">
+                    {objColIds.length === 0 ? 'Scene Root' : `${objColIds.length} folder`}
+                  </span>
+                </div>
+                {collections.length === 0 ? (
+                  <div className="text-[10px] text-slate-500 italic">
+                    Belum ada folder collection.
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {collections.map((col) => {
+                      const checked = objColIds.includes(col.id);
+                      return (
+                        <label
+                          key={col.id}
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] cursor-pointer select-none transition-colors ${
+                            checked
+                              ? 'bg-cyan-500/20 border-cyan-400/55 text-cyan-100'
+                              : 'bg-[#0f131a] border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => onToggleObjectCollection(obj.id, col.id)}
+                            className="w-3 h-3 accent-cyan-400 rounded"
+                          />
+                          <span className="truncate max-w-[120px]">{col.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <label className="flex items-center gap-1.5 text-[10px] text-slate-400 min-w-0">
+                <span className="shrink-0 w-14">Collection</span>
+                <select
+                  value={objColIds[0] ?? ''}
+                  onChange={(e) =>
+                    onMoveObjectToCollection(obj.id, e.target.value || undefined)
+                  }
+                  className="min-w-0 flex-1 h-7 px-1.5 rounded bg-[#0f131a] border border-white/10 text-[10px] text-slate-100"
+                >
+                  <option value="">Scene Root</option>
+                  {collections.map((col) => (
+                    <option key={col.id} value={col.id}>
+                      {col.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
         )}
       </div>
@@ -291,7 +379,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
       {/* Collection folders + their object trees */}
       <div className={`space-y-1.5 ${compact ? 'max-h-52 overflow-y-auto overscroll-contain pr-0.5' : ''}`}>
         {collectionRows.map(({ collection, depth }) => {
-          const members = objects.filter((o) => o.collectionId === collection.id);
+          const members = objects.filter((o) => isObjectInCollection(o, collection.id));
           const rows = buildObjectTreeRows(members);
           const colHidden = !collection.visible;
           const validColParent = !wouldCreateCollectionCycle(
@@ -363,7 +451,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                     </div>
                   ) : (
                     rows.map(({ object, depth: objDepth, hasChildren }) =>
-                      renderObjectRow(object, objDepth, hasChildren, colHidden)
+                      renderObjectRow(collection.id, object, objDepth, hasChildren, colHidden)
                     )
                   )}
                 </div>
@@ -381,7 +469,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
               </div>
             )}
             {buildObjectTreeRows(ungroupedObjects).map(({ object, depth, hasChildren }) =>
-              renderObjectRow(object, depth, hasChildren, false)
+              renderObjectRow('root', object, depth, hasChildren, false)
             )}
           </div>
         )}

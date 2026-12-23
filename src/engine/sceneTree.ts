@@ -59,23 +59,72 @@ export function wouldCreateCollectionCycle(
   return false;
 }
 
-/** Checks object visibility including parent object chain and owning collection chain. */
+/** Returns the deduplicated list of collection IDs this object belongs to. */
+export function getObjectCollectionIds(obj: SceneObject): string[] {
+  if (obj.collectionIds && obj.collectionIds.length > 0) {
+    return Array.from(new Set(obj.collectionIds.filter(Boolean)));
+  }
+  return obj.collectionId ? [obj.collectionId] : [];
+}
+
+/** Returns true if the object belongs to the given collection ID. */
+export function isObjectInCollection(obj: SceneObject, collectionId: string): boolean {
+  return getObjectCollectionIds(obj).includes(collectionId);
+}
+
+/** Returns a new SceneObject with collectionIds and primary collectionId kept in sync. */
+export function setObjectCollections(
+  obj: SceneObject,
+  collectionIds: string[]
+): SceneObject {
+  const unique = Array.from(new Set(collectionIds.filter(Boolean)));
+  return {
+    ...obj,
+    collectionId: unique[0],
+    collectionIds: unique.length > 0 ? unique : undefined,
+  };
+}
+
+/** Toggles membership of an object in a single collection folder without duplicating the object. */
+export function toggleObjectCollection(
+  obj: SceneObject,
+  collectionId: string
+): SceneObject {
+  const current = getObjectCollectionIds(obj);
+  const next = current.includes(collectionId)
+    ? current.filter((id) => id !== collectionId)
+    : [...current, collectionId];
+  return setObjectCollections(obj, next);
+}
+
+function isCollectionChainVisible(
+  collectionId: string,
+  collectionsById: Map<string, SceneCollection>
+): boolean {
+  let colId: string | undefined = collectionId;
+  const seenCols = new Set<string>();
+  while (colId && !seenCols.has(colId)) {
+    seenCols.add(colId);
+    const col = collectionsById.get(colId);
+    if (!col) break;
+    if (!col.visible) return false;
+    colId = col.parentCollectionId;
+  }
+  return true;
+}
+
+/** Checks object visibility including parent object chain and owning collection chain(s). */
 export function isObjectEffectivelyVisible(
   obj: SceneObject,
   objectsById: Map<string, SceneObject>,
   collectionsById?: Map<string, SceneCollection>
 ): boolean {
   if (!obj.visible) return false;
-  // Walk collection chain
-  if (collectionsById && obj.collectionId) {
-    let colId: string | undefined = obj.collectionId;
-    const seenCols = new Set<string>();
-    while (colId && !seenCols.has(colId)) {
-      seenCols.add(colId);
-      const col = collectionsById.get(colId);
-      if (!col) break;
-      if (!col.visible) return false;
-      colId = col.parentCollectionId;
+  // Walk collection chain(s): if linked to multiple collections, visible when at least one valid collection is visible.
+  if (collectionsById) {
+    const colIds = getObjectCollectionIds(obj).filter((id) => collectionsById.has(id));
+    if (colIds.length > 0 && !colIds.some((id) => isCollectionChainVisible(id, collectionsById))) {
+      return false;
     }
   }
   // Walk parent object chain

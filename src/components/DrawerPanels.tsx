@@ -110,6 +110,8 @@ interface DrawerPanelsProps {
   collections: SceneCollection[];
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
+  onToggleObjectCollection: (objectId: string, collectionId: string) => void;
+  onToggleObjectMultiCollection: (objectId: string) => void;
   onCreateCollection: (name: string, parentCollectionId?: string) => void;
   onToggleCollectionVisibility: (collectionId: string) => void;
   onToggleCollectionCollapsed: (collectionId: string) => void;
@@ -245,6 +247,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   collections,
   onSetObjectParent,
   onMoveObjectToCollection,
+  onToggleObjectCollection,
+  onToggleObjectMultiCollection,
   onCreateCollection,
   onToggleCollectionVisibility,
   onToggleCollectionCollapsed,
@@ -1606,6 +1610,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             onDeleteObject={onDeleteObject}
             onSetObjectParent={onSetObjectParent}
             onMoveObjectToCollection={onMoveObjectToCollection}
+            onToggleObjectCollection={onToggleObjectCollection}
+            onToggleObjectMultiCollection={onToggleObjectMultiCollection}
             onCreateCollection={onCreateCollection}
             onToggleCollectionVisibility={onToggleCollectionVisibility}
             onToggleCollectionCollapsed={onToggleCollectionCollapsed}

@@ -6,12 +6,16 @@ import {
   Brush,
   ChevronDown,
   ChevronUp,
+  Copy,
   Film,
+  FlipHorizontal2,
   Folder,
   GitBranch,
   GitCompareArrows,
+  HelpCircle,
   Image,
   Layers,
+  MoreHorizontal,
   Palette,
   Maximize2,
   MousePointer,
@@ -20,6 +24,7 @@ import {
   Plus,
   Puzzle,
   RotateCw,
+  Route,
   Scissors,
   Settings,
   SquareDashedMousePointer,
@@ -49,14 +54,16 @@ import {
   TransformMode,
   VertexDisplaySettings,
   VertexGroup,
+  VertexGroupCollection,
 } from '../engine/types';
 import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
 import { CollectionTreeView } from './CollectionTreeView';
+import { VertexGroupsPanel } from './VertexGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
 
-export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete';
+export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -75,6 +82,8 @@ interface BottomDockProps {
   onOpenMaterialWorkspace: () => void;
   geometryWorkspaceOpen?: boolean;
   onOpenGeometryWorkspace?: () => void;
+  helpOpen?: boolean;
+  onOpenHelp?: () => void;
   activeModifierCount: number;
   armatureCount: number;
   animTrackCount: number;
@@ -100,12 +109,25 @@ interface BottomDockProps {
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
   vertexDisplay: VertexDisplaySettings;
   vertexGroups: VertexGroup[];
+  vertexGroupCollections: VertexGroupCollection[];
+  activeVertexGroupCollectionId: string | undefined;
   vertexGroupNewVertexTarget: string;
   onVertexGroupNewVertexTargetChange: (targetId: string) => void;
+  onActiveVertexGroupCollectionChange: (collectionId: string | undefined) => void;
+  onCreateVertexGroupCollection: (name: string, parentCollectionId?: string) => void;
+  onToggleVertexGroupCollectionCollapsed: (collectionId: string) => void;
+  onDeleteVertexGroupCollection: (collectionId: string) => void;
+  onMoveVertexGroupToCollection: (groupId: string, collectionId: string | undefined) => void;
   selectedVertexCount: number;
-  onCreateVertexGroup: (name: string, parentGroupId?: string) => void;
+  selectedEdgeCount: number;
+  selectedFaceCount: number;
+  onFlipActiveObject: (axis: 'x' | 'y' | 'z', mode: 'flip' | 'mirrorCopy') => void;
+  onDuplicateActiveObject: () => void;
+  onDuplicateComponents: (kind: 'face' | 'edge' | 'vertex') => void;
+  onCreateVertexGroup: (name: string, parentGroupId?: string, collectionId?: string) => void;
   onToggleVertexGroupVisibility: (groupId: string) => void;
   onToggleVertexGroupLock: (groupId: string) => void;
+  onToggleVertexGroupExclusive: (groupId: string) => void;
   onAssignSelectedToGroup: (groupId: string) => void;
   objects: SceneObject[];
   collections: SceneCollection[];
@@ -116,6 +138,8 @@ interface BottomDockProps {
   onDeleteObjectById: (id: string) => void;
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
+  onToggleObjectCollection: (objectId: string, collectionId: string) => void;
+  onToggleObjectMultiCollection: (objectId: string) => void;
   onCreateCollection: (name: string, parentCollectionId?: string) => void;
   onToggleCollectionVisibility: (collectionId: string) => void;
   onToggleCollectionCollapsed: (collectionId: string) => void;
@@ -178,6 +202,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onOpenMaterialWorkspace,
   geometryWorkspaceOpen = false,
   onOpenGeometryWorkspace,
+  helpOpen = false,
+  onOpenHelp,
   activeModifierCount,
   armatureCount,
   animTrackCount,
@@ -213,12 +239,25 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateProportionalEditing,
   vertexDisplay,
   vertexGroups,
+  vertexGroupCollections,
+  activeVertexGroupCollectionId,
   vertexGroupNewVertexTarget,
   onVertexGroupNewVertexTargetChange,
+  onActiveVertexGroupCollectionChange,
+  onCreateVertexGroupCollection,
+  onToggleVertexGroupCollectionCollapsed,
+  onDeleteVertexGroupCollection,
+  onMoveVertexGroupToCollection,
   selectedVertexCount,
+  selectedEdgeCount,
+  selectedFaceCount,
+  onFlipActiveObject,
+  onDuplicateActiveObject,
+  onDuplicateComponents,
   onCreateVertexGroup,
   onToggleVertexGroupVisibility,
   onToggleVertexGroupLock,
+  onToggleVertexGroupExclusive,
   onAssignSelectedToGroup,
   objects,
   collections,
@@ -229,6 +268,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onDeleteObjectById,
   onSetObjectParent,
   onMoveObjectToCollection,
+  onToggleObjectCollection,
+  onToggleObjectMultiCollection,
   onCreateCollection,
   onToggleCollectionVisibility,
   onToggleCollectionCollapsed,
@@ -267,8 +308,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   children,
 }) => {
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups'>('collections');
-  const [newGroupName, setNewGroupName] = useState('Group');
-  const [assignGroupId, setAssignGroupId] = useState('default');
   const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode === 'vertex';
   const effectiveCollectionSubTab =
     canShowVertexGroupSubTab && collectionSubTab === 'vertexGroups'
@@ -389,11 +428,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {([
                 { id: 'single', label: 'Satu-satu', icon: <MousePointer className="w-4 h-4" /> },
                 { id: 'rectangle', label: 'Rectangle', icon: <SquareDashedMousePointer className="w-4 h-4" /> },
                 { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                { id: 'shortestPath', label: 'Shortest Path', icon: <Route className="w-4 h-4" /> },
               ] as { id: SelectionToolMode; label: string; icon: React.ReactNode }[]).map((mode) => (
                 <button
                   key={mode.id}
@@ -407,10 +447,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   }`}
                 >
                   {mode.icon}
-                  {mode.label}
+                  <span className="truncate">{mode.label}</span>
                 </button>
               ))}
             </div>
+            {selectionToolMode === 'shortestPath' && (
+              <p className="text-[11px] text-sky-300/90 px-1">
+                Shortest Path aktif: ketuk titik awal, lalu ketuk titik tujuan untuk memilih jalur terpendek.
+              </p>
+            )}
             <button
               type="button"
               onClick={onSelectEdgeRing}
@@ -578,6 +623,125 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             </div>
             <p className="text-[10px] text-slate-400">Dissolve mempertahankan permukaan mesh; Brush menghapus elemen yang tersapu.</p>
+          </div>
+        </div>
+      )}
+
+      {openToolSettings === 'more' && !activeDrawer && !paintEnabled && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-cyan-500/40">
+          <div className="max-w-3xl mx-auto space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-cyan-300">
+                Lainnya · Flip / Mirror & Duplicate
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenToolSettings(null)}
+                aria-label="Tutup panel Lainnya"
+                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                <FlipHorizontal2 className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Flip / Mirror Object</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['x', 'y', 'z'] as const).map((axis) => (
+                  <button
+                    key={`flip-${axis}`}
+                    type="button"
+                    disabled={!canDeleteObject}
+                    onClick={() => onFlipActiveObject(axis, 'flip')}
+                    className="min-h-[40px] px-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-35 text-cyan-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                    Flip {axis.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['x', 'y', 'z'] as const).map((axis) => (
+                  <button
+                    key={`mirror-copy-${axis}`}
+                    type="button"
+                    disabled={!canDeleteObject}
+                    onClick={() => {
+                      onFlipActiveObject(axis, 'mirrorCopy');
+                      onOpenToolSettings(null);
+                    }}
+                    className="min-h-[40px] px-2 rounded-lg border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-35 text-sky-200 text-[11px] font-semibold flex items-center justify-center gap-1"
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>Salin {axis.toUpperCase()}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="border-t border-white/10 pt-2 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                <Copy className="w-3.5 h-3.5 text-amber-400" />
+                <span>Duplicate</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!canDeleteObject}
+                  onClick={() => {
+                    onDuplicateActiveObject();
+                    onOpenToolSettings(null);
+                  }}
+                  className="min-h-[42px] px-2.5 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-35 text-amber-200 text-xs font-semibold flex flex-col items-center justify-center gap-0.5"
+                >
+                  <span className="flex items-center gap-1">
+                    <Box className="w-3.5 h-3.5" /> Object
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canDeleteObject || selectedFaceCount === 0}
+                  onClick={() => {
+                    onDuplicateComponents('face');
+                    onOpenToolSettings(null);
+                  }}
+                  className="min-h-[42px] px-2.5 rounded-lg border border-white/10 bg-[#262b38] hover:bg-[#303746] disabled:opacity-35 text-slate-200 text-xs font-semibold flex flex-col items-center justify-center gap-0.5"
+                >
+                  <span>Face</span>
+                  <span className="text-[10px] text-slate-400 font-mono-num">{selectedFaceCount} dipilih</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canDeleteObject || selectedEdgeCount === 0}
+                  onClick={() => {
+                    onDuplicateComponents('edge');
+                    onOpenToolSettings(null);
+                  }}
+                  className="min-h-[42px] px-2.5 rounded-lg border border-white/10 bg-[#262b38] hover:bg-[#303746] disabled:opacity-35 text-slate-200 text-xs font-semibold flex flex-col items-center justify-center gap-0.5"
+                >
+                  <span>Edge</span>
+                  <span className="text-[10px] text-slate-400 font-mono-num">{selectedEdgeCount} dipilih</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canDeleteObject || selectedVertexCount === 0}
+                  onClick={() => {
+                    onDuplicateComponents('vertex');
+                    onOpenToolSettings(null);
+                  }}
+                  className="min-h-[42px] px-2.5 rounded-lg border border-white/10 bg-[#262b38] hover:bg-[#303746] disabled:opacity-35 text-slate-200 text-xs font-semibold flex flex-col items-center justify-center gap-0.5"
+                >
+                  <span>Vert</span>
+                  <span className="text-[10px] text-slate-400 font-mono-num">{selectedVertexCount} dipilih</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Flip membalik arah normal otomatis. Duplicate Face/Edge/Vert mengaktifkan Geser agar langsung bisa dipindahkan.
+              </p>
+            </div>
           </div>
         </div>
       )}
@@ -1170,6 +1334,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 onDeleteObject={onDeleteObjectById}
                 onSetObjectParent={onSetObjectParent}
                 onMoveObjectToCollection={onMoveObjectToCollection}
+                onToggleObjectCollection={onToggleObjectCollection}
+                onToggleObjectMultiCollection={onToggleObjectMultiCollection}
                 onCreateCollection={onCreateCollection}
                 onToggleCollectionVisibility={onToggleCollectionVisibility}
                 onToggleCollectionCollapsed={onToggleCollectionCollapsed}
@@ -1194,27 +1360,24 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     {Math.round(vertexDisplay.size * 100)}%
                   </span>
                 </label>
-                <div className="border-t border-white/10 pt-2 space-y-2">
-                  <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-200">Vertex Groups</span><span className="text-[10px] text-slate-400">{selectedVertexCount} vertex dipilih</span></div>
-                  <div className="flex gap-2">
-                    <input value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} placeholder="Nama group" className="min-w-0 flex-1 h-9 px-3 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-100" />
-                    <button type="button" disabled={!newGroupName.trim()} onClick={() => { onCreateVertexGroup(newGroupName.trim(), vertexGroupNewVertexTarget === '__auto__' ? undefined : vertexGroupNewVertexTarget || undefined); setNewGroupName(''); }} className="min-h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold disabled:opacity-40">Buat + Assign</button>
-                  </div>
-                  <label className="flex items-center gap-2 text-[11px] text-slate-400"><span className="shrink-0">Masukkan ke</span><select value={vertexGroupNewVertexTarget} onChange={(e) => onVertexGroupNewVertexTargetChange(e.target.value)} className="min-w-0 flex-1 h-8 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200"><option value="__auto__">Otomatis</option><option value="">Tanpa induk</option>{vertexGroups.filter((group) => !group.isDefault).map((group) => <option key={group.id} value={group.id} disabled={Boolean(group.locked)}>{group.name}{group.locked ? " · terkunci" : ""}</option>)}</select></label>
-                  <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain">
-                    {vertexGroups.map((group) => <div key={group.id} className="flex items-center gap-2 rounded-lg bg-[#11151d] px-2 py-1.5">
-                      <button type="button" onClick={() => onToggleVertexGroupVisibility(group.id)} aria-label={group.hidden ? 'Tampilkan ' + group.name : 'Sembunyikan ' + group.name} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.hidden ? 'bg-slate-700 text-slate-400' : 'bg-amber-500/15 text-amber-300'}`}><span className="text-sm">{group.hidden ? '◌' : '◉'}</span></button>
-                      <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{group.parentGroupId ? '↳ ' : ''}{group.name}{group.isDefault ? ' · otomatis' : ''}</span>
-                      {!group.isDefault && <span className="text-[10px] text-slate-500">{group.vertexIds.length} vtx</span>}
-                      <button type="button" onClick={() => onToggleVertexGroupLock(group.id)} aria-label={group.locked ? 'Buka kunci ' + group.name : 'Kunci ' + group.name} aria-pressed={Boolean(group.locked)} title={group.locked ? 'Buka kunci group' : 'Kunci group agar anggotanya tidak berubah'} className={`w-8 h-8 rounded-md flex items-center justify-center ${group.locked ? 'bg-orange-500/20 text-orange-300' : 'bg-white/5 text-slate-500'}`}>{group.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}</button>
-                    </div>)}
-                  </div>
-                  <div className="flex gap-2">
-                    <select value={assignGroupId} onChange={(e) => setAssignGroupId(e.target.value)} aria-label="Group untuk seleksi terpilih" className="min-w-0 flex-1 h-9 px-2 rounded-lg bg-[#11151d] border border-white/10 text-xs text-slate-200">{vertexGroups.map((group) => <option key={group.id} value={group.id} disabled={Boolean(group.locked)}>{group.name}{group.locked ? " · terkunci" : ""}</option>)}</select>
-                    <button type="button" disabled={selectedVertexCount === 0 || !vertexGroups.some((group) => group.id === assignGroupId) || Boolean(vertexGroups.find((group) => group.id === assignGroupId)?.locked)} onClick={() => onAssignSelectedToGroup(assignGroupId)} className="min-h-9 px-3 rounded-lg bg-[#303746] text-xs font-semibold text-slate-100 disabled:opacity-40">Pindahkan Seleksi</button>
-                  </div>
-                  <p className="text-[10px] text-slate-500">Vertex baru mengikuti group terdekat saat Otomatis dipilih.</p>
-                </div>
+                <VertexGroupsPanel
+                  vertexGroups={vertexGroups}
+                  vertexGroupCollections={vertexGroupCollections}
+                  activeCollectionId={activeVertexGroupCollectionId}
+                  vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
+                  selectedVertexCount={selectedVertexCount}
+                  onActiveCollectionChange={onActiveVertexGroupCollectionChange}
+                  onCreateCollection={onCreateVertexGroupCollection}
+                  onToggleCollectionCollapsed={onToggleVertexGroupCollectionCollapsed}
+                  onDeleteCollection={onDeleteVertexGroupCollection}
+                  onMoveGroupToCollection={onMoveVertexGroupToCollection}
+                  onVertexGroupNewVertexTargetChange={onVertexGroupNewVertexTargetChange}
+                  onCreateVertexGroup={onCreateVertexGroup}
+                  onToggleVertexGroupVisibility={onToggleVertexGroupVisibility}
+                  onToggleVertexGroupLock={onToggleVertexGroupLock}
+                  onToggleVertexGroupExclusive={onToggleVertexGroupExclusive}
+                  onAssignSelectedToGroup={onAssignSelectedToGroup}
+                />
               </div>
             )}
           </div>
@@ -1407,6 +1570,22 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             </>
           )}
+
+          <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+          <button
+            type="button"
+            title="Lainnya: Flip / Mirror & Duplicate"
+            aria-pressed={openToolSettings === 'more'}
+            onClick={() => onOpenToolSettings(openToolSettings === 'more' ? null : 'more')}
+            className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              openToolSettings === 'more'
+                ? 'bg-cyan-400 text-slate-950 font-semibold'
+                : 'bg-[#222630] hover:bg-[#2a2f3b] text-cyan-200'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Lainnya</span>
+          </button>
         </div>
 
         {/* Drawer Tab Row */}
@@ -1457,12 +1636,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   icon: <Folder className="w-3.5 h-3.5 shrink-0" />,
                 },
                 { id: 'settings', label: 'Setting', icon: <Settings className="w-3.5 h-3.5 shrink-0" /> },
-              ] as { id: DrawerTab | 'vertex' | 'geonodes'; label: string; icon: React.ReactNode }[]
+                { id: 'help', label: 'Help', icon: <HelpCircle className="w-3.5 h-3.5 shrink-0" /> },
+              ] as { id: DrawerTab | 'vertex' | 'geonodes' | 'help'; label: string; icon: React.ReactNode }[]
             ).map((tab) => {
               const isOpen = tab.id === 'vertex'
                 ? openToolSettings === 'vertex'
                 : tab.id === 'geonodes'
                 ? geometryWorkspaceOpen
+                : tab.id === 'help'
+                ? helpOpen
                 : activeDrawer === tab.id || (tab.id === 'material' && materialWorkspaceOpen);
               return (
                 <button
@@ -1476,6 +1658,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       onOpenMaterialWorkspace();
                     } else if (tab.id === 'geonodes') {
                       onOpenGeometryWorkspace?.();
+                    } else if (tab.id === 'help') {
+                      onOpenHelp?.();
                     } else {
                       onToggleDrawer(tab.id);
                     }

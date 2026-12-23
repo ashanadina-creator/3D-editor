@@ -1,4 +1,14 @@
 import { MeshData, MeshFace, MeshVertex, Vec3 } from '../../engine/types';
+import {
+  clamp01,
+  fbm2D,
+  hexToRgb,
+  lerp,
+  mixRgb,
+  shadeRgb,
+  smoothstep,
+  valueNoise2D,
+} from '../../engine/math';
 
 export type TerrainPresetId = 'valley_cliffs' | 'river_gorge' | 'layered_mesa' | 'cliff_wall';
 export type TerrainBrushMode = 'plateau' | 'gorge' | 'cliff' | 'smooth' | 'path' | 'river';
@@ -61,87 +71,6 @@ export const DEFAULT_TERRAIN_PARAMS: TerrainParams = {
   waterColor: '#4da7c9',
 };
 
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0 || 1e-6));
-  return t * t * (3 - 2 * t);
-}
-
-function hash2(ix: number, iy: number, seed: number): number {
-  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
-  n = (n ^ (n >>> 13)) >>> 0;
-  n = Math.imul(n, 1274126177) >>> 0;
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-}
-
-function valueNoise2D(x: number, y: number, seed: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = x - ix;
-  const fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const a = hash2(ix, iy, seed);
-  const b = hash2(ix + 1, iy, seed);
-  const c = hash2(ix, iy + 1, seed);
-  const d = hash2(ix + 1, iy + 1, seed);
-  return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
-}
-
-function fbm2D(x: number, y: number, seed: number, octaves = 3): number {
-  let value = 0;
-  let amp = 0.5;
-  let freq = 1;
-  let norm = 0;
-  for (let i = 0; i < octaves; i++) {
-    value += amp * valueNoise2D(x * freq, y * freq, seed + i * 31);
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.02;
-  }
-  return value / (norm || 1);
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const cleaned = hex.trim().replace('#', '');
-  if (cleaned.length === 3) {
-    const r = parseInt(cleaned[0] + cleaned[0], 16);
-    const g = parseInt(cleaned[1] + cleaned[1], 16);
-    const b = parseInt(cleaned[2] + cleaned[2], 16);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
-  }
-  if (cleaned.length === 6) {
-    const r = parseInt(cleaned.slice(0, 2), 16);
-    const g = parseInt(cleaned.slice(2, 4), 16);
-    const b = parseInt(cleaned.slice(4, 6), 16);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
-  }
-  return [180, 160, 130];
-}
-
-function mixRgb(a: [number, number, number], b: [number, number, number], t: number): [number, number, number] {
-  const k = clamp01(t);
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * k),
-    Math.round(a[1] + (b[1] - a[1]) * k),
-    Math.round(a[2] + (b[2] - a[2]) * k),
-  ];
-}
-
-function shadeRgb(rgb: [number, number, number], factor: number): [number, number, number] {
-  return [
-    Math.max(0, Math.min(255, Math.round(rgb[0] * factor))),
-    Math.max(0, Math.min(255, Math.round(rgb[1] * factor))),
-    Math.max(0, Math.min(255, Math.round(rgb[2] * factor))),
-  ];
-}
 
 /**
  * Generates terraced cliff profiles with flat sunlit grass plateaus and crisp vertical walls.

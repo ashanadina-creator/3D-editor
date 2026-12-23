@@ -8,6 +8,7 @@ import {
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
 import { MaterialNodeEditor } from './components/MaterialNodeEditor';
 import { GeometryNodeEditor } from './components/GeometryNodeEditor';
+import { HelpPanel } from './components/HelpPanel';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
@@ -17,10 +18,14 @@ import {
   deleteSelectionFromMesh,
   dissolveEdgesFromMesh,
   dissolveVerticesFromMesh,
+  duplicateEdgesInMesh,
+  duplicateFacesInMesh,
+  duplicateVerticesInMesh,
   findEdgeRingFromVertices,
   findEdgeRingFromEdges,
   findEdgeLoopFromEdges,
   exportMeshesToOBJ,
+  flipMeshAcrossAxis,
   insertLoopCut,
   performBridgeEdgeLoops,
   startBridgeSession,
@@ -121,6 +126,7 @@ import {
   Vec3,
   VertexDisplaySettings,
   VertexGroup,
+  VertexGroupCollection,
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
@@ -136,7 +142,31 @@ import {
 import { createDefaultMaterialGraph } from './engine/materialGraph';
 import { evaluateShapeKeys } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
-import { autoHealTreeParentLinks, wouldCreateObjectCycle } from './engine/sceneTree';
+import {
+  autoHealTreeParentLinks,
+  getObjectCollectionIds,
+  setObjectCollections,
+  toggleObjectCollection,
+  wouldCreateObjectCycle,
+} from './engine/sceneTree';
+import {
+  cloneMirrorConfig,
+  cloneSceneObject,
+  cloneSceneObjects,
+  createDefaultMirrorConfig,
+  createUniqueId,
+} from './engine/objectCore';
+import {
+  assignNewVerticesToGroups,
+  ensureVertexGroups,
+  getExclusiveVertexIds,
+  getLockedVertexIds,
+  getVertexGroupCollectionKey,
+  moveVerticesToGroupWithinCollection,
+  normalizeVertexGroupCollectionId,
+  protectLockedVertexPositions,
+  pruneDeletedVertexIdsFromGroups,
+} from './engine/vertexGroups';
 import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
@@ -243,23 +273,6 @@ async function saveReferenceImages(images: ReferenceImage[]): Promise<void> {
   });
 }
 
-function createDefaultMirror(): MirrorConfig {
-  return {
-    enabled: false,
-    axisX: true,
-    axisY: false,
-    axisZ: false,
-    mergeCenter: true,
-    mergeThreshold: 0.05,
-    bisect: true,
-    preventCrossing: true,
-    lockMirroredSide: false,
-    offsetX: 0,
-    offsetY: 0,
-    offsetZ: 0,
-  };
-}
-
 function createInitialObjects(): SceneObject[] {
   const cubeMesh = createPrimitiveMesh('cube');
   return [
@@ -273,7 +286,7 @@ function createInitialObjects(): SceneObject[] {
       metalness: 0.1,
       ...createDefaultMaterialGraph('#cbd5e1'),
       opacity: 1,
-      mirror: createDefaultMirror(),
+      mirror: createDefaultMirrorConfig(),
       subdivide: createDefaultSubdivide(),
       smoothMod: createDefaultSmoothModifier(),
       shrinkwrap: createDefaultShrinkwrap(),
@@ -320,132 +333,6 @@ function parseOBJProject(source: string): SceneObject[] {
     };
     return [{ ...template, id: 'obj-' + (groupIndex + 1), name: group.name || 'Object ' + (groupIndex + 1), mesh, origin: computeMeshOrigin(mesh) }];
   });
-}
-
-function getLockedVertexIds(mesh: MeshData, vertexGroups: VertexGroup[] | undefined): Set<number> {
-  const groups = vertexGroups ?? [];
-  const lockedIds = new Set<number>();
-  // Default is implicit: it contains vertices not assigned to any named group.
-  const namedGroups = groups.filter((group) => !group.isDefault);
-  const assignedToNamedGroup = new Set(namedGroups.flatMap((group) => group.vertexIds));
-  groups.filter((group) => group.locked).forEach((group) => {
-    if (group.isDefault) {
-      mesh.vertices.forEach((vertex) => {
-        if (!assignedToNamedGroup.has(vertex.id)) lockedIds.add(vertex.id);
-      });
-    } else {
-      group.vertexIds.forEach((id) => lockedIds.add(id));
-    }
-  });
-  return lockedIds;
-}
-
-function protectLockedVertexPositions(
-  nextMesh: MeshData,
-  previousMesh: MeshData,
-  vertexGroups: VertexGroup[] | undefined
-): MeshData {
-  const lockedIds = getLockedVertexIds(previousMesh, vertexGroups);
-  if (lockedIds.size === 0) return nextMesh;
-  const previousById = new Map(previousMesh.vertices.map((vertex) => [vertex.id, vertex]));
-  return {
-    ...nextMesh,
-    vertices: nextMesh.vertices.map((vertex) => {
-      if (!lockedIds.has(vertex.id)) return vertex;
-      const previous = previousById.get(vertex.id);
-      return previous ? { ...vertex, pos: [...previous.pos] as Vec3 } : vertex;
-    }),
-  };
-}
-
-function assignNewVerticesToNearbyGroups(previous: SceneObject | undefined, next: SceneObject, targetGroupId: string): SceneObject {
-  if (!previous || !previous.vertexGroups?.length) return next;
-  const previousIds = new Set(previous.mesh.vertices.map((vertex) => vertex.id));
-  const added = next.mesh.vertices.filter((vertex) => !previousIds.has(vertex.id));
-  if (added.length === 0) return next;
-
-  const groups = (next.vertexGroups ?? previous.vertexGroups).map((group) => ({ ...group, vertexIds: [...group.vertexIds] }));
-  const explicitTarget = targetGroupId && targetGroupId !== '__auto__'
-    ? groups.find((group) => group.id === targetGroupId && !group.locked)
-    : undefined;
-
-  // Build topology adjacency from the resulting faces. A newly-created vertex
-  // inherits from old vertices sharing a face with it, never from spatial proximity.
-  const oldNeighborsByNewVertex = new Map<number, Set<number>>();
-  const addedIds = new Set(added.map((vertex) => vertex.id));
-  next.mesh.faces.forEach((face) => {
-    const oldIds = face.vertIds.filter((id) => previousIds.has(id));
-    const newIds = face.vertIds.filter((id) => addedIds.has(id));
-    newIds.forEach((newId) => {
-      const neighbors = oldNeighborsByNewVertex.get(newId) ?? new Set<number>();
-      oldIds.forEach((oldId) => neighbors.add(oldId));
-      oldNeighborsByNewVertex.set(newId, neighbors);
-    });
-  });
-
-  added.forEach((vertex) => {
-    if (explicitTarget) {
-      groups.forEach((group) => {
-        if (!group.locked) group.vertexIds = group.vertexIds.filter((id) => id !== vertex.id);
-      });
-      if (!explicitTarget.vertexIds.includes(vertex.id)) explicitTarget.vertexIds.push(vertex.id);
-      return;
-    }
-
-    const neighbors = oldNeighborsByNewVertex.get(vertex.id);
-    if (!neighbors?.size) return; // disconnected vertices remain unassigned; never force Default.
-
-    const votes = new Map<string, number>();
-    groups.filter((group) => !group.locked).forEach((group) => {
-      const count = [...neighbors].filter((id) => group.vertexIds.includes(id)).length;
-      if (count > 0) votes.set(group.id, count);
-    });
-    if (votes.size === 0) return;
-
-    // Majority of connected source vertices wins. Stable group order resolves ties.
-    let bestGroupId: string | null = null;
-    let bestVotes = -1;
-    groups.forEach((group) => {
-      const count = votes.get(group.id) ?? 0;
-      if (count > bestVotes && count > 0) {
-        bestVotes = count;
-        bestGroupId = group.id;
-      }
-    });
-    if (!bestGroupId) return;
-
-    groups.forEach((group) => {
-      if (!group.locked) group.vertexIds = group.vertexIds.filter((id) => id !== vertex.id);
-    });
-    const target = groups.find((group) => group.id === bestGroupId);
-    if (target && !target.vertexIds.includes(vertex.id)) target.vertexIds.push(vertex.id);
-  });
-
-  return { ...next, vertexGroups: groups };
-}
-
-function cloneSceneObjects(objs: SceneObject[]): SceneObject[] {
-  return objs.map((o) => ({
-    ...o,
-    mesh: cloneMeshData(o.mesh),
-    vertexGroups: o.vertexGroups?.map((g) => ({ ...g, vertexIds: [...g.vertexIds] })),
-    origin: getObjectOrigin(o),
-    mirror: { ...o.mirror },
-    geometryNodesMod: o.geometryNodesMod
-      ? {
-          ...o.geometryNodesMod,
-          baseOrigin: o.geometryNodesMod.baseOrigin
-            ? ([...o.geometryNodesMod.baseOrigin] as Vec3)
-            : undefined,
-        }
-      : undefined,
-    subdivide: getSubdivideConfig(o),
-    smoothMod: getSmoothModifierConfig(o),
-    shrinkwrap: getShrinkwrapConfig(o),
-    armature: o.armature
-      ? { ...o.armature, weights: o.armature.weights }
-      : undefined,
-  }));
 }
 
 export default function App() {
@@ -515,7 +402,8 @@ export default function App() {
         if (
           parsed.selectionToolMode === 'single' ||
           parsed.selectionToolMode === 'rectangle' ||
-          parsed.selectionToolMode === 'brush'
+          parsed.selectionToolMode === 'brush' ||
+          parsed.selectionToolMode === 'shortestPath'
         ) {
           return parsed.selectionToolMode;
         }
@@ -602,6 +490,7 @@ export default function App() {
   }, [fpsVisible]);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [geometryWorkspaceOpen, setGeometryWorkspaceOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [referenceImages, setReferenceImages] = useState<ReferenceImage[]>([]);
   const [referenceImagesLoaded, setReferenceImagesLoaded] = useState(false);
   const [armatures, setArmatures] = useState<ArmatureData[]>(() => {
@@ -1084,7 +973,23 @@ export default function App() {
 
   const pushHistory = useCallback(
     (nextObjects: SceneObject[]) => {
-      const normalizedObjects = nextObjects.map((next) => assignNewVerticesToNearbyGroups(objects.find((previous) => previous.id === next.id), next, vertexGroupNewVertexTarget));
+      // Compare against the last committed history snapshot (not live `objects`),
+      // because interactive previews (Extrude, Loop Cut, Bridge, Bevel) mutate `objects`
+      // before commit and would otherwise hide newly created vertices.
+      const baselineObjects = history[historyIndex] ?? objects;
+      const normalizedObjects = nextObjects.map((next) => {
+        const previous = baselineObjects.find((p) => p.id === next.id);
+        if (!previous?.vertexGroups?.length) return next;
+        const nextGroups = assignNewVerticesToGroups(
+          previous.mesh,
+          next.mesh,
+          next.vertexGroups ?? previous.vertexGroups,
+          vertexGroupNewVertexTarget,
+          next.activeVertexGroupCollectionId ?? previous.activeVertexGroupCollectionId,
+          next.vertexGroupCollections ?? previous.vertexGroupCollections
+        );
+        return nextGroups === next.vertexGroups ? next : { ...next, vertexGroups: nextGroups };
+      });
       const snap = cloneSceneObjects(normalizedObjects);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
@@ -1095,7 +1000,7 @@ export default function App() {
       });
       setObjects(snap);
     },
-    [historyIndex, objects, vertexGroupNewVertexTarget]
+    [history, historyIndex, objects, vertexGroupNewVertexTarget]
   );
 
   const handleUndo = useCallback(() => {
@@ -1403,7 +1308,8 @@ export default function App() {
       objectId: string,
       newMesh: MeshData,
       newOrigin?: Vec3,
-      childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+      nextMirror?: MirrorConfig
     ) => {
       const childMap = childUpdates?.length
         ? new Map(childUpdates.map((u) => [u.id, u]))
@@ -1411,9 +1317,18 @@ export default function App() {
       setObjects((prev) =>
         prev.map((o) => {
           if (o.id === objectId) {
-            const lockedVertexIds = getLockedVertexIds(o.mesh, o.vertexGroups);
-            // In Edit Mode, active Shape Key offsets are updated without changing locked members.
-            if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
+            const lockedVertexIds = getLockedVertexIds(
+              o.mesh,
+              o.vertexGroups,
+              o.activeVertexGroupCollectionId,
+              o.vertexGroupCollections
+            );
+            const topologyChanged =
+              newMesh.vertices.length !== o.mesh.vertices.length ||
+              newMesh.faces.length !== o.mesh.faces.length;
+            // In Edit Mode, active Shape Key offsets are updated without changing locked members
+            // (skip when topology changes, e.g. Extrude, so new vertices move live during drag).
+            if (selectionMode !== 'object' && o.mesh.activeShapeKeyId && !topologyChanged) {
               const activeKeyId = o.mesh.activeShapeKeyId;
               const edited = {
                 ...o.mesh,
@@ -1435,19 +1350,76 @@ export default function App() {
               };
               return { ...o, mesh: edited };
             }
-            return {
+            const nextMesh =
+              selectionMode === 'object'
+                ? newMesh
+                : protectLockedVertexPositions(
+                    newMesh,
+                    o.mesh,
+                    o.vertexGroups,
+                    o.activeVertexGroupCollectionId,
+                    o.vertexGroupCollections
+                  );
+            const updatedObj: SceneObject = {
               ...o,
-              mesh: selectionMode === 'object' ? newMesh : protectLockedVertexPositions(newMesh, o.mesh, o.vertexGroups),
+              mesh: nextMesh,
               origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
+              mirror: selectionMode === 'object' && nextMirror
+                ? {
+                    ...nextMirror,
+                    localRotation: nextMirror.localRotation
+                      ? ([...nextMirror.localRotation] as [number, number, number, number])
+                      : undefined,
+                    localScale: nextMirror.localScale
+                      ? ([...nextMirror.localScale] as [number, number, number])
+                      : undefined,
+                  }
+                : o.mirror,
             };
+            // Immediately assign newly created vertices (e.g. Extrude) to their connected group live.
+            if (
+              selectionMode !== 'object' &&
+              newMesh.vertices.length > o.mesh.vertices.length &&
+              o.vertexGroups?.length
+            ) {
+              return {
+                ...updatedObj,
+                vertexGroups: assignNewVerticesToGroups(
+                  o.mesh,
+                  updatedObj.mesh,
+                  updatedObj.vertexGroups ?? o.vertexGroups,
+                  vertexGroupNewVertexTarget,
+                  updatedObj.activeVertexGroupCollectionId,
+                  updatedObj.vertexGroupCollections
+                ),
+              };
+            }
+            return updatedObj;
           }
           const cu = childMap?.get(o.id);
-          if (cu) return { ...o, mesh: cu.mesh, origin: [...cu.origin] as Vec3 };
+          if (cu) {
+            return {
+              ...o,
+              mesh: cu.mesh,
+              origin: [...cu.origin] as Vec3,
+              mirror: cu.mirror
+                ? {
+                    ...cu.mirror,
+                    localRotation: cu.mirror.localRotation
+                      ? ([...cu.mirror.localRotation] as [number, number, number, number])
+                      : undefined,
+                    localScale: cu.mirror.localScale
+                      ? ([...cu.mirror.localScale] as [number, number, number])
+                      : undefined,
+                  }
+                : o.mirror,
+            };
+          }
           return o;
         })
       );
     },
-    [selectionMode]
+    [selectionMode, vertexGroupNewVertexTarget]
   );
 
   const handleCommitMeshTransform = useCallback(
@@ -1457,7 +1429,8 @@ export default function App() {
       afterMesh: MeshData,
       _beforeOrigin?: Vec3,
       afterOrigin?: Vec3,
-      childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+      nextMirror?: MirrorConfig
     ) => {
       if (bridgeSession) setBridgeSession(null);
       const childMap = childUpdates?.length
@@ -1465,8 +1438,23 @@ export default function App() {
         : null;
       const next = objects.map((o) => {
         if (o.id === objectId) {
-          const lockedVertexIds = getLockedVertexIds(o.mesh, o.vertexGroups);
-          let nextMesh = cloneMeshData(selectionMode === 'object' ? afterMesh : protectLockedVertexPositions(afterMesh, o.mesh, o.vertexGroups));
+          const lockedVertexIds = getLockedVertexIds(
+            o.mesh,
+            o.vertexGroups,
+            o.activeVertexGroupCollectionId,
+            o.vertexGroupCollections
+          );
+          let nextMesh = cloneMeshData(
+            selectionMode === 'object'
+              ? afterMesh
+              : protectLockedVertexPositions(
+                  afterMesh,
+                  o.mesh,
+                  o.vertexGroups,
+                  o.activeVertexGroupCollectionId,
+                  o.vertexGroupCollections
+                )
+          );
           if (selectionMode !== 'object' && o.mesh.activeShapeKeyId) {
             const activeKeyId = o.mesh.activeShapeKeyId;
             nextMesh = {
@@ -1494,10 +1482,38 @@ export default function App() {
             origin: selectionMode === 'object' && afterOrigin
               ? ([...afterOrigin] as Vec3)
               : o.origin,
+            mirror: selectionMode === 'object' && nextMirror
+              ? {
+                  ...nextMirror,
+                  localRotation: nextMirror.localRotation
+                    ? ([...nextMirror.localRotation] as [number, number, number, number])
+                    : undefined,
+                  localScale: nextMirror.localScale
+                    ? ([...nextMirror.localScale] as [number, number, number])
+                    : undefined,
+                }
+              : o.mirror,
           };
         }
         const cu = childMap?.get(o.id);
-        if (cu) return { ...o, mesh: cloneMeshData(cu.mesh), origin: [...cu.origin] as Vec3 };
+        if (cu) {
+          return {
+            ...o,
+            mesh: cloneMeshData(cu.mesh),
+            origin: [...cu.origin] as Vec3,
+            mirror: cu.mirror
+              ? {
+                  ...cu.mirror,
+                  localRotation: cu.mirror.localRotation
+                    ? ([...cu.mirror.localRotation] as [number, number, number, number])
+                    : undefined,
+                  localScale: cu.mirror.localScale
+                    ? ([...cu.mirror.localScale] as [number, number, number])
+                    : undefined,
+                }
+              : o.mirror,
+          };
+        }
         return o;
       });
       pushHistory(next);
@@ -2125,6 +2141,11 @@ export default function App() {
         return;
       }
 
+      if (tab === 'more') {
+        setOpenToolSettings('more');
+        return;
+      }
+
       if (tab === 'subdivide') {
         setOpenToolSettings('subdivide');
       }
@@ -2147,7 +2168,11 @@ export default function App() {
 
   const applyMeshDeletion = useCallback((nextMesh: MeshData, message: string) => {
     if (!activeObject) return;
-    const next = objects.map((o) => o.id === activeObject.id ? { ...o, mesh: nextMesh } : o);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? { ...o, mesh: nextMesh, vertexGroups: pruneDeletedVertexIdsFromGroups(nextMesh, o.vertexGroups) }
+        : o
+    );
     pushHistory(next);
     setSelectedVerts([]);
     setSelectedEdges([]);
@@ -2272,7 +2297,7 @@ export default function App() {
           roughness: 0.45,
           metalness: 0.1,
           ...createDefaultMaterialGraph('#cbd5e1'),
-          mirror: createDefaultMirror(),
+          mirror: createDefaultMirrorConfig(),
           subdivide: createDefaultSubdivide(),
           smoothMod: createDefaultSmoothModifier(),
           shrinkwrap: createDefaultShrinkwrap(),
@@ -2381,7 +2406,7 @@ export default function App() {
           roughness: 0.45,
           metalness: 0.1,
           ...createDefaultMaterialGraph('#cbd5e1'),
-          mirror: createDefaultMirror(),
+          mirror: createDefaultMirrorConfig(),
           subdivide: createDefaultSubdivide(),
           smoothMod: createDefaultSmoothModifier(),
           shrinkwrap: createDefaultShrinkwrap(),
@@ -2502,6 +2527,8 @@ export default function App() {
               offsetX: 0,
               offsetY: 0,
               offsetZ: 0,
+              localRotation: undefined,
+              localScale: undefined,
             },
           }
         : o
@@ -2830,6 +2857,137 @@ export default function App() {
     [objects, activeObjectId, pushHistory, showToast]
   );
 
+  const handleFlipActiveObject = useCallback(
+    (axis: 'x' | 'y' | 'z', mode: 'flip' | 'mirrorCopy') => {
+      if (!activeObject) return;
+      const axisIdx: 0 | 1 | 2 = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+      const pivot = getObjectOrigin(activeObject);
+      const localQuat = activeObject.mirror.localRotation;
+      const flippedMesh = flipMeshAcrossAxis(activeObject.mesh, axisIdx, pivot, localQuat);
+      const nextMirror: MirrorConfig = cloneMirrorConfig({
+        ...activeObject.mirror,
+        offsetX: axis === 'x' ? -(activeObject.mirror.offsetX ?? 0) : activeObject.mirror.offsetX,
+        offsetY: axis === 'y' ? -(activeObject.mirror.offsetY ?? 0) : activeObject.mirror.offsetY,
+        offsetZ: axis === 'z' ? -(activeObject.mirror.offsetZ ?? 0) : activeObject.mirror.offsetZ,
+      });
+
+      if (mode === 'flip') {
+        const next = objects.map((o) =>
+          o.id === activeObject.id
+            ? { ...o, mesh: flippedMesh, mirror: o.mirror.enabled ? nextMirror : o.mirror }
+            : o
+        );
+        pushHistory(next);
+        showToast(`"${activeObject.name}" di-flip pada sumbu ${axis.toUpperCase()}`);
+        return;
+      }
+
+      const newId = createUniqueId('obj');
+      const copy = cloneSceneObject(activeObject, {
+        id: newId,
+        name: `${activeObject.name} (Mirror ${axis.toUpperCase()})`,
+        mesh: flippedMesh,
+        origin: pivot,
+        mirror: activeObject.mirror.enabled ? nextMirror : activeObject.mirror,
+        deepCloneGraphs: true,
+      });
+      pushHistory([...objects, copy]);
+      setActiveObjectId(newId);
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      showToast(`Salinan cermin ${axis.toUpperCase()} dibuat`);
+    },
+    [activeObject, objects, pushHistory, showToast]
+  );
+
+  const handleDuplicateActiveObject = useCallback(() => {
+    if (!activeObject) return;
+    const newId = createUniqueId('obj');
+    const copy = cloneSceneObject(activeObject, {
+      id: newId,
+      name: `${activeObject.name} Copy`,
+      offset: [0.35, 0, 0],
+      deepCloneGraphs: true,
+    });
+    pushHistory([...objects, copy]);
+    setActiveObjectId(newId);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('object');
+    setTransformMode('translate');
+    showToast(`"${activeObject.name}" diduplikasi`);
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleDuplicateComponents = useCallback(
+    (kind: 'face' | 'edge' | 'vertex') => {
+      if (!activeObject) return;
+      if (kind === 'face') {
+        if (selectedFaces.length === 0) {
+          showToast('Pilih face terlebih dahulu untuk diduplikasi');
+          return;
+        }
+        const res = duplicateFacesInMesh(activeObject.mesh, selectedFaces, [0, 0, 0]);
+        const next = objects.map((o) =>
+          o.id === activeObject.id ? { ...o, mesh: res.mesh } : o
+        );
+        pushHistory(next);
+        setSelectionMode('face');
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces(res.newFaceIds);
+        setTransformMode('translate');
+        showToast(`${res.newFaceIds.length} face diduplikasi — siap digeser`);
+        return;
+      }
+
+      if (kind === 'edge') {
+        if (selectedEdges.length === 0) {
+          showToast('Pilih edge terlebih dahulu untuk diduplikasi');
+          return;
+        }
+        const res = duplicateEdgesInMesh(activeObject.mesh, selectedEdges, [0, 0, 0]);
+        const next = objects.map((o) =>
+          o.id === activeObject.id ? { ...o, mesh: res.mesh } : o
+        );
+        pushHistory(next);
+        if (res.newFaceIds.length > 0) {
+          setSelectionMode('edge');
+          setSelectedVerts([]);
+          setSelectedFaces([]);
+          setSelectedEdges(res.newEdgeKeys);
+          showToast(`${selectedEdges.length} edge & ${res.newFaceIds.length} face diduplikasi`);
+        } else {
+          setSelectionMode('vertex');
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+          setSelectedVerts(res.newVertIds);
+          showToast(`${res.newVertIds.length} vertex dari edge diduplikasi — siap digeser`);
+        }
+        setTransformMode('translate');
+        return;
+      }
+
+      if (selectedVerts.length === 0) {
+        showToast('Pilih vertex terlebih dahulu untuk diduplikasi');
+        return;
+      }
+      const res = duplicateVerticesInMesh(activeObject.mesh, selectedVerts, [0, 0, 0]);
+      const next = objects.map((o) =>
+        o.id === activeObject.id ? { ...o, mesh: res.mesh } : o
+      );
+      pushHistory(next);
+      setSelectionMode('vertex');
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      setSelectedVerts(res.newVertIds);
+      setTransformMode('translate');
+      showToast(`${res.newVertIds.length} vertex diduplikasi — siap digeser`);
+    },
+    [activeObject, objects, pushHistory, selectedEdges, selectedFaces, selectedVerts, showToast]
+  );
+
   const handleSetObjectParent = useCallback(
     (childId: string, parentId: string | undefined) => {
       if (wouldCreateObjectCycle(objects, childId, parentId)) {
@@ -2847,11 +3005,47 @@ export default function App() {
   const handleMoveObjectToCollection = useCallback(
     (objectId: string, collectionId: string | undefined) => {
       const next = objects.map((o) =>
-        o.id === objectId ? { ...o, collectionId } : o
+        o.id === objectId
+          ? setObjectCollections(o, collectionId ? [collectionId] : [])
+          : o
       );
       pushHistory(next);
     },
     [objects, pushHistory]
+  );
+
+  const handleToggleObjectCollection = useCallback(
+    (objectId: string, collectionId: string) => {
+      const next = objects.map((o) =>
+        o.id === objectId ? toggleObjectCollection(o, collectionId) : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleToggleObjectMultiCollection = useCallback(
+    (objectId: string) => {
+      const target = objects.find((o) => o.id === objectId);
+      if (!target) return;
+      const nextEnabled = !target.allowMultiCollection;
+      const next = objects.map((o) => {
+        if (o.id !== objectId) return o;
+        if (nextEnabled) {
+          const synced = setObjectCollections(o, getObjectCollectionIds(o));
+          return { ...synced, allowMultiCollection: true };
+        }
+        const primaryOnly = getObjectCollectionIds(o).slice(0, 1);
+        return { ...setObjectCollections(o, primaryOnly), allowMultiCollection: false };
+      });
+      pushHistory(next);
+      showToast(
+        nextEnabled
+          ? `"${target.name}" di-mark Opt-In — buka ikon cabang untuk memilih banyak folder (checkbox)`
+          : `"${target.name}" kembali ke 1 folder collection`
+      );
+    },
+    [objects, pushHistory, showToast]
   );
 
   const handleCreateCollection = useCallback(
@@ -2894,11 +3088,16 @@ export default function App() {
           )
       );
       setObjects((prev) =>
-        prev.map((o) =>
-          o.collectionId === collectionId ? { ...o, collectionId: undefined } : o
-        )
+        prev.map((o) => {
+          const currentIds = getObjectCollectionIds(o);
+          if (!currentIds.includes(collectionId)) return o;
+          return setObjectCollections(
+            o,
+            currentIds.filter((id) => id !== collectionId)
+          );
+        })
       );
-      if (target) showToast(`Collection "${target.name}" dihapus (objek dipindah ke Root)`);
+      if (target) showToast(`Collection "${target.name}" dihapus`);
     },
     [collections, showToast]
   );
@@ -4106,7 +4305,7 @@ export default function App() {
       ...(payload.geometryNodesMod ? { geometryNodesMod: payload.geometryNodesMod } : {}),
       ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
       opacity: 1,
-      mirror: createDefaultMirror(),
+      mirror: createDefaultMirrorConfig(),
       subdivide: createDefaultSubdivide(),
       smoothMod: createDefaultSmoothModifier(),
       shrinkwrap: createDefaultShrinkwrap(),
@@ -4194,7 +4393,7 @@ export default function App() {
           ...(payload.collectionId !== undefined ? { collectionId: payload.collectionId } : {}),
           ...(payload.sourceAddonId ? { sourceAddonId: payload.sourceAddonId } : {}),
           opacity: 1,
-          mirror: createDefaultMirror(),
+          mirror: createDefaultMirrorConfig(),
           subdivide: createDefaultSubdivide(),
           smoothMod: createDefaultSmoothModifier(),
           shrinkwrap: createDefaultShrinkwrap(),
@@ -4745,9 +4944,11 @@ export default function App() {
         loopSelect={loopSelect}
         activeDrawer={activeDrawer}
         materialWorkspaceOpen={materialWorkspaceOpen}
-        onOpenMaterialWorkspace={() => { setActiveDrawer(null); setGeometryWorkspaceOpen(false); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
+        onOpenMaterialWorkspace={() => { setActiveDrawer(null); setGeometryWorkspaceOpen(false); setHelpOpen(false); setMaterialWorkspaceOpen(true); setEditMirrorPlane(false); setPaintSettings((ps) => ps.enabled ? { ...ps, enabled: false } : ps); }}
         geometryWorkspaceOpen={geometryWorkspaceOpen}
-        onOpenGeometryWorkspace={() => handleOpenGeometryNodes()}
+        onOpenGeometryWorkspace={() => { setHelpOpen(false); handleOpenGeometryNodes(); }}
+        helpOpen={helpOpen}
+        onOpenHelp={() => { setActiveDrawer(null); setMaterialWorkspaceOpen(false); setGeometryWorkspaceOpen(false); setHelpOpen((open) => !open); }}
         activeModifierCount={activeModifierCount}
         armatureCount={armatures.length}
         animTrackCount={sceneAnimation.tracks.length}
@@ -4783,51 +4984,230 @@ export default function App() {
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
         vertexDisplay={vertexDisplay}
         vertexGroups={activeObject?.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }]}
+        vertexGroupCollections={activeObject?.vertexGroupCollections ?? []}
+        activeVertexGroupCollectionId={activeObject?.activeVertexGroupCollectionId}
         vertexGroupNewVertexTarget={vertexGroupNewVertexTarget}
         onVertexGroupNewVertexTargetChange={setVertexGroupNewVertexTarget}
-        selectedVertexCount={selectedVerts.length}
-        onCreateVertexGroup={(name, parentGroupId) => {
+        onActiveVertexGroupCollectionChange={(collectionId) => {
           if (!activeObject) return;
-          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
-          const lockedMemberIds = new Set(groups.filter((g) => g.locked).flatMap((g) => g.vertexIds));
-          const assignableIds = selectedVerts.filter((id) => !lockedMemberIds.has(id));
-          if (assignableIds.length === 0) {
-            showToast('Vertex berada di group terkunci');
+          const cols = activeObject.vertexGroupCollections ?? [];
+          const nextId = collectionId && cols.some((c) => c.id === collectionId) ? collectionId : undefined;
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, activeVertexGroupCollectionId: nextId }
+                : obj
+            )
+          );
+          setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
+          const label = nextId ? cols.find((c) => c.id === nextId)?.name ?? 'Collection' : 'Default (Root)';
+          showToast(`For Editing Case: ${label}`);
+        }}
+        onCreateVertexGroupCollection={(name, parentCollectionId) => {
+          if (!activeObject) return;
+          const cols = activeObject.vertexGroupCollections ?? [];
+          const newCol: VertexGroupCollection = {
+            id: createUniqueId('vgc'),
+            name,
+            collapsed: false,
+            parentCollectionId: parentCollectionId || undefined,
+          };
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    vertexGroupCollections: [...cols, newCol],
+                    activeVertexGroupCollectionId: newCol.id,
+                  }
+                : obj
+            )
+          );
+          showToast(`Collection Vertex Group "${name}" dibuat`);
+        }}
+        onToggleVertexGroupCollectionCollapsed={(collectionId) => {
+          if (!activeObject) return;
+          const cols = activeObject.vertexGroupCollections ?? [];
+          setObjects((prev) =>
+            prev.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    vertexGroupCollections: cols.map((c) =>
+                      c.id === collectionId ? { ...c, collapsed: !c.collapsed } : c
+                    ),
+                  }
+                : obj
+            )
+          );
+        }}
+        onDeleteVertexGroupCollection={(collectionId) => {
+          if (!activeObject) return;
+          const cols = activeObject.vertexGroupCollections ?? [];
+          const target = cols.find((c) => c.id === collectionId);
+          const nextCols = cols
+            .filter((c) => c.id !== collectionId)
+            .map((c) =>
+              c.parentCollectionId === collectionId
+                ? { ...c, parentCollectionId: target?.parentCollectionId }
+                : c
+            );
+          const nextGroups = ensureVertexGroups(activeObject.vertexGroups).map((g) =>
+            g.collectionId === collectionId ? { ...g, collectionId: undefined } : g
+          );
+          const nextActive =
+            activeObject.activeVertexGroupCollectionId === collectionId
+              ? undefined
+              : activeObject.activeVertexGroupCollectionId;
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    vertexGroupCollections: nextCols,
+                    vertexGroups: nextGroups,
+                    activeVertexGroupCollectionId: nextActive,
+                  }
+                : obj
+            )
+          );
+          if (target) showToast(`Collection "${target.name}" dihapus (group dipindah ke Root)`);
+        }}
+        onMoveVertexGroupToCollection={(groupId, collectionId) => {
+          if (!activeObject) return;
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    vertexGroups: groups.map((g) =>
+                      g.id === groupId ? { ...g, collectionId: collectionId || undefined } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+        }}
+        selectedVertexCount={selectedVerts.length}
+        selectedEdgeCount={selectedEdges.length}
+        selectedFaceCount={selectedFaces.length}
+        onFlipActiveObject={handleFlipActiveObject}
+        onDuplicateActiveObject={handleDuplicateActiveObject}
+        onDuplicateComponents={handleDuplicateComponents}
+        onCreateVertexGroup={(name, parentGroupId, collectionId) => {
+          if (!activeObject) return;
+          const cols = activeObject.vertexGroupCollections ?? [];
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
+          const targetColKey = normalizeVertexGroupCollectionId(
+            collectionId ?? activeObject.activeVertexGroupCollectionId,
+            cols
+          );
+          // Locks only apply within the SAME collection!
+          const lockedMemberIds = new Set(
+            groups
+              .filter(
+                (g) =>
+                  g.locked &&
+                  !g.isDefault &&
+                  getVertexGroupCollectionKey(g, cols) === targetColKey
+              )
+              .flatMap((g) => g.vertexIds)
+          );
+          // Opt-Out (exclusive) groups in OTHER collections block their vertices.
+          const exclusiveBlockedIds = getExclusiveVertexIds(groups, undefined, targetColKey, cols);
+          const assignableIds = selectedVerts.filter(
+            (id) => !lockedMemberIds.has(id) && !exclusiveBlockedIds.has(id)
+          );
+          if (selectedVerts.length > 0 && assignableIds.length === 0) {
+            showToast('Vertex berada di group terkunci atau bertanda Opt-Out di collection lain');
             return;
           }
-          const group: VertexGroup = { id: 'vg-' + Date.now(), name, vertexIds: assignableIds, hidden: false, locked: false, parentGroupId: parentGroupId && parentGroupId !== '__auto__' ? parentGroupId : undefined };
-          const nextGroups = [...groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.vertexIds.filter((id) => !assignableIds.includes(id)) })).filter((g) => !g.isDefault), group, { id: 'default', name: 'Default', vertexIds: groups.find((g) => g.isDefault)?.vertexIds ?? [], hidden: groups.find((g) => g.isDefault)?.hidden ?? false, locked: groups.find((g) => g.isDefault)?.locked ?? false, isDefault: true }];
+          const assignableSet = new Set(assignableIds);
+          const group: VertexGroup = {
+            id: createUniqueId('vg'),
+            name,
+            vertexIds: assignableIds,
+            hidden: false,
+            locked: false,
+            exclusive: false,
+            collectionId: targetColKey || undefined,
+            parentGroupId: parentGroupId && parentGroupId !== '__auto__' ? parentGroupId : undefined,
+          };
+          // Single-group exclusivity INSIDE the same collection (other collections untouched!).
+          const named = groups
+            .filter((g) => !g.isDefault)
+            .map((g) => {
+              if (g.locked) return g;
+              if (getVertexGroupCollectionKey(g, cols) !== targetColKey) return g;
+              return { ...g, vertexIds: g.vertexIds.filter((id) => !assignableSet.has(id)) };
+            });
+          const def = groups.find((g) => g.isDefault) ?? { id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true };
+          const nextGroups = [...named, group, def];
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
-          showToast('Vertex Group "' + name + '" dibuat');
+          const skippedCount = selectedVerts.length - assignableIds.length;
+          showToast(
+            skippedCount > 0
+              ? `Vertex Group "${name}" dibuat (${skippedCount} vertex dilewati: terkunci/Opt-Out)`
+              : `Vertex Group "${name}" dibuat`
+          );
         }}
         onToggleVertexGroupVisibility={(groupId) => {
           if (!activeObject) return;
-          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, hidden: !g.hidden } : g) } : obj));
           setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
         }}
         onToggleVertexGroupLock={(groupId) => {
           if (!activeObject) return;
-          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
           pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, locked: !g.locked } : g) } : obj));
+        }}
+        onToggleVertexGroupExclusive={(groupId) => {
+          if (!activeObject) return;
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
+          const target = groups.find((g) => g.id === groupId);
+          if (!target || target.isDefault) return;
+          const nextExclusive = !target.exclusive;
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, vertexGroups: groups.map((g) => g.id === groupId ? { ...g, exclusive: nextExclusive } : g) }
+                : obj
+            )
+          );
+          showToast(
+            nextExclusive
+              ? `Opt-Out aktif pada "${target.name}" — vertex tidak boleh dikoleksi collection lain`
+              : `Opt-Out dilepas dari "${target.name}"`
+          );
         }}
         onAssignSelectedToGroup={(groupId) => {
           if (!activeObject || selectedVerts.length === 0) return;
-          const groups = activeObject.vertexGroups ?? [{ id: 'default', name: 'Default', vertexIds: [], hidden: false, isDefault: true }];
+          const cols = activeObject.vertexGroupCollections ?? [];
+          const groups = ensureVertexGroups(activeObject.vertexGroups);
           const target = groups.find((g) => g.id === groupId);
           if (!target || target.locked) {
             showToast('Group terkunci — buka kunci untuk mengubah anggotanya');
             return;
           }
-          const lockedMemberIds = new Set(groups.filter((g) => g.locked).flatMap((g) => g.vertexIds));
-          const assignableIds = selectedVerts.filter((id) => !lockedMemberIds.has(id));
-          if (assignableIds.length === 0) {
-            showToast('Vertex yang dipilih berada di group terkunci');
+          const result = moveVerticesToGroupWithinCollection(groups, groupId, selectedVerts, cols);
+          if (result.movedCount === 0) {
+            if (result.skippedExclusiveCount > 0) {
+              showToast('Vertex berada di group Opt-Out pada collection lain');
+            } else if (result.skippedLockedCount > 0) {
+              showToast('Vertex yang dipilih berada di group terkunci');
+            }
             return;
           }
-          const nextGroups = groups.map((g) => g.locked ? g : ({ ...g, vertexIds: g.id === groupId ? [...new Set([...g.vertexIds, ...assignableIds])] : g.vertexIds.filter((id) => !assignableIds.includes(id)) }));
-          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: nextGroups } : obj));
-          showToast(assignableIds.length === selectedVerts.length ? 'Vertex dipindahkan ke group' : 'Sebagian vertex dilewati karena group terkunci');
+          pushHistory(objects.map((obj) => obj.id === activeObject.id ? { ...obj, vertexGroups: result.groups } : obj));
+          if (result.skippedExclusiveCount > 0) {
+            showToast(`${result.movedCount} vertex dipindahkan (${result.skippedExclusiveCount} dilewati: Opt-Out)`);
+          } else if (result.skippedLockedCount > 0) {
+            showToast(`${result.movedCount} vertex dipindahkan (${result.skippedLockedCount} dilewati: terkunci)`);
+          } else {
+            showToast('Vertex dipindahkan ke group');
+          }
         }}
         objects={objects}
         collections={collections}
@@ -4843,6 +5223,8 @@ export default function App() {
         onDeleteObjectById={handleDeleteObject}
         onSetObjectParent={handleSetObjectParent}
         onMoveObjectToCollection={handleMoveObjectToCollection}
+        onToggleObjectCollection={handleToggleObjectCollection}
+        onToggleObjectMultiCollection={handleToggleObjectMultiCollection}
         onCreateCollection={handleCreateCollection}
         onToggleCollectionVisibility={handleToggleCollectionVisibility}
         onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
@@ -4855,6 +5237,9 @@ export default function App() {
             setDeleteBrushMode(false);
           }
           setSelectionToolMode(nextMode);
+          if (nextMode === 'shortestPath') {
+            showToast('Shortest Path: ketuk elemen awal lalu elemen tujuan');
+          }
         }}
         onToggleAutoSelectBeforeTransform={() =>
           setAutoSelectBeforeTransform((enabled) => !enabled)
@@ -4977,6 +5362,8 @@ export default function App() {
             collections={collections}
             onSetObjectParent={handleSetObjectParent}
             onMoveObjectToCollection={handleMoveObjectToCollection}
+            onToggleObjectCollection={handleToggleObjectCollection}
+            onToggleObjectMultiCollection={handleToggleObjectMultiCollection}
             onCreateCollection={handleCreateCollection}
             onToggleCollectionVisibility={handleToggleCollectionVisibility}
             onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
@@ -5083,6 +5470,9 @@ export default function App() {
           onNotify={showToast}
           addonsState={addonsState}
         />
+      )}
+      {helpOpen && (
+        <HelpPanel onClose={() => setHelpOpen(false)} />
       )}
       </div>
     </AnimationPropertyProvider>

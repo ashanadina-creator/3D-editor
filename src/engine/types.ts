@@ -52,7 +52,7 @@ export interface MeshData {
 export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 
 export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
-export type SelectionToolMode = 'single' | 'rectangle' | 'brush';
+export type SelectionToolMode = 'single' | 'rectangle' | 'brush' | 'shortestPath';
 export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
 export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
 
@@ -94,6 +94,10 @@ export interface MirrorConfig {
   offsetX?: number;
   offsetY?: number;
   offsetZ?: number;
+  /** Object-local rotation quaternion [x, y, z, w] for mirror planes (updated on Object Mode rotate). */
+  localRotation?: [number, number, number, number];
+  /** Object-local scale [x, y, z] for mirror plane offsets (updated on Object Mode scale). */
+  localScale?: [number, number, number];
 }
 
 export type SubdivideModifierMode = 'catmull' | 'simple';
@@ -358,12 +362,23 @@ export interface PaintSettings {
   showUvOverlay: boolean;
 }
 
+export interface VertexGroupCollection {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  parentCollectionId?: string;
+}
+
 export interface VertexGroup {
   id: string;
   name: string;
   vertexIds: number[];
   hidden: boolean;
   locked?: boolean;
+  /** Opt-out mark: when true, vertices in this group cannot be collected by groups in other collections. */
+  exclusive?: boolean;
+  /** Optional VertexGroupCollection folder ID (undefined = Root / Default collection). */
+  collectionId?: string;
   isDefault?: boolean;
   parentGroupId?: string;
 }
@@ -739,10 +754,18 @@ export interface SceneObject {
   visible: boolean;
   textureDataUrl?: string;
   vertexGroups?: VertexGroup[];
+  /** Optional folders organizing this object's Vertex Groups (separate cases such as Modeling vs Rigging). */
+  vertexGroupCollections?: VertexGroupCollection[];
+  /** Active VertexGroupCollection ID used as the sole basis for editing, locking, and visibility (undefined = Root). */
+  activeVertexGroupCollectionId?: string;
   /** Optional parent object ID for scene tree transform & visibility hierarchy. */
   parentId?: string;
-  /** Optional SceneCollection folder ID organizing this object. */
+  /** Optional primary SceneCollection folder ID organizing this object (kept in sync with collectionIds[0]). */
   collectionId?: string;
+  /** Optional list of SceneCollection folder IDs when linked to multiple collections (no duplication). */
+  collectionIds?: string[];
+  /** Opt-in mark: when true, allows this object to be linked into multiple collections via checkboxes. */
+  allowMultiCollection?: boolean;
   /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
   sourceAddonId?: string;
   customProperties?: CustomPropertyDefinition[];

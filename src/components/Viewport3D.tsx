@@ -14,6 +14,9 @@ import {
   computeFaceNormal,
   computeVerticesCentroid,
   findEdgeLoop,
+  findShortestEdgePath,
+  findShortestFacePath,
+  findShortestVertexPath,
   getEdgeMap,
   getSelectedVertexIds,
   getVertMap,
@@ -31,12 +34,18 @@ import {
 import {
   applyMirrorModifierWithOrigins,
   clampVertexMirrorCrossing,
+  getMirrorLocalRotation,
+  getMirrorLocalScale,
   getMirrorOffsets,
   getMirrorWorldOffsets,
+  mirrorLocalToWorld,
   MirrorEvalResult,
   MirrorSign,
+  worldDeltaToMirrorLocalDelta,
+  worldToMirrorLocal,
 } from '../engine/mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from '../engine/primitives';
+import { filterVisibleFacesMesh, getHiddenVertexIds } from '../engine/vertexGroups';
 import {
   cloneArmatureData,
   computeAutoSkinWeights,
@@ -230,7 +239,8 @@ interface Viewport3DProps {
     objectId: string,
     newMesh: MeshData,
     newOrigin?: Vec3,
-    childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+    nextMirror?: MirrorConfig
   ) => void;
   onCommitMeshTransform: (
     objectId: string,
@@ -238,7 +248,8 @@ interface Viewport3DProps {
     afterMesh: MeshData,
     beforeOrigin?: Vec3,
     afterOrigin?: Vec3,
-    childUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[]
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+    nextMirror?: MirrorConfig
   ) => void;
   onLiveMirrorOffset: (objectId: string, offset: [number, number, number]) => void;
   onCommitMirrorOffset: (
@@ -386,15 +397,26 @@ function getActiveMirrorSign(sign: MirrorSign, mirror: MirrorConfig): MirrorSign
 
 function buildReflectionMatrix(
   sign: MirrorSign,
-  offsets: [number, number, number],
+  config: MirrorConfig,
+  origin: Vec3,
   out: THREE.Matrix4
 ): THREE.Matrix4 {
-  out.makeScale(sign[0], sign[1], sign[2]);
-  const te = out.elements;
-  te[12] = sign[0] === -1 ? 2 * offsets[0] : 0;
-  te[13] = sign[1] === -1 ? 2 * offsets[1] : 0;
-  te[14] = sign[2] === -1 ? 2 * offsets[2] : 0;
-  return out;
+  const localOff = getMirrorOffsets(config);
+  const localReflect = new THREE.Matrix4().makeScale(sign[0], sign[1], sign[2]);
+  const lte = localReflect.elements;
+  lte[12] = sign[0] === -1 ? 2 * localOff[0] : 0;
+  lte[13] = sign[1] === -1 ? 2 * localOff[1] : 0;
+  lte[14] = sign[2] === -1 ? 2 * localOff[2] : 0;
+
+  const q = getMirrorLocalRotation(config);
+  const s = getMirrorLocalScale(config);
+  const localToWorld = new THREE.Matrix4().compose(
+    new THREE.Vector3(origin[0], origin[1], origin[2]),
+    new THREE.Quaternion(q[0], q[1], q[2], q[3]),
+    new THREE.Vector3(s[0], s[1], s[2])
+  );
+  const worldToLocal = localToWorld.clone().invert();
+  return out.copy(localToWorld).multiply(localReflect).multiply(worldToLocal);
 }
 
 function computeSelectionNormal(
@@ -609,8 +631,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rigIkId?: string | null;
         startPrePoseWorldQuatInv?: THREE.Quaternion;
         startBonePosePos?: Vec3;
-        descendantStarts?: { id: string; startMesh: MeshData; startOrigin: Vec3 }[];
-        latestChildUpdates?: { id: string; mesh: MeshData; origin: Vec3 }[];
+        startAnchorQuatInv?: THREE.Quaternion;
+        startMirrorConfig?: MirrorConfig | null;
+        latestMirrorConfig?: MirrorConfig | null;
+        startMirrorQuat?: THREE.Quaternion;
+        startMirrorScale?: Vec3;
+        descendantStarts?: { id: string; startMesh: MeshData; startOrigin: Vec3; startMirror?: MirrorConfig }[];
+        latestChildUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[];
       };
     } | null>(null);
 
@@ -1712,11 +1739,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rigIkId: null as string | null,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
+          startAnchorQuatInv: undefined as THREE.Quaternion | undefined,
+          startMirrorConfig: null as MirrorConfig | null,
+          latestMirrorConfig: null as MirrorConfig | null,
+          startMirrorQuat: undefined as THREE.Quaternion | undefined,
+          startMirrorScale: undefined as Vec3 | undefined,
           descendantStarts: undefined as
-            | { id: string; startMesh: MeshData; startOrigin: Vec3 }[]
+            | { id: string; startMesh: MeshData; startOrigin: Vec3; startMirror?: MirrorConfig }[]
             | undefined,
           latestChildUpdates: undefined as
-            | { id: string; mesh: MeshData; origin: Vec3 }[]
+            | { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[]
             | undefined,
         },
         resetDrawState: () => {},
@@ -1851,6 +1883,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigIkId: null,
                     startPrePoseWorldQuatInv: prePoseWorldQuat.invert(),
                     startBonePosePos: [...bone.posePosition] as Vec3,
+                    startAnchorQuatInv: undefined,
+                    startMirrorConfig: null,
+                    latestMirrorConfig: null,
+                    startMirrorQuat: undefined,
+                    startMirrorScale: undefined,
                     descendantStarts: undefined,
                     latestChildUpdates: undefined,
                   };
@@ -1889,6 +1926,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigIkId: ik.id,
                     startPrePoseWorldQuatInv: new THREE.Quaternion(),
                     startBonePosePos: [0, 0, 0],
+                    startAnchorQuatInv: undefined,
+                    startMirrorConfig: null,
+                    latestMirrorConfig: null,
+                    startMirrorQuat: undefined,
+                    startMirrorScale: undefined,
                     descendantStarts: undefined,
                     latestChildUpdates: undefined,
                   };
@@ -1936,6 +1978,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigIkId: null,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
+              startAnchorQuatInv: undefined,
+              startMirrorConfig: null,
+              latestMirrorConfig: null,
+              startMirrorQuat: undefined,
+              startMirrorScale: undefined,
               descendantStarts: undefined,
               latestChildUpdates: undefined,
             };
@@ -2008,6 +2055,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigIkId: null,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
+              startAnchorQuatInv: undefined,
+              startMirrorConfig: null,
+              latestMirrorConfig: null,
+              startMirrorQuat: undefined,
+              startMirrorScale: undefined,
               descendantStarts: undefined,
               latestChildUpdates: undefined,
             };
@@ -2029,11 +2081,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     id: desc.id,
                     startMesh: cloneMeshData(desc.mesh),
                     startOrigin: [...getObjectOrigin(desc)] as Vec3,
+                    startMirror: { ...desc.mirror },
                   }))
               : [];
 
             anchor.updateMatrixWorld();
             const snap = cloneMeshData(obj.mesh);
+            const mq = getMirrorLocalRotation(obj.mirror);
+            const ms = getMirrorLocalScale(obj.mirror);
             runtime.dragState = {
               dragging: true,
               kind: 'mesh',
@@ -2072,6 +2127,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 : undefined,
               startAnchorMatInv: anchor.matrixWorld.clone().invert(),
               startAnchorPos: anchor.position.clone(),
+              startAnchorQuatInv: anchor.quaternion.clone().invert(),
+              startMirrorConfig: isObjectTransform ? { ...obj.mirror } : null,
+              latestMirrorConfig: null,
+              startMirrorQuat: new THREE.Quaternion(mq[0], mq[1], mq[2], mq[3]),
+              startMirrorScale: [...ms] as Vec3,
               latestMesh: null,
               reflectSign,
               mirrorOffsets,
@@ -2136,7 +2196,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 ds.latestMesh,
                 ds.beforeOrigin ?? undefined,
                 ds.latestOrigin ?? undefined,
-                ds.latestChildUpdates
+                ds.latestChildUpdates,
+                ds.latestMirrorConfig ?? undefined
               );
             }
           }
@@ -2149,6 +2210,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.startMesh = null;
           runtime.dragState.descendantStarts = undefined;
           runtime.dragState.latestChildUpdates = undefined;
+          runtime.dragState.startMirrorConfig = null;
+          runtime.dragState.latestMirrorConfig = null;
           runtime.dragState.beforeOrigin = null;
           runtime.dragState.latestOrigin = null;
           runtime.dragState.latestMesh = null;
@@ -2221,10 +2284,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (!ds.moved && Math.hypot(dx, dy, dz) > 0.001) {
             ds.moved = true;
           }
+          const localDelta = ds.beforeMirror
+            ? worldDeltaToMirrorLocalDelta([dx, dy, dz], ds.beforeMirror)
+            : ([dx, dy, dz] as Vec3);
           const nextOff: [number, number, number] = [
-            Number((ds.startMirrorOffset[0] + dx).toFixed(3)),
-            Number((ds.startMirrorOffset[1] + dy).toFixed(3)),
-            Number((ds.startMirrorOffset[2] + dz).toFixed(3)),
+            Number((ds.startMirrorOffset[0] + localDelta[0]).toFixed(3)),
+            Number((ds.startMirrorOffset[1] + localDelta[1]).toFixed(3)),
+            Number((ds.startMirrorOffset[2] + localDelta[2]).toFixed(3)),
           ];
           ds.latestMirrorOffset = nextOff;
           propsRef.current.onLiveMirrorOffset(ds.objectId, nextOff);
@@ -2241,8 +2307,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.reflectSign[1] === -1 ||
           ds.reflectSign[2] === -1
         ) {
-          buildReflectionMatrix(ds.reflectSign, ds.mirrorOffsets, _mat4B);
-          _mat4A.premultiply(_mat4B).multiply(_mat4B);
+          const reflectObj = propsRef.current.objects.find((o) => o.id === ds.objectId);
+          if (reflectObj) {
+            buildReflectionMatrix(ds.reflectSign, reflectObj.mirror, getObjectOrigin(reflectObj), _mat4B);
+            _mat4A.premultiply(_mat4B).multiply(_mat4B);
+          }
         }
 
         if (
@@ -2250,6 +2319,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           (anchor.position.distanceTo(ds.startAnchorPos) > 0.002 || !ds.isExtrude)
         ) {
           ds.moved = true;
+        }
+
+        if (ds.isExtrude && ds.moved && ds.pendingSelection) {
+          propsRef.current.onUpdateSelection(
+            ds.pendingSelection.verts,
+            ds.pendingSelection.edges,
+            ds.pendingSelection.faces
+          );
+          ds.pendingSelection = null;
         }
 
         const curObj = propsRef.current.objects.find((o) => o.id === ds.objectId);
@@ -2294,7 +2372,24 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.latestOrigin = [_vec3A.x, _vec3A.y, _vec3A.z];
         }
 
-        let childUpdates: { id: string; mesh: MeshData; origin: Vec3 }[] | undefined;
+        // Keep Object-local mirror basis synchronized with Object Mode rotate & scale
+        let nextMirrorConfig: MirrorConfig | undefined;
+        let deltaQuatWorld: THREE.Quaternion | null = null;
+        if (ds.isObjectTransform && ds.startMirrorConfig && ds.startAnchorQuatInv && ds.startMirrorQuat && ds.startMirrorScale) {
+          deltaQuatWorld = anchor.quaternion.clone().multiply(ds.startAnchorQuatInv);
+          const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
+          const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(anchor.scale.x || 1));
+          const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(anchor.scale.y || 1));
+          const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(anchor.scale.z || 1));
+          nextMirrorConfig = {
+            ...ds.startMirrorConfig,
+            localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
+            localScale: [sx, sy, sz],
+          };
+          ds.latestMirrorConfig = nextMirrorConfig;
+        }
+
+        let childUpdates: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[] | undefined;
         if (ds.isObjectTransform && ds.descendantStarts && ds.descendantStarts.length > 0) {
           childUpdates = ds.descendantStarts.map((desc) => {
             const cMesh = cloneMeshData(desc.startMesh);
@@ -2305,10 +2400,29 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             _vec3A
               .set(desc.startOrigin[0], desc.startOrigin[1], desc.startOrigin[2])
               .applyMatrix4(_mat4A);
+            let childMirror: MirrorConfig | undefined;
+            if (desc.startMirror && deltaQuatWorld) {
+              const cmq = getMirrorLocalRotation(desc.startMirror);
+              const cms = getMirrorLocalScale(desc.startMirror);
+              const nextChildQuat = deltaQuatWorld
+                .clone()
+                .multiply(new THREE.Quaternion(cmq[0], cmq[1], cmq[2], cmq[3]))
+                .normalize();
+              childMirror = {
+                ...desc.startMirror,
+                localRotation: [nextChildQuat.x, nextChildQuat.y, nextChildQuat.z, nextChildQuat.w],
+                localScale: [
+                  Math.max(1e-4, cms[0] * Math.abs(anchor.scale.x || 1)),
+                  Math.max(1e-4, cms[1] * Math.abs(anchor.scale.y || 1)),
+                  Math.max(1e-4, cms[2] * Math.abs(anchor.scale.z || 1)),
+                ],
+              };
+            }
             return {
               id: desc.id,
               mesh: cMesh,
               origin: [_vec3A.x, _vec3A.y, _vec3A.z] as Vec3,
+              ...(childMirror ? { mirror: childMirror } : {}),
             };
           });
           ds.latestChildUpdates = childUpdates;
@@ -2319,7 +2433,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.objectId,
           nextMesh,
           ds.latestOrigin ?? undefined,
-          childUpdates
+          childUpdates,
+          nextMirrorConfig
         );
         requestRender();
       });
@@ -2337,7 +2452,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let slidePointer: { id: number; lastX: number } | null = null;
       let selectionGesture: {
         pointerId: number;
-        mode: Exclude<SelectionToolMode, 'single'>;
+        mode: 'rectangle' | 'brush';
         startX: number;
         startY: number;
         previousOrbitEnabled: boolean;
@@ -3044,7 +3159,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (
           e.isPrimary &&
           selectProps.transformMode === 'select' &&
-          selectProps.selectionToolMode !== 'single' &&
+          (selectProps.selectionToolMode === 'rectangle' || selectProps.selectionToolMode === 'brush') &&
           !selectProps.drawMode &&
           !selectProps.paintSettings.enabled &&
           !selectProps.editMirrorPlane &&
@@ -3590,7 +3705,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               }
               runtime.mirrorPickSign = pickedSign;
 
-              if (p.multiSelect || e.shiftKey) {
+              if (p.selectionToolMode === 'shortestPath' && p.selectedFaces.length > 0) {
+                const startFace = p.selectedFaces[p.selectedFaces.length - 1];
+                const path = findShortestFacePath(activeObj.mesh, startFace, fId);
+                const merged = [...p.selectedFaces.filter((id) => !path.includes(id)), ...path];
+                p.onUpdateSelection([], [], merged);
+              } else if (p.multiSelect || e.shiftKey) {
                 const exists = p.selectedFaces.includes(fId);
                 const next = exists
                   ? p.selectedFaces.filter((id) => id !== fId)
@@ -3660,7 +3780,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
           if (bestVertId !== null) {
             runtime.mirrorPickSign = bestSign;
-            if (p.multiSelect || e.shiftKey) {
+            if (p.selectionToolMode === 'shortestPath' && p.selectedVerts.length > 0) {
+              const startVert = p.selectedVerts[p.selectedVerts.length - 1];
+              const path = findShortestVertexPath(activeObj.mesh, startVert, bestVertId);
+              const merged = [...p.selectedVerts.filter((id) => !path.includes(id)), ...path];
+              p.onUpdateSelection(merged, [], []);
+            } else if (p.multiSelect || e.shiftKey) {
               const exists = p.selectedVerts.includes(bestVertId);
               const next = exists
                 ? p.selectedVerts.filter((id) => id !== bestVertId)
@@ -3755,7 +3880,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               ? findEdgeLoop(activeObj.mesh, bestEdgeKey)
               : [bestEdgeKey];
 
-            if (p.multiSelect || e.shiftKey) {
+            if (p.selectionToolMode === 'shortestPath' && p.selectedEdges.length > 0) {
+              const startEdge = p.selectedEdges[p.selectedEdges.length - 1];
+              const path = findShortestEdgePath(activeObj.mesh, startEdge, bestEdgeKey);
+              const merged = [...p.selectedEdges.filter((ek) => !path.includes(ek)), ...path];
+              p.onUpdateSelection([], merged, []);
+            } else if (p.multiSelect || e.shiftKey) {
               const set = new Set(p.selectedEdges);
               const allPresent = pickedEdges.every((ek) => set.has(ek));
               if (allPresent) {
@@ -3932,19 +4062,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!isObjectEffectivelyVisible(obj, objectsById, collectionsById)) continue;
         const isActive = obj.id === props.activeObjectId;
 
-        const namedGroups = (obj.vertexGroups ?? []).filter((group) => !group.isDefault);
-        const assignedVertexIds = new Set(namedGroups.flatMap((group) => group.vertexIds));
-        const hiddenVertexIds = new Set<number>();
-        for (const group of obj.vertexGroups ?? []) {
-          if (!group.hidden) continue;
-          const ids = group.isDefault
-            ? obj.mesh.vertices.filter((vertex) => !assignedVertexIds.has(vertex.id)).map((vertex) => vertex.id)
-            : group.vertexIds;
-          ids.forEach((id) => hiddenVertexIds.add(id));
-        }
-        const displayMesh = hiddenVertexIds.size > 0
-          ? { ...obj.mesh, faces: obj.mesh.faces.filter((face) => !face.vertIds.some((id) => hiddenVertexIds.has(id))) }
-          : obj.mesh;
+        const hiddenVertexIds = getHiddenVertexIds(
+          obj.mesh,
+          obj.vertexGroups,
+          obj.activeVertexGroupCollectionId,
+          obj.vertexGroupCollections
+        );
+        const displayMesh = filterVisibleFacesMesh(
+          obj.mesh,
+          obj.vertexGroups,
+          obj.activeVertexGroupCollectionId,
+          obj.vertexGroupCollections
+        );
         const displayObject = displayMesh === obj.mesh ? obj : { ...obj, mesh: displayMesh };
         const evalStack = evaluateObjectModifiers(displayObject, props.objects, undefined, props.armatures);
         const hasMirror = evalStack.hasMirror;
@@ -4554,6 +4683,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               obj.mirror,
               objOrigin
             );
+            const mq = getMirrorLocalRotation(obj.mirror);
+            const guideQuat = new THREE.Quaternion(mq[0], mq[1], mq[2], mq[3]);
+            const localEuler = new THREE.Euler();
+            const localQ = new THREE.Quaternion();
             const addPlaneGuide = (
               px: number,
               py: number,
@@ -4573,7 +4706,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                   opacity: props.editMirrorPlane ? 0.85 : 0.45,
                 })
               );
-              line.rotation.set(rotX, rotY, 0);
+              localEuler.set(rotX, rotY, 0);
+              localQ.setFromEuler(localEuler);
+              line.quaternion.copy(guideQuat).multiply(localQ);
               line.position.set(px, py, pz);
               rt.mirrorGuideGroup.add(line);
             };
@@ -4590,6 +4725,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               color: props.editMirrorPlane ? 0xf59e0b : 0x38bdf8,
             });
             const pivotMesh = new THREE.Mesh(pivotGeo, pivotMat);
+            pivotMesh.quaternion.copy(guideQuat);
             pivotMesh.position.set(worldX, worldY, worldZ);
             rt.mirrorGuideGroup.add(pivotMesh);
           }
@@ -4775,10 +4911,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             : useCageCentroid && cageForGizmo
             ? computeVerticesCentroid(cageForGizmo, affectedForGizmo)
             : computeVerticesCentroid(activeObj.mesh, affected);
-          const gx = useCageCentroid ? c[0] : activeSign[0] === -1 ? 2 * mirrorOff[0] - c[0] : c[0];
-          const gy = useCageCentroid ? c[1] : activeSign[1] === -1 ? 2 * mirrorOff[1] - c[1] : c[1];
-          const gz = useCageCentroid ? c[2] : activeSign[2] === -1 ? 2 * mirrorOff[2] - c[2] : c[2];
-          rt.anchor.position.set(gx, gy, gz);
+          const isMirroredSide =
+            !useCageCentroid &&
+            (activeSign[0] === -1 || activeSign[1] === -1 || activeSign[2] === -1);
+          const reflectedC = isMirroredSide
+            ? (() => {
+                const lc = worldToMirrorLocal(c, objOrigin, activeObj.mirror);
+                const lo = getMirrorOffsets(activeObj.mirror);
+                const rl: Vec3 = [
+                  activeSign[0] === -1 ? 2 * lo[0] - lc[0] : lc[0],
+                  activeSign[1] === -1 ? 2 * lo[1] - lc[1] : lc[1],
+                  activeSign[2] === -1 ? 2 * lo[2] - lc[2] : lc[2],
+                ];
+                return mirrorLocalToWorld(rl, objOrigin, activeObj.mirror);
+              })()
+            : c;
+          rt.anchor.position.set(reflectedC[0], reflectedC[1], reflectedC[2]);
           rt.anchor.scale.set(1, 1, 1);
 
           const selectionNormal = computeSelectionNormal(
@@ -4793,9 +4941,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             selectionNormal.z * activeSign[2]
           ).normalize();
 
-          // Default preserves each tool's established orientation (notably Extrude = Normal).
+          const localObjQuat = activeObj.mirror.localRotation
+            ? getMirrorLocalRotation(activeObj.mirror)
+            : null;
+          // Default preserves Extrude = Normal, and aligns Object Mode Scale/Rotate
+          // to the object's local mirror basis so scaling a rotated object never shears.
           const orientation = props.gizmoOrientation === 'default'
-            ? (props.transformMode === 'extrude' ? 'normal' : 'world')
+            ? props.transformMode === 'extrude'
+              ? 'normal'
+              : isObjMode &&
+                localObjQuat &&
+                (props.transformMode === 'scale' || props.transformMode === 'rotate')
+              ? 'local'
+              : 'world'
             : props.gizmoOrientation;
 
           if (orientation === 'normal') {
@@ -4808,9 +4966,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           } else if (orientation === 'view') {
             rt.anchor.quaternion.copy(rt.activeCamera.quaternion);
             rt.transform.setSpace('local');
+          } else if (
+            isObjMode &&
+            localObjQuat &&
+            (orientation === 'local' || orientation === 'gimbal')
+          ) {
+            rt.anchor.quaternion.set(
+              localObjQuat[0],
+              localObjQuat[1],
+              localObjQuat[2],
+              localObjQuat[3]
+            );
+            rt.transform.setSpace('local');
           } else {
-            // Geometry is stored in world space in this editor. Local/Gimbal/Parent
-            // currently share the object's available basis and remain distinct UI choices.
             rt.anchor.quaternion.identity();
             rt.transform.setSpace(orientation === 'world' ? 'world' : 'local');
           }

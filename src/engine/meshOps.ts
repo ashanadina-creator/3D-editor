@@ -1,4 +1,6 @@
 import { cloneMeshData, makeEdgeKey, parseEdgeKey } from './primitives';
+import { add3, cross3, dot3, norm3, scale3, sub3 } from './math';
+import { invRotateVecByQuat, MirrorQuat, rotateVecByQuat } from './mirrorModifier';
 import {
   ActiveBridgeSession,
   ActiveExtrudeSession,
@@ -99,34 +101,13 @@ export function getEdgeMap(mesh: MeshData): Map<EdgeKey, EdgeInfo> {
   return map;
 }
 
-export function subVec(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-export function addVec(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-export function scaleVec(a: Vec3, s: number): Vec3 {
-  return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-export function crossVec(a: Vec3, b: Vec3): Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-export function dotVec(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
+export const subVec = sub3;
+export const addVec = add3;
+export const scaleVec = scale3;
+export const crossVec = cross3;
+export const dotVec = dot3;
 export function normalizeVec(v: Vec3): Vec3 {
-  const len = Math.hypot(v[0], v[1], v[2]);
-  if (len < 1e-8) return [0, 1, 0];
-  return [v[0] / len, v[1] / len, v[2] / len];
+  return norm3(v);
 }
 
 export function computeFaceNormal(face: MeshFace, vertMap: Map<number, MeshVertex>): Vec3 {
@@ -1763,3 +1744,431 @@ export function insertLoopCut(
     newLoopEdgeKeys: Array.from(new Set(newLoopEdgeKeys)),
   };
 }
+
+/**
+ * Mirrors all vertices of a mesh across a local axis (0=X, 1=Y, 2=Z) through `pivot`
+ * (optionally aligned by `quat`) and reverses face winding so normals stay outward.
+ */
+export function flipMeshAcrossAxis(
+  mesh: MeshData,
+  axis: 0 | 1 | 2,
+  pivot: Vec3,
+  quat?: MirrorQuat
+): MeshData {
+  const working = cloneMeshData(mesh);
+  const flipPoint = (p: Vec3): Vec3 => {
+    const rel: Vec3 = [p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]];
+    const local = quat ? invRotateVecByQuat(rel, quat) : rel;
+    const flipped: Vec3 = [local[0], local[1], local[2]];
+    flipped[axis] = -flipped[axis];
+    const worldRel = quat ? rotateVecByQuat(flipped, quat) : flipped;
+    return [worldRel[0] + pivot[0], worldRel[1] + pivot[1], worldRel[2] + pivot[2]];
+  };
+
+  const flipVector = (v: Vec3): Vec3 => {
+    const local = quat ? invRotateVecByQuat(v, quat) : ([v[0], v[1], v[2]] as Vec3);
+    local[axis] = -local[axis];
+    return quat ? rotateVecByQuat(local, quat) : local;
+  };
+
+  working.vertices = working.vertices.map((v) => ({
+    ...v,
+    pos: flipPoint(v.pos),
+  }));
+
+  working.faces = working.faces.map((f) => ({
+    ...f,
+    vertIds: [...f.vertIds].reverse(),
+    uvs: f.uvs ? [...f.uvs].reverse() : undefined,
+  }));
+
+  if (working.shapeKeys?.length) {
+    working.shapeKeys = working.shapeKeys.map((sk) => {
+      const nextOffsets: Record<number, Vec3> = {};
+      for (const [k, delta] of Object.entries(sk.vertexOffsets)) {
+        nextOffsets[Number(k)] = flipVector(delta);
+      }
+      return { ...sk, vertexOffsets: nextOffsets };
+    });
+  }
+
+  return working;
+}
+
+export interface DuplicateMeshResult {
+  mesh: MeshData;
+  newVertIds: number[];
+  newEdgeKeys: EdgeKey[];
+  newFaceIds: number[];
+}
+
+/**
+ * Duplicates selected faces into a detached island shifted by `offset`.
+ */
+export function duplicateFacesInMesh(
+  mesh: MeshData,
+  faceIds: number[],
+  offset: Vec3 = [0, 0, 0]
+): DuplicateMeshResult {
+  const working = cloneMeshData(mesh);
+  const targetSet = new Set(faceIds);
+  const sourceFaces = working.faces.filter((f) => targetSet.has(f.id));
+  if (sourceFaces.length === 0) {
+    return { mesh: working, newVertIds: [], newEdgeKeys: [], newFaceIds: [] };
+  }
+
+  const vertMap = getVertMap(working);
+  const oldToNew = new Map<number, number>();
+  const newVertIds: number[] = [];
+
+  for (const f of sourceFaces) {
+    for (const vid of f.vertIds) {
+      if (oldToNew.has(vid)) continue;
+      const src = vertMap.get(vid);
+      if (!src) continue;
+      const newId = working.nextVertId++;
+      working.vertices.push({
+        id: newId,
+        pos: [
+          src.pos[0] + offset[0],
+          src.pos[1] + offset[1],
+          src.pos[2] + offset[2],
+        ],
+      });
+      oldToNew.set(vid, newId);
+      newVertIds.push(newId);
+    }
+  }
+
+  const newFaceIds: number[] = [];
+  const newEdgeSet = new Set<EdgeKey>();
+
+  for (const f of sourceFaces) {
+    const mappedIds = f.vertIds.map((vid) => oldToNew.get(vid) ?? vid);
+    const newFaceId = working.nextFaceId++;
+    working.faces.push({
+      id: newFaceId,
+      vertIds: mappedIds,
+      uvs: f.uvs ? f.uvs.map((uv) => [uv[0], uv[1]] as [number, number]) : undefined,
+    });
+    newFaceIds.push(newFaceId);
+    for (let i = 0; i < mappedIds.length; i++) {
+      newEdgeSet.add(makeEdgeKey(mappedIds[i], mappedIds[(i + 1) % mappedIds.length]));
+    }
+  }
+
+  return {
+    mesh: working,
+    newVertIds,
+    newEdgeKeys: Array.from(newEdgeSet),
+    newFaceIds,
+  };
+}
+
+/**
+ * Duplicates vertices of selected edges (plus any face whose edges are all selected).
+ */
+export function duplicateEdgesInMesh(
+  mesh: MeshData,
+  edgeKeys: EdgeKey[],
+  offset: Vec3 = [0, 0, 0]
+): DuplicateMeshResult {
+  const working = cloneMeshData(mesh);
+  if (edgeKeys.length === 0) {
+    return { mesh: working, newVertIds: [], newEdgeKeys: [], newFaceIds: [] };
+  }
+
+  const vertMap = getVertMap(working);
+  const selectedEdgeSet = new Set<EdgeKey>(edgeKeys);
+  const oldToNew = new Map<number, number>();
+  const newVertIds: number[] = [];
+  const newEdgeSet = new Set<EdgeKey>();
+
+  const ensureCopy = (vid: number): number | undefined => {
+    const existing = oldToNew.get(vid);
+    if (existing !== undefined) return existing;
+    const src = vertMap.get(vid);
+    if (!src) return undefined;
+    const newId = working.nextVertId++;
+    working.vertices.push({
+      id: newId,
+      pos: [
+        src.pos[0] + offset[0],
+        src.pos[1] + offset[1],
+        src.pos[2] + offset[2],
+      ],
+    });
+    oldToNew.set(vid, newId);
+    newVertIds.push(newId);
+    return newId;
+  };
+
+  for (const ek of edgeKeys) {
+    const [a, b] = parseEdgeKey(ek);
+    const na = ensureCopy(a);
+    const nb = ensureCopy(b);
+    if (na !== undefined && nb !== undefined) {
+      newEdgeSet.add(makeEdgeKey(na, nb));
+    }
+  }
+
+  const newFaceIds: number[] = [];
+  const originalFaces = [...working.faces];
+  for (const f of originalFaces) {
+    let allEdgesSelected = f.vertIds.length >= 3;
+    for (let i = 0; i < f.vertIds.length; i++) {
+      const ek = makeEdgeKey(f.vertIds[i], f.vertIds[(i + 1) % f.vertIds.length]);
+      if (!selectedEdgeSet.has(ek)) {
+        allEdgesSelected = false;
+        break;
+      }
+    }
+    if (!allEdgesSelected) continue;
+    const mappedIds = f.vertIds.map((vid) => oldToNew.get(vid) ?? vid);
+    const newFaceId = working.nextFaceId++;
+    working.faces.push({
+      id: newFaceId,
+      vertIds: mappedIds,
+      uvs: f.uvs ? f.uvs.map((uv) => [uv[0], uv[1]] as [number, number]) : undefined,
+    });
+    newFaceIds.push(newFaceId);
+  }
+
+  return {
+    mesh: working,
+    newVertIds,
+    newEdgeKeys: Array.from(newEdgeSet),
+    newFaceIds,
+  };
+}
+
+/**
+ * Duplicates selected vertices (plus any face whose vertices are all selected).
+ */
+export function duplicateVerticesInMesh(
+  mesh: MeshData,
+  vertIds: number[],
+  offset: Vec3 = [0, 0, 0]
+): DuplicateMeshResult {
+  const working = cloneMeshData(mesh);
+  const uniqueIds = Array.from(new Set(vertIds));
+  if (uniqueIds.length === 0) {
+    return { mesh: working, newVertIds: [], newEdgeKeys: [], newFaceIds: [] };
+  }
+
+  const vertMap = getVertMap(working);
+  const selectedVertSet = new Set<number>(uniqueIds);
+  const oldToNew = new Map<number, number>();
+  const newVertIds: number[] = [];
+
+  for (const vid of uniqueIds) {
+    const src = vertMap.get(vid);
+    if (!src) continue;
+    const newId = working.nextVertId++;
+    working.vertices.push({
+      id: newId,
+      pos: [
+        src.pos[0] + offset[0],
+        src.pos[1] + offset[1],
+        src.pos[2] + offset[2],
+      ],
+    });
+    oldToNew.set(vid, newId);
+    newVertIds.push(newId);
+  }
+
+  const newFaceIds: number[] = [];
+  const newEdgeSet = new Set<EdgeKey>();
+  const originalFaces = [...working.faces];
+
+  for (const f of originalFaces) {
+    if (f.vertIds.length < 3 || !f.vertIds.every((vid) => selectedVertSet.has(vid))) {
+      continue;
+    }
+    const mappedIds = f.vertIds.map((vid) => oldToNew.get(vid) ?? vid);
+    const newFaceId = working.nextFaceId++;
+    working.faces.push({
+      id: newFaceId,
+      vertIds: mappedIds,
+      uvs: f.uvs ? f.uvs.map((uv) => [uv[0], uv[1]] as [number, number]) : undefined,
+    });
+    newFaceIds.push(newFaceId);
+    for (let i = 0; i < mappedIds.length; i++) {
+      newEdgeSet.add(makeEdgeKey(mappedIds[i], mappedIds[(i + 1) % mappedIds.length]));
+    }
+  }
+
+  return {
+    mesh: working,
+    newVertIds,
+    newEdgeKeys: Array.from(newEdgeSet),
+    newFaceIds,
+  };
+}
+
+function runDijkstra<T extends string | number>(
+  start: T,
+  goal: T,
+  getNeighbors: (node: T) => { node: T; weight: number }[]
+): T[] {
+  if (start === goal) return [start];
+  const dist = new Map<T, number>([[start, 0]]);
+  const prev = new Map<T, T>();
+  const visited = new Set<T>();
+  const queue: { node: T; dist: number }[] = [{ node: start, dist: 0 }];
+
+  while (queue.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < queue.length; i++) {
+      if (queue[i].dist < queue[bestIdx].dist) bestIdx = i;
+    }
+    const current = queue.splice(bestIdx, 1)[0];
+    if (visited.has(current.node)) continue;
+    visited.add(current.node);
+    if (current.node === goal) break;
+
+    for (const edge of getNeighbors(current.node)) {
+      if (visited.has(edge.node)) continue;
+      const alt = current.dist + edge.weight;
+      if (alt < (dist.get(edge.node) ?? Infinity)) {
+        dist.set(edge.node, alt);
+        prev.set(edge.node, current.node);
+        queue.push({ node: edge.node, dist: alt });
+      }
+    }
+  }
+
+  if (!prev.has(goal)) return [goal];
+  const path: T[] = [];
+  let curr: T | undefined = goal;
+  while (curr !== undefined) {
+    path.push(curr);
+    if (curr === start) break;
+    curr = prev.get(curr);
+  }
+  path.reverse();
+  return path;
+}
+
+function dist3(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+/**
+ * Computes the geometrically shortest path of vertices along mesh edges.
+ */
+export function findShortestVertexPath(
+  mesh: MeshData,
+  startVertId: number,
+  endVertId: number
+): number[] {
+  const vertMap = getVertMap(mesh);
+  if (!vertMap.has(startVertId) || !vertMap.has(endVertId)) return [endVertId];
+  const adj = new Map<number, { node: number; weight: number }[]>();
+  const edgeMap = getEdgeMap(mesh);
+  for (const edge of edgeMap.values()) {
+    const pA = vertMap.get(edge.a)?.pos;
+    const pB = vertMap.get(edge.b)?.pos;
+    if (!pA || !pB) continue;
+    const w = dist3(pA, pB);
+    if (!adj.has(edge.a)) adj.set(edge.a, []);
+    if (!adj.has(edge.b)) adj.set(edge.b, []);
+    adj.get(edge.a)!.push({ node: edge.b, weight: w });
+    adj.get(edge.b)!.push({ node: edge.a, weight: w });
+  }
+  return runDijkstra(startVertId, endVertId, (v) => adj.get(v) ?? []);
+}
+
+/**
+ * Computes the shortest continuous path of edges sharing vertices.
+ */
+export function findShortestEdgePath(
+  mesh: MeshData,
+  startEdgeKey: EdgeKey,
+  endEdgeKey: EdgeKey
+): EdgeKey[] {
+  const edgeMap = getEdgeMap(mesh);
+  if (!edgeMap.has(startEdgeKey) || !edgeMap.has(endEdgeKey)) return [endEdgeKey];
+  const vertMap = getVertMap(mesh);
+  const edgesByVert = new Map<number, EdgeKey[]>();
+  const midByEdge = new Map<EdgeKey, Vec3>();
+
+  for (const edge of edgeMap.values()) {
+    const pA = vertMap.get(edge.a)?.pos;
+    const pB = vertMap.get(edge.b)?.pos;
+    if (!pA || !pB) continue;
+    midByEdge.set(edge.key, [
+      (pA[0] + pB[0]) / 2,
+      (pA[1] + pB[1]) / 2,
+      (pA[2] + pB[2]) / 2,
+    ]);
+    if (!edgesByVert.has(edge.a)) edgesByVert.set(edge.a, []);
+    if (!edgesByVert.has(edge.b)) edgesByVert.set(edge.b, []);
+    edgesByVert.get(edge.a)!.push(edge.key);
+    edgesByVert.get(edge.b)!.push(edge.key);
+  }
+
+  return runDijkstra(startEdgeKey, endEdgeKey, (ek) => {
+    const info = edgeMap.get(ek);
+    const mA = midByEdge.get(ek);
+    if (!info || !mA) return [];
+    const seen = new Set<EdgeKey>();
+    const neighbors: { node: EdgeKey; weight: number }[] = [];
+    for (const v of [info.a, info.b]) {
+      for (const nb of edgesByVert.get(v) ?? []) {
+        if (nb === ek || seen.has(nb)) continue;
+        seen.add(nb);
+        const mB = midByEdge.get(nb);
+        if (!mB) continue;
+        neighbors.push({ node: nb, weight: dist3(mA, mB) });
+      }
+    }
+    return neighbors;
+  });
+}
+
+/**
+ * Computes the shortest path of edge-adjacent faces between two face IDs.
+ */
+export function findShortestFacePath(
+  mesh: MeshData,
+  startFaceId: number,
+  endFaceId: number
+): number[] {
+  const faceMap = getFaceMap(mesh);
+  if (!faceMap.has(startFaceId) || !faceMap.has(endFaceId)) return [endFaceId];
+  const vertMap = getVertMap(mesh);
+  const centroidByFace = new Map<number, Vec3>();
+  for (const face of mesh.faces) {
+    centroidByFace.set(face.id, computeFaceCentroid(face, vertMap));
+  }
+  const adj = new Map<number, Set<number>>();
+  const edgeMap = getEdgeMap(mesh);
+  for (const edge of edgeMap.values()) {
+    if (edge.faceIds.length < 2) continue;
+    for (let i = 0; i < edge.faceIds.length; i++) {
+      for (let j = i + 1; j < edge.faceIds.length; j++) {
+        const a = edge.faceIds[i];
+        const b = edge.faceIds[j];
+        if (!adj.has(a)) adj.set(a, new Set());
+        if (!adj.has(b)) adj.set(b, new Set());
+        adj.get(a)!.add(b);
+        adj.get(b)!.add(a);
+      }
+    }
+  }
+  return runDijkstra(startFaceId, endFaceId, (fid) => {
+    const cA = centroidByFace.get(fid);
+    if (!cA) return [];
+    const nbs = adj.get(fid);
+    if (!nbs) return [];
+    const list: { node: number; weight: number }[] = [];
+    for (const nb of nbs) {
+      const cB = centroidByFace.get(nb);
+      if (cB) list.push({ node: nb, weight: dist3(cA, cB) });
+    }
+    return list;
+  });
+}
+
+
