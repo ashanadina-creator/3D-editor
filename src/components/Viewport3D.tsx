@@ -205,6 +205,7 @@ interface Viewport3DProps {
   gizmoOrientation: GizmoOrientation;
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
+  fixedViewportController?: boolean;
   orbitLocked: boolean;
   navigationOnly: boolean;
   loopCutPickMode: boolean;
@@ -928,6 +929,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       scene.add(helper);
 
       let frameId = 0;
+      let syncFixedGizmoOverlay = () => {};
       let renderBusy = false;
       let renderDirty = false;
       let lastTime = performance.now();
@@ -1030,6 +1032,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtimeRef.current?.syncReferenceVisibility();
           runtime.updateVertexInstances(cam);
           runtime.updateSelectionOutline(cam);
+          syncFixedGizmoOverlay();
           renderer.render(scene, cam);
           if (
             runtime.lockedMirrorOutlineMesh &&
@@ -1148,6 +1151,199 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           else done();
         });
       };
+
+      // Screen-space transform controller used only for exact axis-aligned views.
+      const fixedGizmoOverlay = document.createElement('div');
+      fixedGizmoOverlay.style.cssText = 'position:absolute;width:92px;height:92px;transform:translate(-50%,-50%);z-index:18;display:none;pointer-events:none;touch-action:none;';
+      const fixedGizmoRing = document.createElement('div');
+      fixedGizmoRing.style.cssText = 'position:absolute;inset:4px;border:2px dashed #38bdf8;border-radius:9999px;box-sizing:border-box;pointer-events:auto;touch-action:none;';
+      const fixedGizmoLine = document.createElement('div');
+      fixedGizmoLine.style.cssText = 'position:absolute;left:50%;top:50%;width:200vw;height:2px;background:rgba(251,146,60,.95);transform-origin:center;display:none;pointer-events:none;box-shadow:0 0 5px rgba(251,146,60,.45);';
+      const fixedGizmoDot = document.createElement('button');
+      fixedGizmoDot.type = 'button';
+      fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
+      fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:20px;height:20px;margin:-10px;border:2px solid #e0f2fe;border-radius:9999px;background:#0ea5e9;box-shadow:0 0 0 5px rgba(14,165,233,.2);padding:0;touch-action:none;pointer-events:auto;';
+      fixedGizmoOverlay.append(fixedGizmoRing, fixedGizmoLine, fixedGizmoDot);
+      container.appendChild(fixedGizmoOverlay);
+      let rotationZeroAngle: number | null = null;
+      let rotationZeroObjectId: string | null = null;
+      let fixedDrag: {
+        pointerId: number;
+        mode: 'translate' | 'rotate' | 'scale' | 'calibrate';
+        startX: number;
+        startY: number;
+        startAnchorPosition: THREE.Vector3;
+        startAnchorQuaternion: THREE.Quaternion;
+        startAnchorScale: THREE.Vector3;
+        startPlanePoint: THREE.Vector3 | null;
+        startAngle: number;
+        moved: boolean;
+      } | null = null;
+      const fixedRaycaster = new THREE.Raycaster();
+      const fixedPointer = new THREE.Vector2();
+      const fixedPlane = new THREE.Plane();
+      const fixedPlanePoint = new THREE.Vector3();
+      const fixedViewAxis = new THREE.Vector3();
+      const fixedProjected = new THREE.Vector3();
+      const getFixedViewAxis = () => {
+        fixedViewAxis.copy(activeCamera.position).sub(orbit.target).normalize();
+        const candidates = [
+          new THREE.Vector3(1,0,0), new THREE.Vector3(-1,0,0),
+          new THREE.Vector3(0,1,0), new THREE.Vector3(0,-1,0),
+          new THREE.Vector3(0,0,1), new THREE.Vector3(0,0,-1),
+        ];
+        let best = candidates[0];
+        let score = -1;
+        for (const candidate of candidates) {
+          const next = fixedViewAxis.dot(candidate);
+          if (next > score) { score = next; best = candidate; }
+        }
+        return score >= 0.999 ? best.clone() : null;
+      };
+      const syncFixedGizmo = () => {
+        const p = propsRef.current;
+        const axis = getFixedViewAxis();
+        const mode = p.transformMode;
+        const enabled = Boolean(
+          p.fixedViewportController &&
+          axis &&
+          (mode === 'translate' || mode === 'rotate' || mode === 'scale') &&
+          !p.navigationOnly && !p.paintSettings.enabled && !p.editMirrorPlane &&
+          !p.rigMode && !p.rigSelection &&
+          transform.object === anchor
+        );
+        helper.visible = !enabled;
+        if (!enabled || !axis) {
+          fixedGizmoOverlay.style.display = 'none';
+          return;
+        }
+        if (rotationZeroObjectId !== p.activeObjectId) {
+          rotationZeroObjectId = p.activeObjectId;
+          rotationZeroAngle = null;
+        }
+        const rect = renderer.domElement.getBoundingClientRect();
+        fixedProjected.copy(anchor.position).project(activeCamera);
+        if (fixedProjected.z < -1 || fixedProjected.z > 1) {
+          fixedGizmoOverlay.style.display = 'none';
+          return;
+        }
+        fixedGizmoOverlay.style.display = 'block';
+        fixedGizmoOverlay.style.left = `${(fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - container.getBoundingClientRect().left}px`;
+        fixedGizmoOverlay.style.top = `${(-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - container.getBoundingClientRect().top}px`;
+        const color = mode === 'translate' ? '#38bdf8' : mode === 'rotate' ? '#fb923c' : '#a78bfa';
+        fixedGizmoRing.style.borderColor = color;
+        fixedGizmoDot.style.background = color;
+        fixedGizmoDot.style.boxShadow = `0 0 0 5px ${mode === 'translate' ? 'rgba(56,189,248,.2)' : mode === 'rotate' ? 'rgba(251,146,60,.2)' : 'rgba(167,139,250,.2)'}`;
+        fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
+        if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
+        fixedGizmoRing.style.borderStyle = mode === 'rotate' && rotationZeroAngle !== null ? 'solid' : 'dashed';
+      };
+      syncFixedGizmoOverlay = syncFixedGizmo;
+
+      const getFixedPlanePoint = (clientX: number, clientY: number) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        fixedPointer.set(
+          ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+          -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1
+        );
+        fixedRaycaster.setFromCamera(fixedPointer, activeCamera);
+        const axis = getFixedViewAxis();
+        if (!axis) return null;
+        fixedPlane.setFromNormalAndCoplanarPoint(axis, anchor.position);
+        return fixedRaycaster.ray.intersectPlane(fixedPlane, fixedPlanePoint)?.clone() ?? null;
+      };
+      const onFixedPointerDown = (event: PointerEvent) => {
+        if (fixedGizmoOverlay.style.display === 'none') return;
+        const p = propsRef.current;
+        const mode = p.transformMode;
+        if (mode !== 'translate' && mode !== 'rotate' && mode !== 'scale') return;
+        const rect = fixedGizmoOverlay.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        const radius = Math.hypot(event.clientX - centerX, event.clientY - centerY);
+        const isDot = event.target === fixedGizmoDot;
+        if (mode !== 'rotate' && !isDot) return;
+        if (mode === 'rotate' && rotationZeroAngle === null && !isDot) return;
+        if (mode === 'rotate' && rotationZeroAngle !== null && radius > 48) return;
+        event.preventDefault();
+        event.stopPropagation();
+        fixedGizmoRing.setPointerCapture(event.pointerId);
+        if (mode === 'rotate' && rotationZeroAngle === null) {
+          fixedDrag = {
+            pointerId:event.pointerId, mode:'calibrate', startX:centerX, startY:centerY,
+            startAnchorPosition:anchor.position.clone(), startAnchorQuaternion:anchor.quaternion.clone(),
+            startAnchorScale:anchor.scale.clone(), startPlanePoint:null, startAngle:0, moved:false
+          };
+          return;
+        }
+        const planePoint = mode === 'translate' ? getFixedPlanePoint(event.clientX,event.clientY) : null;
+        fixedDrag = {
+          pointerId:event.pointerId, mode, startX:event.clientX, startY:event.clientY,
+          startAnchorPosition:anchor.position.clone(), startAnchorQuaternion:anchor.quaternion.clone(),
+          startAnchorScale:anchor.scale.clone(), startPlanePoint:planePoint,
+          startAngle:Math.atan2(-(event.clientY-centerY),event.clientX-centerX), moved:false
+        };
+        anchor.updateMatrixWorld();
+        transform.dispatchEvent({type:'dragging-changed',value:true});
+      };
+      const onFixedPointerMove = (event: PointerEvent) => {
+        const drag = fixedDrag;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (drag.mode === 'calibrate') {
+          if (Math.hypot(dx,dy) > 10) {
+            rotationZeroAngle = Math.atan2(-dy,dx);
+            drag.moved = true;
+          }
+          syncFixedGizmo();
+          requestRender();
+          return;
+        }
+        if (drag.mode === 'translate' && drag.startPlanePoint) {
+          const nextPoint = getFixedPlanePoint(event.clientX,event.clientY);
+          if (nextPoint) anchor.position.copy(drag.startAnchorPosition).add(nextPoint.sub(drag.startPlanePoint));
+        } else if (drag.mode === 'rotate') {
+          const rect = fixedGizmoOverlay.getBoundingClientRect();
+          const angle = Math.atan2(-(event.clientY-(rect.top+rect.height/2)),event.clientX-(rect.left+rect.width/2));
+          let delta = angle-drag.startAngle;
+          delta = Math.atan2(Math.sin(delta),Math.cos(delta));
+          const axis = getFixedViewAxis();
+          if (axis) anchor.quaternion.copy(new THREE.Quaternion().setFromAxisAngle(axis,delta).multiply(drag.startAnchorQuaternion));
+        } else if (drag.mode === 'scale') {
+          const diagonal = (dx + dy) / Math.SQRT2;
+          const factor = THREE.MathUtils.clamp(Math.exp(diagonal / 150),0.001,1000);
+          anchor.scale.copy(drag.startAnchorScale).multiplyScalar(factor);
+        }
+        drag.moved = drag.moved || Math.hypot(dx,dy) > 0.5;
+        anchor.updateMatrixWorld();
+        transform.dispatchEvent({type:'objectChange'});
+        requestRender();
+      };
+      const finishFixedPointer = (event: PointerEvent) => {
+        const drag = fixedDrag;
+        if (!drag || drag.pointerId !== event.pointerId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (drag.mode === 'calibrate') {
+          if (!drag.moved) rotationZeroAngle = null;
+        } else {
+          transform.dispatchEvent({type:'dragging-changed',value:false});
+        }
+        fixedDrag = null;
+        syncFixedGizmo();
+        requestRender();
+      };
+      fixedGizmoRing.addEventListener('pointerdown',onFixedPointerDown);
+      fixedGizmoRing.addEventListener('pointermove',onFixedPointerMove);
+      fixedGizmoRing.addEventListener('pointerup',finishFixedPointer);
+      fixedGizmoRing.addEventListener('pointercancel',finishFixedPointer);
+      fixedGizmoDot.addEventListener('pointerdown',onFixedPointerDown);
+      fixedGizmoDot.addEventListener('pointermove',onFixedPointerMove);
+      fixedGizmoDot.addEventListener('pointerup',finishFixedPointer);
+      fixedGizmoDot.addEventListener('pointercancel',finishFixedPointer);
 
       const updateVertexInstances = (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
@@ -3973,6 +4169,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
         renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
         renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+        fixedGizmoOverlay.remove();
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
         orbit.dispose();
