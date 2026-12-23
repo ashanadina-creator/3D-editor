@@ -54,6 +54,7 @@ import { CollectionTreeView } from './CollectionTreeView';
 import { PaintPanel } from './PaintPanel';
 import { RigPanel } from './RigPanel';
 import { ShapeKeysPanel } from './ShapeKeysPanel';
+import { RadioGroup } from './RadioGroup';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from '../addons/types';
 
 export type DrawerTab = 'customProperties' | 'properties' | 'create' | 'modifiers' | 'rig' | 'anim' | 'reference' | 'paint' | 'material' | 'scene' | 'addons' | 'settings' | 'shapeKeys';
@@ -359,39 +360,29 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               {addIntoActiveMesh ? 'Gabung ke Objek Aktif' : 'Sebagai Objek Baru'}
             </button>
           </div>
-          <div className="space-y-1.5">
-            <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Orientasi gambar</div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                aria-pressed={drawOrientation === 'camera'}
-                onClick={() => onChangeDrawOrientation('camera')}
-                className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${drawOrientation === 'camera' ? 'bg-amber-500/15 border-amber-400/50 text-amber-100' : 'bg-[#222630] border-white/10 text-slate-300'}`}
-              >
-                By Camera
-              </button>
-              <button
-                type="button"
-                aria-pressed={drawOrientation === 'world'}
-                onClick={() => onChangeDrawOrientation('world')}
-                className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${drawOrientation === 'world' ? 'bg-amber-500/15 border-amber-400/50 text-amber-100' : 'bg-[#222630] border-white/10 text-slate-300'}`}
-              >
-                By World Axis
-              </button>
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Mode Draw</div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {([['free', 'Free', 'Bebas'], ['uniform', 'Uniform', 'Semua sisi sama'], ['sequence', 'Sequence', 'Lebar lalu tinggi']] as const).map(([mode, label, description]) => (
-                <button key={mode} type="button" aria-pressed={drawModeType === mode} onClick={() => onChangeDrawModeType(mode)}
-                  className={drawModeType === mode ? 'min-h-[48px] rounded-xl border px-1.5 py-2 text-center bg-amber-500/15 border-amber-400/50 text-amber-100' : 'min-h-[48px] rounded-xl border px-1.5 py-2 text-center bg-[#222630] border-white/10 text-slate-300'}>
-                  <div className="text-xs font-semibold">{label}</div>
-                  <div className="text-[9px] leading-tight text-slate-400">{description}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+          <RadioGroup<'camera' | 'world'>
+            label="Orientasi gambar"
+            value={drawOrientation}
+            onChange={onChangeDrawOrientation}
+            accent="amber"
+            columns={2}
+            options={[
+              { id: 'camera', label: 'By Camera' },
+              { id: 'world', label: 'By World Axis' },
+            ]}
+          />
+          <RadioGroup<'free' | 'uniform' | 'sequence'>
+            label="Mode Draw"
+            value={drawModeType}
+            onChange={onChangeDrawModeType}
+            accent="amber"
+            columns={3}
+            options={[
+              { id: 'free', label: 'Free', description: 'Bebas' },
+              { id: 'uniform', label: 'Uniform', description: 'Semua sisi sama' },
+              { id: 'sequence', label: 'Sequence', description: 'Lebar lalu tinggi' },
+            ]}
+          />
           <button
             type="button"
             onClick={() => onStartDraw(drawPrimitiveType)}

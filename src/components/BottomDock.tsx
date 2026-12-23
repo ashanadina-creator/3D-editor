@@ -63,6 +63,7 @@ import { CollectionTreeView } from './CollectionTreeView';
 import { VertexGroupsPanel } from './VertexGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
+import { RadioGroup } from './RadioGroup';
 
 export type ToolSettingsTab = 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
 
@@ -429,29 +430,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {([
-                { id: 'single', label: 'Satu-satu', icon: <MousePointer className="w-4 h-4" /> },
-                { id: 'rectangle', label: 'Rectangle', icon: <SquareDashedMousePointer className="w-4 h-4" /> },
-                { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
-                { id: 'shortestPath', label: 'Shortest Path', icon: <Route className="w-4 h-4" /> },
-              ] as { id: SelectionToolMode; label: string; icon: React.ReactNode }[]).map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  aria-pressed={selectionToolMode === mode.id}
-                  onClick={() => onChangeSelectionToolMode(mode.id)}
-                  className={`min-h-[44px] px-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 ${
-                    selectionToolMode === mode.id
-                      ? 'bg-sky-500 text-slate-950 border-sky-400'
-                      : 'bg-[#262b38] text-slate-300 border-white/10'
-                  }`}
-                >
-                  {mode.icon}
-                  <span className="truncate">{mode.label}</span>
-                </button>
-              ))}
-            </div>
+            <RadioGroup<SelectionToolMode>
+              ariaLabel="Mode Seleksi"
+              value={selectionToolMode}
+              onChange={onChangeSelectionToolMode}
+              accent="sky"
+              columns={4}
+              options={[
+                { id: 'single', label: 'Satu-satu', icon: <MousePointer className="w-3.5 h-3.5" /> },
+                { id: 'rectangle', label: 'Rectangle', icon: <SquareDashedMousePointer className="w-3.5 h-3.5" /> },
+                { id: 'brush', label: 'Brush', icon: <Brush className="w-3.5 h-3.5" /> },
+                { id: 'shortestPath', label: 'Shortest Path', icon: <Route className="w-3.5 h-3.5" /> },
+              ]}
+            />
             {selectionToolMode === 'shortestPath' && (
               <p className="text-[11px] text-sky-300/90 px-1">
                 Shortest Path aktif: ketuk titik awal, lalu ketuk titik tujuan untuk memilih jalur terpendek.
