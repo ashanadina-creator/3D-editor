@@ -2050,6 +2050,11 @@ export default function App() {
         return;
       }
 
+      if (tab === 'transform') {
+        setOpenToolSettings('transform');
+        return;
+      }
+
       if (tab === 'smear') {
         setTransformMode('smear');
         if (selectionMode === 'object') {
