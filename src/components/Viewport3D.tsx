@@ -5198,7 +5198,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
           rt.anchor.updateMatrixWorld();
           rt.transform.attach(rt.anchor);
-        } else if (!rt.dragState.dragging) {
+        } else if (!rt.dragState.dragging || props.transformMode === 'select') {
+          // Select Mode must never retain the previous transform gizmo/anchor.
           rt.transform.detach();
         }
       }
