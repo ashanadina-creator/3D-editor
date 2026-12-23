@@ -1154,6 +1154,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       // Screen-space transform controller used only for exact axis-aligned views.
       const fixedGizmoOverlay = document.createElement('div');
+      if (window.getComputedStyle(container).position === 'static') container.style.position = 'relative';
       fixedGizmoOverlay.style.cssText = 'position:absolute;width:92px;height:92px;transform:translate(-50%,-50%);z-index:18;display:none;pointer-events:none;touch-action:none;';
       const fixedGizmoRing = document.createElement('div');
       fixedGizmoRing.style.cssText = 'position:absolute;inset:4px;border:2px dashed #38bdf8;border-radius:9999px;box-sizing:border-box;pointer-events:auto;touch-action:none;';
@@ -1231,6 +1232,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         fixedGizmoOverlay.style.left = `${(fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - container.getBoundingClientRect().left}px`;
         fixedGizmoOverlay.style.top = `${(-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - container.getBoundingClientRect().top}px`;
         const color = mode === 'translate' ? '#38bdf8' : mode === 'rotate' ? '#fb923c' : '#a78bfa';
+        fixedGizmoRing.title = mode === 'rotate'
+          ? rotationZeroAngle === null ? 'Seret titik pusat untuk menetapkan arah 0°' : 'Seret pada lingkaran untuk memutar'
+          : mode === 'scale' ? 'Seret titik ke kiri-atas untuk mengecilkan, kanan-bawah untuk membesarkan' : 'Seret titik untuk menggeser';
         fixedGizmoRing.style.borderColor = color;
         fixedGizmoDot.style.background = color;
         fixedGizmoDot.style.boxShadow = `0 0 0 5px ${mode === 'translate' ? 'rgba(56,189,248,.2)' : mode === 'rotate' ? 'rgba(251,146,60,.2)' : 'rgba(167,139,250,.2)'}`;
@@ -1340,10 +1344,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       fixedGizmoRing.addEventListener('pointermove',onFixedPointerMove);
       fixedGizmoRing.addEventListener('pointerup',finishFixedPointer);
       fixedGizmoRing.addEventListener('pointercancel',finishFixedPointer);
-      fixedGizmoDot.addEventListener('pointerdown',onFixedPointerDown);
-      fixedGizmoDot.addEventListener('pointermove',onFixedPointerMove);
-      fixedGizmoDot.addEventListener('pointerup',finishFixedPointer);
-      fixedGizmoDot.addEventListener('pointercancel',finishFixedPointer);
 
       const updateVertexInstances = (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
