@@ -9,3 +9,13 @@ createRoot(document.getElementById('root')!).render(
     <DataBlockProvider><App /></DataBlockProvider>
   </RuntimeErrorMonitor>
 );
+
+// Register the PWA worker at Vite's base path so GitHub Pages project
+// deployments (/3D-editor/) and root deployments both use the right scope.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    const baseUrl = import.meta.env.BASE_URL;
+    navigator.serviceWorker.register(`${baseUrl}sw.js`, { scope: baseUrl })
+      .catch((error) => console.warn('Zeliya3D offline support could not be enabled:', error));
+  });
+}
