@@ -1273,6 +1273,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           animation={sceneAnimation}
           playing={sceneAnimPlaying}
           time={sceneAnimTime}
+          objects={objects}
           activeObject={activeObject}
           armatures={armatures}
           activeArmatureId={activeArmatureId}

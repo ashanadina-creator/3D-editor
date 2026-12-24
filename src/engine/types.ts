@@ -356,7 +356,66 @@ export interface AnimationTrack {
   propertyType?: AnimatableValueType;
   // Optional world-origin snapshot when kind === 'object' so moved objects record exact delta without double-applying
   baseOrigin?: Vec3;
+  // Optional Action strip window in seconds so sequenced strips don't overwrite each other outside their range
+  clipStart?: number;
+  clipEnd?: number;
+  // Optional Action clipRef ID so overlapping same-object strips can blend via BlendSpace1D
+  sourceRefId?: string;
   keyframes: AnimationTrackKeyframe[];
+}
+
+export interface ObjectAnimationClip {
+  id: string;
+  name: string;
+  objectId: string;
+  duration?: number;
+  tracks: AnimationTrack[];
+}
+
+export interface SceneActionClipRef {
+  id: string;
+  objectId: string;
+  clipId: string;
+  startOffset?: number; // seconds
+  /** Playback time scale (> 1 stretches the track slower, < 1 compresses it faster). */
+  timeScale?: number;
+  muted?: boolean;
+}
+
+export type BlendSpace1DMode = 'crossfade' | 'manual';
+export type BlendSpace1DCurve = 'linear' | 'smooth' | 'easeIn' | 'easeOut';
+
+export interface BlendSpace1DPoint {
+  refId: string;
+  position: number;
+}
+
+export interface ActionBlendSpace1D {
+  /** Deterministic key for the overlapping same-object strip pair, e.g. `${objectId}::${refA}|${refB}` */
+  id: string;
+  objectId: string;
+  refIds: string[];
+  mode: BlendSpace1DMode;
+  curve: BlendSpace1DCurve;
+  minSpace: number;
+  maxSpace: number;
+  /** Godot-style 1D blend_position used when mode === 'manual' */
+  blendPosition: number;
+  /** Positions of each overlapping clip along the 1D axis */
+  points: BlendSpace1DPoint[];
+  /** Optional flip direction for automatic crossfade across the overlap window */
+  reverse?: boolean;
+}
+
+export interface SceneActionItem {
+  id: string;
+  name: string;
+  duration: number; // seconds
+  clipRefs: SceneActionClipRef[];
+  /** Non-object tracks inside this action (camera, scene property, standalone armature). */
+  sharedTracks?: AnimationTrack[];
+  /** Saved Godot-style BlendSpace1D configs for overlapping same-object strips. */
+  blendSpaces?: ActionBlendSpace1D[];
 }
 
 export interface SceneAnimationState {
@@ -367,6 +426,14 @@ export interface SceneAnimationState {
   autoKey: boolean;
   defaultEasing: AnimationEasing;
   tracks: AnimationTrack[];
+  /** Per-object animation clips owned strictly by individual objects. */
+  objectClips?: ObjectAnimationClip[];
+  /** Currently selected clip ID per object inside the Animasi tab. */
+  activeClipByObject?: Record<string, string>;
+  /** Cutscene/Action definitions combining animations across multiple objects. */
+  actions?: SceneActionItem[];
+  /** Currently active Action ID. */
+  activeActionId?: string | null;
 }
 
 export interface AnimatedObjectPreviewState {

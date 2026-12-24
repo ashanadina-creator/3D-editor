@@ -1816,7 +1816,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 },
                 {
                   id: 'anim',
-                  label: animTrackCount > 0 ? `Anim · ${animTrackCount}` : 'Anim',
+                  label: animTrackCount > 0 ? `Action · ${animTrackCount}` : 'Action',
                   icon: <Film className="w-3.5 h-3.5 shrink-0" />,
                 },
                 {

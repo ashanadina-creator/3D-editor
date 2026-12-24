@@ -78,8 +78,11 @@ import {
   deleteTrackKeyframe,
   evaluateSceneAnimation,
   getShapeKeyAnimationPropertyId,
+  getTrackOwnerObjectId,
   samplePropertyValue,
   replaceTrackByKindAndTarget,
+  syncObjectTracksIntoClip,
+  syncSharedTracksIntoActiveAction,
   togglePropertyKeyframe,
   upsertPropertyKeyframe,
   upsertTrackKeyframe,
@@ -4154,7 +4157,7 @@ export default function App() {
         },
       }
     );
-    const next: SceneAnimationState = existingTrack
+    const nextRaw2: SceneAnimationState = existingTrack
       ? nextRaw
       : {
           ...nextRaw,
@@ -4164,15 +4167,16 @@ export default function App() {
               : tr
           ),
         };
+    const next = syncObjectTracksIntoClip(sceneAnimation, objectsRef.current, activeObject.id, nextRaw2);
     setSceneAnimation(next);
-    showToast(`Keyframe objek "${activeObject.name}" disimpan @ ${t.toFixed(2)}s`);
+    showToast(`Keyframe transform "${activeObject.name}" disimpan @ ${t.toFixed(2)}s`);
   }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
 
   const handleKeyframeMaterial = useCallback(() => {
     if (!activeObject) return;
     setSceneAnimPlaying(false);
     const t = sceneAnimTime;
-    const next = upsertTrackKeyframe(
+    const raw = upsertTrackKeyframe(
       sceneAnimation,
       'material',
       activeObject.id,
@@ -4187,7 +4191,7 @@ export default function App() {
         },
       }
     );
-    setSceneAnimation(next);
+    setSceneAnimation(syncObjectTracksIntoClip(sceneAnimation, objectsRef.current, activeObject.id, raw));
     showToast(`Keyframe material disimpan @ ${t.toFixed(2)}s`);
   }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
 
@@ -4195,7 +4199,7 @@ export default function App() {
     if (!activeObject) return;
     setSceneAnimPlaying(false);
     const t = sceneAnimTime;
-    const next = upsertTrackKeyframe(
+    const raw = upsertTrackKeyframe(
       sceneAnimation,
       'modifier',
       activeObject.id,
@@ -4208,7 +4212,7 @@ export default function App() {
         },
       }
     );
-    setSceneAnimation(next);
+    setSceneAnimation(syncObjectTracksIntoClip(sceneAnimation, objectsRef.current, activeObject.id, raw));
     showToast(`Keyframe modifier disimpan @ ${t.toFixed(2)}s`);
   }, [activeObject, sceneAnimation, sceneAnimTime, showToast]);
 
@@ -4217,7 +4221,7 @@ export default function App() {
     const cam = viewportRef.current?.getCameraState();
     if (!cam) return;
     const t = sceneAnimTime;
-    const next = upsertTrackKeyframe(
+    const raw = upsertTrackKeyframe(
       sceneAnimation,
       'camera',
       'active-camera',
@@ -4230,7 +4234,7 @@ export default function App() {
         },
       }
     );
-    setSceneAnimation(next);
+    setSceneAnimation(syncSharedTracksIntoActiveAction(raw, objectsRef.current));
     showToast(`Keyframe kamera disimpan @ ${t.toFixed(2)}s`);
   }, [sceneAnimation, sceneAnimTime, showToast]);
 
@@ -4239,7 +4243,7 @@ export default function App() {
     const shapeKey = target?.mesh.shapeKeys?.find((key) => key.id === shapeKeyId);
     if (!target || !shapeKey) return;
     setSceneAnimPlaying(false);
-    const next = upsertPropertyKeyframe(
+    const raw = upsertPropertyKeyframe(
       sceneAnimation,
       getShapeKeyAnimationPropertyId(objectId, shapeKeyId),
       target.name + ' · ' + shapeKey.name + ' Value',
@@ -4247,7 +4251,7 @@ export default function App() {
       'number',
       sceneAnimTime
     );
-    setSceneAnimation(next);
+    setSceneAnimation(syncObjectTracksIntoClip(sceneAnimation, objectsRef.current, objectId, raw));
     showToast('Keyframe Shape Key "' + shapeKey.name + '" disimpan @ ' + sceneAnimTime.toFixed(2) + 's');
   }, [objects, sceneAnimation, sceneAnimTime, showToast]);
 
@@ -4386,7 +4390,12 @@ export default function App() {
       if (preset === 'cameraOrbit') {
         const cam = viewportRef.current?.getCameraState();
         const track = createCameraOrbitPreset(activeObject, cam?.position ?? null, Math.max(3, sceneAnimation.duration));
-        setSceneAnimation((prev) => replaceTrackByKindAndTarget(prev, track));
+        setSceneAnimation((prev) =>
+          syncSharedTracksIntoActiveAction(
+            replaceTrackByKindAndTarget(prev, track),
+            objectsRef.current
+          )
+        );
         setSceneAnimTime(0);
         setSceneAnimPlaying(true);
         showToast('Preset Orbit Kamera 360° aktif');
@@ -4403,7 +4412,10 @@ export default function App() {
           ? createObjectFloatPreset(activeObject, 3.0)
           : createMaterialPulsePreset(activeObject, 2.4);
 
-      setSceneAnimation((prev) => replaceTrackByKindAndTarget(prev, track));
+      setSceneAnimation((prev) => {
+        const raw = replaceTrackByKindAndTarget(prev, track);
+        return syncObjectTracksIntoClip(prev, objectsRef.current, activeObject.id, raw);
+      });
       setSceneAnimTime(0);
       setSceneAnimPlaying(true);
       showToast(`Preset "${track.name}" aktif`);
@@ -4413,26 +4425,60 @@ export default function App() {
 
   const handleDeleteAnimTrack = useCallback((trackId: string) => {
     setSceneAnimPlaying(false);
-    setSceneAnimation((prev) => ({
-      ...prev,
-      tracks: prev.tracks.filter((t) => t.id !== trackId),
-    }));
+    setSceneAnimation((prev) => {
+      const removed = prev.tracks.find((t) => t.id === trackId);
+      const raw: SceneAnimationState = {
+        ...prev,
+        tracks: prev.tracks.filter((t) => t.id !== trackId),
+      };
+      if (!removed) return raw;
+      const ownerId = getTrackOwnerObjectId(removed, objectsRef.current);
+      if (ownerId) {
+        return syncObjectTracksIntoClip(prev, objectsRef.current, ownerId, raw);
+      }
+      return syncSharedTracksIntoActiveAction(raw, objectsRef.current);
+    });
     viewportRef.current?.resetAnimationPreview();
-    showToast('Track animasi dihapus');
+    showToast('Channel animasi dihapus');
   }, [showToast]);
 
   const handleDeleteAnimKeyframe = useCallback((trackId: string, keyframeId: string) => {
-    setSceneAnimation((prev) => deleteTrackKeyframe(prev, trackId, keyframeId));
+    setSceneAnimation((prev) => {
+      const target = prev.tracks.find((t) => t.id === trackId);
+      const raw = deleteTrackKeyframe(prev, trackId, keyframeId);
+      if (!target) return raw;
+      const ownerId = getTrackOwnerObjectId(target, objectsRef.current);
+      if (ownerId) {
+        return syncObjectTracksIntoClip(prev, objectsRef.current, ownerId, raw);
+      }
+      return syncSharedTracksIntoActiveAction(raw, objectsRef.current);
+    });
     showToast('Keyframe dihapus');
   }, [showToast]);
 
   const handleClearAllAnimTracks = useCallback(() => {
     setSceneAnimPlaying(false);
     setSceneAnimTime(0);
-    setSceneAnimation((prev) => ({ ...prev, tracks: [] }));
+    if (activeObject) {
+      setSceneAnimation((prev) => {
+        const raw: SceneAnimationState = {
+          ...prev,
+          tracks: prev.tracks.filter(
+            (t) => getTrackOwnerObjectId(t, objectsRef.current) !== activeObject.id
+          ),
+        };
+        return syncObjectTracksIntoClip(prev, objectsRef.current, activeObject.id, raw);
+      });
+      viewportRef.current?.resetAnimationPreview();
+      showToast(`Semua keyframe "${activeObject.name}" dihapus`);
+      return;
+    }
+    setSceneAnimation((prev) =>
+      syncSharedTracksIntoActiveAction({ ...prev, tracks: [] }, objectsRef.current)
+    );
     viewportRef.current?.resetAnimationPreview();
     showToast('Semua track timeline dihapus');
-  }, [showToast]);
+  }, [activeObject, showToast]);
 
   const handleSetPropertyKeyframe = useCallback(
     (
@@ -4443,9 +4489,15 @@ export default function App() {
     ) => {
       setSceneAnimPlaying(false);
       const t = sceneAnimTimeRef.current;
-      setSceneAnimation((prev) =>
-        upsertPropertyKeyframe(prev, propertyId, label, value, valueType, t)
-      );
+      setSceneAnimation((prev) => {
+        const raw = upsertPropertyKeyframe(prev, propertyId, label, value, valueType, t);
+        const ownerTrack = raw.tracks.find((tr) => tr.kind === 'property' && tr.targetId === propertyId);
+        const ownerId = ownerTrack ? getTrackOwnerObjectId(ownerTrack, objectsRef.current) : null;
+        if (ownerId) {
+          return syncObjectTracksIntoClip(prev, objectsRef.current, ownerId, raw);
+        }
+        return syncSharedTracksIntoActiveAction(raw, objectsRef.current);
+      });
     },
     []
   );
@@ -4460,8 +4512,15 @@ export default function App() {
       setSceneAnimPlaying(false);
       const t = sceneAnimTimeRef.current;
       const res = togglePropertyKeyframe(sceneAnimRef.current, propertyId, label, value, valueType, t);
-      sceneAnimRef.current = res.state;
-      setSceneAnimation(res.state);
+      const ownerTrack =
+        res.state.tracks.find((tr) => tr.kind === 'property' && tr.targetId === propertyId) ??
+        sceneAnimRef.current.tracks.find((tr) => tr.kind === 'property' && tr.targetId === propertyId);
+      const ownerId = ownerTrack ? getTrackOwnerObjectId(ownerTrack, objectsRef.current) : null;
+      const synced = ownerId
+        ? syncObjectTracksIntoClip(sceneAnimRef.current, objectsRef.current, ownerId, res.state)
+        : syncSharedTracksIntoActiveAction(res.state, objectsRef.current);
+      sceneAnimRef.current = synced;
+      setSceneAnimation(synced);
       showToast(
         res.action === 'added'
           ? `Keyframe "${label}" disimpan @ ${t.toFixed(2)}s`
@@ -5259,7 +5318,7 @@ export default function App() {
                   : `Rig Mode · ${activeArmature.name} · Ketuk bone/IK`
                 : 'Rig Mode · Buat Humanoid Preset atau Mannequin'
               : activeDrawer === 'anim'
-              ? `${sceneAnimPlaying ? '▶ Animasi Berjalan' : 'Timeline Animasi'} · ${sceneAnimTime.toFixed(2)}s / ${sceneAnimation.duration.toFixed(1)}s`
+              ? `${sceneAnimPlaying ? '▶ Action Berjalan' : 'Action Timeline'} · ${sceneAnimTime.toFixed(2)}s / ${sceneAnimation.duration.toFixed(1)}s`
               : loopCutPickMode
               ? 'Loop Cut · Ketuk Edge yang ingin dipotong'
               : paintSettings.enabled

@@ -1,4 +1,5 @@
 import {
+  ActionBlendSpace1D,
   AnimatableValue,
   AnimatableValueType,
   AnimatedCameraPreviewState,
@@ -9,9 +10,13 @@ import {
   AnimationTrackKeyframe,
   AnimationTrackKind,
   ArmatureData,
+  BlendSpace1DCurve,
   ConstraintDefinition,
   CustomPropertyDefinition,
   DriverTransformChannel,
+  ObjectAnimationClip,
+  SceneActionClipRef,
+  SceneActionItem,
   SceneAnimationState,
   SceneObject,
   Vec3,
@@ -49,6 +54,10 @@ export function createDefaultSceneAnimation(): SceneAnimationState {
     autoKey: false,
     defaultEasing: 'smooth',
     tracks: [],
+    objectClips: [],
+    activeClipByObject: {},
+    actions: [],
+    activeActionId: null,
   };
 }
 
@@ -211,8 +220,88 @@ export function evaluateSceneAnimation(
     return objectStates[id];
   };
 
+  // Determine active BlendSpace1D weights per (objectId, refId) when evaluating an Action
+  const hasSourceRefs = state.tracks.some((tr) => Boolean(tr.sourceRefId));
+  const activeAction = hasSourceRefs ? getActiveSceneAction(state) : undefined;
+  const activeOverlaps = activeAction
+    ? detectActionOverlaps(activeAction, state.objectClips ?? [], duration).filter(
+        (ov) => tNorm >= ov.start - 1e-4 && tNorm <= ov.end + 1e-4
+      )
+    : [];
+
+  // Map: refId -> normalized BlendSpace1D weight for the currently active overlap(s)
+  const weightByRefId = new Map<string, number>();
+  const overlapObjIds = new Set<string>();
+  for (const ov of activeOverlaps) {
+    overlapObjIds.add(ov.objectId);
+    const weights = evaluateBlendSpaceWeights(ov.blendSpace, ov.start, ov.end, tNorm);
+    for (const [refId, w] of Object.entries(weights)) {
+      const prev = weightByRefId.get(refId);
+      weightByRefId.set(refId, prev === undefined ? w : prev * w);
+    }
+  }
+
+  // Per-channel weighted accumulators so overlapping strips blend smoothly instead of overwriting
+  type VecAcc = { sum: Vec3; w: number };
+  type NumAcc = { sum: number; w: number };
+  type ColorSample = { color: string; w: number };
+  type BoolSample = { val: boolean; w: number };
+  const objBlendAcc = new Map<
+    string,
+    {
+      pos?: VecAcc;
+      rot?: VecAcc;
+      scale?: VecAcc;
+      visible?: BoolSample;
+      color?: ColorSample[];
+      opacity?: NumAcc;
+      roughness?: NumAcc;
+      metalness?: NumAcc;
+    }
+  >();
+  const modBlendAcc = new Map<string, { smoothFactor?: NumAcc; shrinkwrapOffset?: NumAcc }>();
+  const propBlendAcc = new Map<
+    string,
+    { valueType: AnimatableValueType; samples: { value: AnimatableValue; w: number }[] }
+  >();
+  const armBlendAcc = new Map<string, { arm: ArmatureData; w: number }[]>();
+
+  const ensureObjAcc = (id: string) => {
+    let acc = objBlendAcc.get(id);
+    if (!acc) {
+      acc = {};
+      objBlendAcc.set(id, acc);
+    }
+    return acc;
+  };
+  const addVec = (cur: VecAcc | undefined, v: Vec3, w: number): VecAcc =>
+    cur
+      ? { sum: [cur.sum[0] + v[0] * w, cur.sum[1] + v[1] * w, cur.sum[2] + v[2] * w], w: cur.w + w }
+      : { sum: [v[0] * w, v[1] * w, v[2] * w], w };
+  const addNum = (cur: NumAcc | undefined, n: number, w: number): NumAcc =>
+    cur ? { sum: cur.sum + n * w, w: cur.w + w } : { sum: n * w, w };
+
+  const getTrackWeight = (track: AnimationTrack): number => {
+    if (!track.sourceRefId) return 1;
+    const w = weightByRefId.get(track.sourceRefId);
+    return w !== undefined ? w : 1;
+  };
+
   for (const track of state.tracks) {
     if (track.muted) continue;
+
+    const hasWindow =
+      track.clipStart !== undefined && track.clipEnd !== undefined;
+    if (hasWindow) {
+      if (tNorm < (track.clipStart as number) - 1e-4 || tNorm > (track.clipEnd as number) + 1e-4) {
+        continue;
+      }
+    }
+
+    const trackWeight = getTrackWeight(track);
+    if (trackWeight <= 1e-5 && overlapObjIds.size > 0 && track.sourceRefId && weightByRefId.has(track.sourceRefId)) {
+      continue;
+    }
 
     if (track.kind === 'armature') {
       const baseArm = armatures.find((a) => a.id === track.targetId);
@@ -222,94 +311,192 @@ export function evaluateSceneAnimation(
         baseArm.animations[0];
       if (!clip || clip.keyframes.length === 0) continue;
       const spd = track.speed ?? 1;
-      const sampled = sampleArmatureAnimation(baseArm, clip, tNorm * spd);
-      armMap.set(sampled.id, sampled);
+      const localTime = Math.max(0, tNorm - (track.clipStart ?? 0));
+      const sampled = sampleArmatureAnimation(baseArm, clip, localTime * spd);
+      if (track.sourceRefId && weightByRefId.has(track.sourceRefId)) {
+        const list = armBlendAcc.get(sampled.id) ?? [];
+        list.push({ arm: sampled, w: trackWeight });
+        armBlendAcc.set(sampled.id, list);
+      } else {
+        armMap.set(sampled.id, sampled);
+      }
       continue;
     }
 
     const bracket = findBracketKeyframes(track.keyframes, tNorm, state.defaultEasing);
     if (!bracket) continue;
     const { k0, k1, alpha } = bracket;
+    const isBlendedTrack = Boolean(track.sourceRefId && weightByRefId.has(track.sourceRefId));
 
     if (track.kind === 'object') {
-      const st = ensureObjState(track.targetId);
       const v0 = k0.object;
       const v1 = k1.object;
-      if (v0?.posOffset || v1?.posOffset) {
-        const sampledOffset = lerpVec3(
-          v0?.posOffset ?? [0, 0, 0],
-          v1?.posOffset ?? v0?.posOffset ?? [0, 0, 0],
-          alpha
-        );
-        if (track.baseOrigin) {
-          const targetObj = _objects.find((item) => item.id === track.targetId);
-          const curOrigin = targetObj?.origin ?? track.baseOrigin;
-          st.posOffset = [
-            sampledOffset[0] + (track.baseOrigin[0] - curOrigin[0]),
-            sampledOffset[1] + (track.baseOrigin[1] - curOrigin[1]),
-            sampledOffset[2] + (track.baseOrigin[2] - curOrigin[2]),
-          ];
-        } else {
-          st.posOffset = sampledOffset;
+      if (isBlendedTrack) {
+        const acc = ensureObjAcc(track.targetId);
+        if (v0?.posOffset || v1?.posOffset) {
+          const sampledOffset = lerpVec3(
+            v0?.posOffset ?? [0, 0, 0],
+            v1?.posOffset ?? v0?.posOffset ?? [0, 0, 0],
+            alpha
+          );
+          const adjusted: Vec3 = track.baseOrigin
+            ? (() => {
+                const targetObj = _objects.find((item) => item.id === track.targetId);
+                const curOrigin = targetObj?.origin ?? track.baseOrigin;
+                return [
+                  sampledOffset[0] + (track.baseOrigin[0] - curOrigin[0]),
+                  sampledOffset[1] + (track.baseOrigin[1] - curOrigin[1]),
+                  sampledOffset[2] + (track.baseOrigin[2] - curOrigin[2]),
+                ];
+              })()
+            : sampledOffset;
+          acc.pos = addVec(acc.pos, adjusted, trackWeight);
+        }
+        if (v0?.rotation || v1?.rotation) {
+          const rot = lerpVec3(
+            v0?.rotation ?? [0, 0, 0],
+            v1?.rotation ?? v0?.rotation ?? [0, 0, 0],
+            alpha
+          );
+          acc.rot = addVec(acc.rot, rot, trackWeight);
+        }
+        if (v0?.scale || v1?.scale) {
+          const sc = lerpVec3(
+            v0?.scale ?? [1, 1, 1],
+            v1?.scale ?? v0?.scale ?? [1, 1, 1],
+            alpha
+          );
+          acc.scale = addVec(acc.scale, sc, trackWeight);
+        }
+        if (v0?.visible !== undefined) {
+          const vis = alpha >= 1 && v1?.visible !== undefined ? v1.visible : v0.visible;
+          if (!acc.visible || trackWeight >= acc.visible.w) {
+            acc.visible = { val: vis, w: trackWeight };
+          }
+        }
+      } else {
+        const st = ensureObjState(track.targetId);
+        if (v0?.posOffset || v1?.posOffset) {
+          const sampledOffset = lerpVec3(
+            v0?.posOffset ?? [0, 0, 0],
+            v1?.posOffset ?? v0?.posOffset ?? [0, 0, 0],
+            alpha
+          );
+          if (track.baseOrigin) {
+            const targetObj = _objects.find((item) => item.id === track.targetId);
+            const curOrigin = targetObj?.origin ?? track.baseOrigin;
+            st.posOffset = [
+              sampledOffset[0] + (track.baseOrigin[0] - curOrigin[0]),
+              sampledOffset[1] + (track.baseOrigin[1] - curOrigin[1]),
+              sampledOffset[2] + (track.baseOrigin[2] - curOrigin[2]),
+            ];
+          } else {
+            st.posOffset = sampledOffset;
+          }
+        }
+        if (v0?.rotation || v1?.rotation) {
+          st.rotation = lerpVec3(
+            v0?.rotation ?? [0, 0, 0],
+            v1?.rotation ?? v0?.rotation ?? [0, 0, 0],
+            alpha
+          );
+        }
+        if (v0?.scale || v1?.scale) {
+          st.scale = lerpVec3(
+            v0?.scale ?? [1, 1, 1],
+            v1?.scale ?? v0?.scale ?? [1, 1, 1],
+            alpha
+          );
+        }
+        if (v0?.visible !== undefined) {
+          st.visible = alpha >= 1 && v1?.visible !== undefined ? v1.visible : v0.visible;
         }
       }
-      if (v0?.rotation || v1?.rotation) {
-        st.rotation = lerpVec3(
-          v0?.rotation ?? [0, 0, 0],
-          v1?.rotation ?? v0?.rotation ?? [0, 0, 0],
-          alpha
-        );
-      }
-      if (v0?.scale || v1?.scale) {
-        st.scale = lerpVec3(
-          v0?.scale ?? [1, 1, 1],
-          v1?.scale ?? v0?.scale ?? [1, 1, 1],
-          alpha
-        );
-      }
-      if (v0?.visible !== undefined) {
-        st.visible = alpha >= 1 && v1?.visible !== undefined ? v1.visible : v0.visible;
-      }
     } else if (track.kind === 'material') {
-      const st = ensureObjState(track.targetId);
       const v0 = k0.material;
       const v1 = k1.material;
-      if (v0?.color || v1?.color) {
-        const c0 = v0?.color ?? '#cbd5e1';
-        const c1 = v1?.color ?? c0;
-        st.color = lerpHexColor(c0, c1, alpha);
-      }
-      if (v0?.opacity !== undefined || v1?.opacity !== undefined) {
-        st.opacity = lerp(v0?.opacity ?? 1, v1?.opacity ?? v0?.opacity ?? 1, alpha);
-      }
-      if (v0?.roughness !== undefined || v1?.roughness !== undefined) {
-        st.roughness = lerp(v0?.roughness ?? 0.5, v1?.roughness ?? v0?.roughness ?? 0.5, alpha);
-      }
-      if (v0?.metalness !== undefined || v1?.metalness !== undefined) {
-        st.metalness = lerp(v0?.metalness ?? 0.1, v1?.metalness ?? v0?.metalness ?? 0.1, alpha);
+      if (isBlendedTrack) {
+        const acc = ensureObjAcc(track.targetId);
+        if (v0?.color || v1?.color) {
+          const c0 = v0?.color ?? '#cbd5e1';
+          const c1 = v1?.color ?? c0;
+          acc.color = [...(acc.color ?? []), { color: lerpHexColor(c0, c1, alpha), w: trackWeight }];
+        }
+        if (v0?.opacity !== undefined || v1?.opacity !== undefined) {
+          acc.opacity = addNum(acc.opacity, lerp(v0?.opacity ?? 1, v1?.opacity ?? v0?.opacity ?? 1, alpha), trackWeight);
+        }
+        if (v0?.roughness !== undefined || v1?.roughness !== undefined) {
+          acc.roughness = addNum(
+            acc.roughness,
+            lerp(v0?.roughness ?? 0.5, v1?.roughness ?? v0?.roughness ?? 0.5, alpha),
+            trackWeight
+          );
+        }
+        if (v0?.metalness !== undefined || v1?.metalness !== undefined) {
+          acc.metalness = addNum(
+            acc.metalness,
+            lerp(v0?.metalness ?? 0.1, v1?.metalness ?? v0?.metalness ?? 0.1, alpha),
+            trackWeight
+          );
+        }
+      } else {
+        const st = ensureObjState(track.targetId);
+        if (v0?.color || v1?.color) {
+          const c0 = v0?.color ?? '#cbd5e1';
+          const c1 = v1?.color ?? c0;
+          st.color = lerpHexColor(c0, c1, alpha);
+        }
+        if (v0?.opacity !== undefined || v1?.opacity !== undefined) {
+          st.opacity = lerp(v0?.opacity ?? 1, v1?.opacity ?? v0?.opacity ?? 1, alpha);
+        }
+        if (v0?.roughness !== undefined || v1?.roughness !== undefined) {
+          st.roughness = lerp(v0?.roughness ?? 0.5, v1?.roughness ?? v0?.roughness ?? 0.5, alpha);
+        }
+        if (v0?.metalness !== undefined || v1?.metalness !== undefined) {
+          st.metalness = lerp(v0?.metalness ?? 0.1, v1?.metalness ?? v0?.metalness ?? 0.1, alpha);
+        }
       }
     } else if (track.kind === 'modifier') {
       const v0 = k0.modifier;
       const v1 = k1.modifier;
-      const ov: { smoothFactor?: number; shrinkwrapOffset?: number } = {};
-      if (v0?.smoothFactor !== undefined || v1?.smoothFactor !== undefined) {
-        ov.smoothFactor = lerp(
-          v0?.smoothFactor ?? 0.5,
-          v1?.smoothFactor ?? v0?.smoothFactor ?? 0.5,
-          alpha
-        );
+      if (isBlendedTrack) {
+        const acc = modBlendAcc.get(track.targetId) ?? {};
+        if (v0?.smoothFactor !== undefined || v1?.smoothFactor !== undefined) {
+          acc.smoothFactor = addNum(
+            acc.smoothFactor,
+            lerp(v0?.smoothFactor ?? 0.5, v1?.smoothFactor ?? v0?.smoothFactor ?? 0.5, alpha),
+            trackWeight
+          );
+        }
+        if (v0?.shrinkwrapOffset !== undefined || v1?.shrinkwrapOffset !== undefined) {
+          acc.shrinkwrapOffset = addNum(
+            acc.shrinkwrapOffset,
+            lerp(v0?.shrinkwrapOffset ?? 0, v1?.shrinkwrapOffset ?? v0?.shrinkwrapOffset ?? 0, alpha),
+            trackWeight
+          );
+        }
+        modBlendAcc.set(track.targetId, acc);
+      } else {
+        const ov: { smoothFactor?: number; shrinkwrapOffset?: number } = {};
+        if (v0?.smoothFactor !== undefined || v1?.smoothFactor !== undefined) {
+          ov.smoothFactor = lerp(
+            v0?.smoothFactor ?? 0.5,
+            v1?.smoothFactor ?? v0?.smoothFactor ?? 0.5,
+            alpha
+          );
+        }
+        if (v0?.shrinkwrapOffset !== undefined || v1?.shrinkwrapOffset !== undefined) {
+          ov.shrinkwrapOffset = lerp(
+            v0?.shrinkwrapOffset ?? 0,
+            v1?.shrinkwrapOffset ?? v0?.shrinkwrapOffset ?? 0,
+            alpha
+          );
+        }
+        modifierOverrides[track.targetId] = {
+          ...modifierOverrides[track.targetId],
+          ...ov,
+        };
       }
-      if (v0?.shrinkwrapOffset !== undefined || v1?.shrinkwrapOffset !== undefined) {
-        ov.shrinkwrapOffset = lerp(
-          v0?.shrinkwrapOffset ?? 0,
-          v1?.shrinkwrapOffset ?? v0?.shrinkwrapOffset ?? 0,
-          alpha
-        );
-      }
-      modifierOverrides[track.targetId] = {
-        ...modifierOverrides[track.targetId],
-        ...ov,
-      };
     } else if (track.kind === 'camera') {
       const v0 = k0.camera;
       const v1 = k1.camera;
@@ -324,14 +511,127 @@ export function evaluateSceneAnimation(
       const p1 = k1.property;
       if (p0) {
         const valueType = p0.valueType ?? track.propertyType ?? 'number';
-        properties[track.targetId] = interpolatePropertyValue(
+        const sampledVal = interpolatePropertyValue(
           p0.value,
           p1?.value ?? p0.value,
           valueType,
           alpha
         );
+        if (isBlendedTrack) {
+          const entry = propBlendAcc.get(track.targetId) ?? { valueType, samples: [] };
+          entry.samples.push({ value: sampledVal, w: trackWeight });
+          propBlendAcc.set(track.targetId, entry);
+        } else {
+          properties[track.targetId] = sampledVal;
+        }
       }
     }
+  }
+
+  // Finalize BlendSpace1D weighted accumulators
+  for (const [objId, acc] of objBlendAcc.entries()) {
+    const st = ensureObjState(objId);
+    if (acc.pos && acc.pos.w > 0) {
+      st.posOffset = [acc.pos.sum[0] / acc.pos.w, acc.pos.sum[1] / acc.pos.w, acc.pos.sum[2] / acc.pos.w];
+    }
+    if (acc.rot && acc.rot.w > 0) {
+      st.rotation = [acc.rot.sum[0] / acc.rot.w, acc.rot.sum[1] / acc.rot.w, acc.rot.sum[2] / acc.rot.w];
+    }
+    if (acc.scale && acc.scale.w > 0) {
+      st.scale = [acc.scale.sum[0] / acc.scale.w, acc.scale.sum[1] / acc.scale.w, acc.scale.sum[2] / acc.scale.w];
+    }
+    if (acc.visible !== undefined) {
+      st.visible = acc.visible.val;
+    }
+    if (acc.color && acc.color.length > 0) {
+      let r = 0, g = 0, b = 0, tw = 0;
+      for (const s of acc.color) {
+        const [cr, cg, cb] = parseHexColor(s.color);
+        r += cr * s.w;
+        g += cg * s.w;
+        b += cb * s.w;
+        tw += s.w;
+      }
+      if (tw > 0) {
+        st.color = `#${Math.round(r / tw).toString(16).padStart(2, '0')}${Math.round(g / tw).toString(16).padStart(2, '0')}${Math.round(b / tw).toString(16).padStart(2, '0')}`;
+      }
+    }
+    if (acc.opacity && acc.opacity.w > 0) st.opacity = acc.opacity.sum / acc.opacity.w;
+    if (acc.roughness && acc.roughness.w > 0) st.roughness = acc.roughness.sum / acc.roughness.w;
+    if (acc.metalness && acc.metalness.w > 0) st.metalness = acc.metalness.sum / acc.metalness.w;
+  }
+
+  for (const [objId, acc] of modBlendAcc.entries()) {
+    const ov: { smoothFactor?: number; shrinkwrapOffset?: number } = {};
+    if (acc.smoothFactor && acc.smoothFactor.w > 0) ov.smoothFactor = acc.smoothFactor.sum / acc.smoothFactor.w;
+    if (acc.shrinkwrapOffset && acc.shrinkwrapOffset.w > 0) ov.shrinkwrapOffset = acc.shrinkwrapOffset.sum / acc.shrinkwrapOffset.w;
+    modifierOverrides[objId] = { ...modifierOverrides[objId], ...ov };
+  }
+
+  for (const [propId, entry] of propBlendAcc.entries()) {
+    if (entry.samples.length === 0) continue;
+    if (entry.samples.length === 1) {
+      properties[propId] = entry.samples[0].value;
+      continue;
+    }
+    if (entry.valueType === 'number') {
+      let sum = 0, tw = 0;
+      for (const s of entry.samples) {
+        sum += Number(s.value) * s.w;
+        tw += s.w;
+      }
+      properties[propId] = tw > 0 ? sum / tw : entry.samples[0].value;
+    } else if (entry.valueType === 'color') {
+      let r = 0, g = 0, b = 0, tw = 0;
+      for (const s of entry.samples) {
+        const [cr, cg, cb] = parseHexColor(String(s.value));
+        r += cr * s.w;
+        g += cg * s.w;
+        b += cb * s.w;
+        tw += s.w;
+      }
+      properties[propId] = tw > 0
+        ? `#${Math.round(r / tw).toString(16).padStart(2, '0')}${Math.round(g / tw).toString(16).padStart(2, '0')}${Math.round(b / tw).toString(16).padStart(2, '0')}`
+        : entry.samples[0].value;
+    } else {
+      const winner = [...entry.samples].sort((a, b) => b.w - a.w)[0];
+      properties[propId] = winner.value;
+    }
+  }
+
+  for (const [armId, samples] of armBlendAcc.entries()) {
+    if (samples.length === 0) continue;
+    if (samples.length === 1) {
+      armMap.set(armId, samples[0].arm);
+      continue;
+    }
+    const base = samples[0].arm;
+    const totalW = samples.reduce((s, item) => s + item.w, 0) || 1;
+    const blendedBones = base.bones.map((bone, idx) => {
+      let rx = 0, ry = 0, rz = 0;
+      let px = 0, py = 0, pz = 0;
+      let sx = 0, sy = 0, sz = 0;
+      for (const item of samples) {
+        const other = item.arm.bones[idx] ?? bone;
+        const w = item.w / totalW;
+        rx += other.poseRotation[0] * w;
+        ry += other.poseRotation[1] * w;
+        rz += other.poseRotation[2] * w;
+        px += other.posePosition[0] * w;
+        py += other.posePosition[1] * w;
+        pz += other.posePosition[2] * w;
+        sx += other.poseScale[0] * w;
+        sy += other.poseScale[1] * w;
+        sz += other.poseScale[2] * w;
+      }
+      return {
+        ...bone,
+        poseRotation: [rx, ry, rz] as Vec3,
+        posePosition: [px, py, pz] as Vec3,
+        poseScale: [sx, sy, sz] as Vec3,
+      };
+    });
+    armMap.set(armId, { ...base, bones: blendedBones });
   }
 
   // Build animated object channel overrides so drivers evaluate deterministically after keyframes:
@@ -828,4 +1128,769 @@ export function createArmatureClipTrack(
     speed: 1,
     keyframes: [],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Per-Object Animation Clips & Multi-Object Cutscene Actions
+// ---------------------------------------------------------------------------
+
+/** Resolves which SceneObject owns a given AnimationTrack (or null for camera/scene tracks). */
+export function getTrackOwnerObjectId(
+  track: AnimationTrack,
+  objects: SceneObject[]
+): string | null {
+  if (track.kind === 'object' || track.kind === 'material' || track.kind === 'modifier') {
+    return objects.some((o) => o.id === track.targetId) ? track.targetId : null;
+  }
+  if (track.kind === 'armature') {
+    const owner = objects.find((o) => o.armature?.armatureId === track.targetId);
+    return owner ? owner.id : null;
+  }
+  if (track.kind === 'property') {
+    if (track.targetId.startsWith('shapeKey:')) {
+      const rest = track.targetId.slice('shapeKey:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const oid = rest.slice(0, sep);
+        return objects.some((o) => o.id === oid) ? oid : null;
+      }
+    }
+    if (track.targetId.startsWith('custom:')) {
+      const rest = track.targetId.slice('custom:'.length);
+      const sep = rest.indexOf(':');
+      if (sep > 0) {
+        const oid = rest.slice(0, sep);
+        return objects.some((o) => o.id === oid) ? oid : null;
+      }
+    }
+  }
+  return null;
+}
+
+function maxTrackTime(tracks: AnimationTrack[]): number {
+  let max = 0;
+  for (const tr of tracks) {
+    for (const kf of tr.keyframes) {
+      if (kf.time > max) max = kf.time;
+    }
+  }
+  return max;
+}
+
+/**
+ * Ensures `objectClips`, `activeClipByObject`, and `actions` arrays exist.
+ * Idempotently migrates legacy `state.tracks` into per-object clips without
+ * auto-creating any Action (Actions are created explicitly by the user).
+ */
+export function ensureActionModel(
+  state: SceneAnimationState,
+  objects: SceneObject[]
+): SceneAnimationState {
+  const hasClips = Array.isArray(state.objectClips);
+  const hasActions = Array.isArray(state.actions);
+  if (hasClips && hasActions && state.activeClipByObject) {
+    const actions = state.actions!;
+    const activeActionId =
+      actions.length > 0 && state.activeActionId && actions.some((a) => a.id === state.activeActionId)
+        ? state.activeActionId
+        : actions.length > 0
+        ? actions[0].id
+        : null;
+    if (activeActionId === (state.activeActionId ?? null)) return state;
+    return { ...state, activeActionId };
+  }
+
+  const objectClips: ObjectAnimationClip[] = hasClips ? [...state.objectClips!] : [];
+  const activeClipByObject: Record<string, string> = { ...(state.activeClipByObject ?? {}) };
+
+  if (!hasClips && state.tracks.length > 0) {
+    const byObj = new Map<string, AnimationTrack[]>();
+    for (const tr of state.tracks) {
+      const ownerId = getTrackOwnerObjectId(tr, objects);
+      if (ownerId) {
+        const arr = byObj.get(ownerId) ?? [];
+        arr.push(tr);
+        byObj.set(ownerId, arr);
+      }
+    }
+    for (const [objId, objTracks] of byObj.entries()) {
+      const clipId = `clip-${objId}-1`;
+      objectClips.push({
+        id: clipId,
+        name: 'Anim 1',
+        objectId: objId,
+        duration: Math.max(state.duration, maxTrackTime(objTracks)),
+        tracks: objTracks,
+      });
+      activeClipByObject[objId] = clipId;
+    }
+  }
+
+  const actions: SceneActionItem[] = hasActions ? [...state.actions!] : [];
+  const activeActionId =
+    actions.length > 0 && state.activeActionId && actions.some((a) => a.id === state.activeActionId)
+      ? state.activeActionId
+      : actions.length > 0
+      ? actions[0].id
+      : null;
+
+  return {
+    ...state,
+    objectClips,
+    activeClipByObject,
+    actions,
+    activeActionId,
+  };
+}
+
+export function getObjectClips(
+  state: SceneAnimationState,
+  objectId: string
+): ObjectAnimationClip[] {
+  return (state.objectClips ?? []).filter((c) => c.objectId === objectId);
+}
+
+export function getActiveObjectClip(
+  state: SceneAnimationState,
+  objectId: string
+): ObjectAnimationClip | undefined {
+  const clips = getObjectClips(state, objectId);
+  if (clips.length === 0) return undefined;
+  const activeId = state.activeClipByObject?.[objectId];
+  return clips.find((c) => c.id === activeId) ?? clips[0];
+}
+
+export function getActiveSceneAction(
+  state: SceneAnimationState
+): SceneActionItem | undefined {
+  const actions = state.actions ?? [];
+  if (actions.length === 0) return undefined;
+  return actions.find((a) => a.id === state.activeActionId) ?? actions[0];
+}
+
+/** Computes the effective clip duration in seconds before Action timeScale. */
+export function getClipBaseDuration(clip: ObjectAnimationClip, fallback = 3.0): number {
+  const fromKeys = maxTrackTime(clip.tracks);
+  return Math.max(0.4, clip.duration ?? 0, fromKeys > 0 ? fromKeys : fallback);
+}
+
+export interface ActionStripOverlap {
+  id: string;
+  objectId: string;
+  refIds: string[];
+  start: number;
+  end: number;
+  blendSpace: ActionBlendSpace1D;
+}
+
+export function getActionStripBounds(
+  ref: SceneActionClipRef,
+  clips: ObjectAnimationClip[],
+  fallbackDuration = 3.0
+): { start: number; end: number; scale: number; baseDur: number; clip?: ObjectAnimationClip } {
+  const clip = clips.find((c) => c.id === ref.clipId);
+  const start = Math.max(0, Number.isFinite(ref.startOffset) ? Number(ref.startOffset) : 0);
+  const scale = Math.max(
+    0.25,
+    Math.min(4.0, Number.isFinite(ref.timeScale) ? Number(ref.timeScale) : 1)
+  );
+  const baseDur = clip ? getClipBaseDuration(clip, fallbackDuration) : 1;
+  const end = Number((start + baseDur * scale).toFixed(2));
+  return { start, end, scale, baseDur, clip };
+}
+
+export function buildBlendSpaceId(objectId: string, refIds: string[]): string {
+  return `${objectId}::${[...refIds].sort().join('|')}`;
+}
+
+export function computeDefaultBlendSpace(
+  id: string,
+  objectId: string,
+  refIds: string[],
+  minSpace = 0,
+  maxSpace = 1
+): ActionBlendSpace1D {
+  const span = Math.max(0.01, maxSpace - minSpace);
+  const points = refIds.map((refId, idx) => ({
+    refId,
+    position:
+      refIds.length <= 1
+        ? minSpace
+        : Number((minSpace + (span * idx) / (refIds.length - 1)).toFixed(3)),
+  }));
+  return {
+    id,
+    objectId,
+    refIds,
+    mode: 'crossfade',
+    curve: 'smooth',
+    minSpace,
+    maxSpace,
+    blendPosition: Number((minSpace + span * 0.5).toFixed(3)),
+    points,
+    reverse: false,
+  };
+}
+
+function applyBlendCurve(u: number, curve: BlendSpace1DCurve): number {
+  const t = Math.max(0, Math.min(1, u));
+  if (curve === 'smooth') return t * t * (3 - 2 * t);
+  if (curve === 'easeIn') return t * t;
+  if (curve === 'easeOut') return 1 - (1 - t) * (1 - t);
+  return t;
+}
+
+/** Returns the active 1D BlendSpace cursor value along `[minSpace..maxSpace]` at `tNorm`. */
+export function evaluateBlendSpaceCursor(
+  bs: ActionBlendSpace1D,
+  overlapStart: number,
+  overlapEnd: number,
+  tNorm: number
+): number {
+  const minS = Math.min(bs.minSpace, bs.maxSpace - 0.01);
+  const maxS = Math.max(bs.maxSpace, minS + 0.01);
+  if (bs.mode === 'manual') {
+    return Math.max(minS, Math.min(maxS, bs.blendPosition));
+  }
+  const dur = Math.max(1e-4, overlapEnd - overlapStart);
+  const rawU = Math.max(0, Math.min(1, (tNorm - overlapStart) / dur));
+  const curved = applyBlendCurve(rawU, bs.curve);
+  const finalU = bs.reverse ? 1 - curved : curved;
+  return minS + finalU * (maxS - minS);
+}
+
+/** Godot-style BlendSpace1D piecewise-linear weight interpolation summing to 1.0. */
+export function evaluateBlendSpaceWeights(
+  bs: ActionBlendSpace1D,
+  overlapStart: number,
+  overlapEnd: number,
+  tNorm: number
+): Record<string, number> {
+  const weights: Record<string, number> = {};
+  const pts = [...bs.points].sort((a, b) => a.position - b.position);
+  if (pts.length === 0) return weights;
+  for (const p of pts) weights[p.refId] = 0;
+  if (pts.length === 1) {
+    weights[pts[0].refId] = 1;
+    return weights;
+  }
+
+  const x = evaluateBlendSpaceCursor(bs, overlapStart, overlapEnd, tNorm);
+  if (x <= pts[0].position) {
+    weights[pts[0].refId] = 1;
+    return weights;
+  }
+  const last = pts[pts.length - 1];
+  if (x >= last.position) {
+    weights[last.refId] = 1;
+    return weights;
+  }
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    if (x >= p0.position && x <= p1.position) {
+      const span = p1.position - p0.position;
+      if (span <= 1e-5) {
+        weights[p0.refId] = 0.5;
+        weights[p1.refId] = 0.5;
+      } else {
+        const t = (x - p0.position) / span;
+        weights[p0.refId] = 1 - t;
+        weights[p1.refId] = t;
+      }
+      return weights;
+    }
+  }
+  weights[pts[0].refId] = 1;
+  return weights;
+}
+
+/**
+ * Detects overlapping non-muted animation strips that target the same object within an Action.
+ * Each detected overlap automatically receives a Godot-style BlendSpace1D (or its saved config).
+ */
+export function detectActionOverlaps(
+  action: SceneActionItem,
+  allClips: ObjectAnimationClip[],
+  fallbackDuration = 3.0
+): ActionStripOverlap[] {
+  const byObject = new Map<
+    string,
+    { ref: SceneActionClipRef; idx: number; start: number; end: number }[]
+  >();
+  action.clipRefs.forEach((ref, idx) => {
+    if (ref.muted) return;
+    const { start, end, clip } = getActionStripBounds(ref, allClips, fallbackDuration);
+    if (!clip) return;
+    const objId = clip.objectId || ref.objectId;
+    const list = byObject.get(objId) ?? [];
+    list.push({ ref, idx, start, end });
+    byObject.set(objId, list);
+  });
+
+  const savedById = new Map((action.blendSpaces ?? []).map((bs) => [bs.id, bs]));
+  const overlaps: ActionStripOverlap[] = [];
+
+  for (const [objectId, items] of byObject.entries()) {
+    if (items.length < 2) continue;
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i];
+        const b = items[j];
+        const ovStart = Math.max(a.start, b.start);
+        const ovEnd = Math.min(a.end, b.end);
+        if (ovEnd - ovStart <= 0.01) continue;
+
+        const ordered =
+          a.start < b.start || (a.start === b.start && a.idx < b.idx) ? [a, b] : [b, a];
+        const refIds = ordered.map((it) => it.ref.id);
+        const id = buildBlendSpaceId(objectId, refIds);
+        const saved = savedById.get(id);
+        const blendSpace =
+          saved && saved.points.length === refIds.length && refIds.every((rid) => saved.points.some((p) => p.refId === rid))
+            ? saved
+            : computeDefaultBlendSpace(id, objectId, refIds);
+
+        overlaps.push({
+          id,
+          objectId,
+          refIds,
+          start: Number(ovStart.toFixed(2)),
+          end: Number(ovEnd.toFixed(2)),
+          blendSpace,
+        });
+      }
+    }
+  }
+  return overlaps;
+}
+
+/**
+ * Compiles an Action's linked object clip strips (with startOffset + timeScale)
+ * plus shared tracks into a flat AnimationTrack[] suitable for `evaluateSceneAnimation`.
+ */
+export function compileActionTracks(
+  state: SceneAnimationState,
+  actionId?: string | null
+): { tracks: AnimationTrack[]; duration: number } {
+  const actions = state.actions ?? [];
+  const action = actions.find((a) => a.id === (actionId ?? state.activeActionId)) ?? actions[0];
+  if (!action) {
+    return { tracks: [], duration: state.duration };
+  }
+  const clips = state.objectClips ?? [];
+  const compiled: AnimationTrack[] = [];
+  let maxEnd = 0;
+
+  for (const ref of action.clipRefs) {
+    if (ref.muted) continue;
+    const { start: offset, end: stripEnd, scale, clip } = getActionStripBounds(
+      ref,
+      clips,
+      action.duration || state.duration
+    );
+    if (!clip) continue;
+    if (stripEnd > maxEnd) maxEnd = stripEnd;
+
+    for (const tr of clip.tracks) {
+      if (tr.kind === 'armature') {
+        compiled.push({
+          ...tr,
+          id: `${tr.id}__${ref.id}`,
+          sourceRefId: ref.id,
+          clipStart: offset,
+          clipEnd: stripEnd,
+          speed: Number(((tr.speed ?? 1) / scale).toFixed(3)),
+        });
+      } else {
+        compiled.push({
+          ...tr,
+          id: `${tr.id}__${ref.id}`,
+          sourceRefId: ref.id,
+          clipStart: offset,
+          clipEnd: stripEnd,
+          keyframes: tr.keyframes.map((kf) => ({
+            ...kf,
+            time: Number(Math.max(0, kf.time * scale + offset).toFixed(2)),
+          })),
+        });
+      }
+    }
+  }
+  for (const shared of action.sharedTracks ?? []) {
+    compiled.push(shared);
+  }
+  const dur = Math.max(action.duration || state.duration, maxTrackTime(compiled), maxEnd);
+  return { tracks: compiled, duration: dur };
+}
+
+/** Recompiles `state.tracks` from the currently active Action for multi-object cutscene playback. */
+export function applyActiveActionToTracks(state: SceneAnimationState): SceneAnimationState {
+  const { tracks, duration } = compileActionTracks(state, state.activeActionId);
+  return {
+    ...state,
+    duration: Math.max(0.2, duration),
+    tracks,
+  };
+}
+
+/** Creates a new animation clip owned by `objectId` and selects it as active for that object. */
+export function createObjectClip(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  objectId: string,
+  name?: string
+): { state: SceneAnimationState; clip: ObjectAnimationClip } {
+  const ensured = ensureActionModel(state, objects);
+  const existingClips = getObjectClips(ensured, objectId);
+  const nextNum = existingClips.length + 1;
+  const clip: ObjectAnimationClip = {
+    id: `clip-${objectId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name: name?.trim() || `Anim ${nextNum}`,
+    objectId,
+    duration: ensured.duration,
+    tracks: [],
+  };
+  const objectClips = [...(ensured.objectClips ?? []), clip];
+  const activeClipByObject = {
+    ...(ensured.activeClipByObject ?? {}),
+    [objectId]: clip.id,
+  };
+  // Do NOT auto-add newly created animations to any Action; the user picks them manually via Action dropdown.
+  const nonObjTracks = ensured.tracks.filter(
+    (tr) => getTrackOwnerObjectId(tr, objects) !== objectId
+  );
+  return {
+    clip,
+    state: {
+      ...ensured,
+      objectClips,
+      activeClipByObject,
+      tracks: nonObjTracks,
+    },
+  };
+}
+
+/** Switches the selected object's active clip and previews its tracks live in `state.tracks`. */
+export function selectObjectClip(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  objectId: string,
+  clipId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const clip = (ensured.objectClips ?? []).find(
+    (c) => c.id === clipId && c.objectId === objectId
+  );
+  if (!clip) return ensured;
+  const otherTracks = ensured.tracks.filter(
+    (tr) => getTrackOwnerObjectId(tr, objects) !== objectId
+  );
+  return {
+    ...ensured,
+    activeClipByObject: {
+      ...(ensured.activeClipByObject ?? {}),
+      [objectId]: clip.id,
+    },
+    duration: Math.max(ensured.duration, clip.duration ?? 0, maxTrackTime(clip.tracks)),
+    tracks: [...otherTracks, ...clip.tracks],
+  };
+}
+
+export function renameObjectClip(
+  state: SceneAnimationState,
+  clipId: string,
+  name: string
+): SceneAnimationState {
+  const trimmed = name.trim();
+  if (!trimmed) return state;
+  return {
+    ...state,
+    objectClips: (state.objectClips ?? []).map((c) =>
+      c.id === clipId ? { ...c, name: trimmed } : c
+    ),
+  };
+}
+
+export function deleteObjectClip(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  objectId: string,
+  clipId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextClips = (ensured.objectClips ?? []).filter((c) => c.id !== clipId);
+  const remainingForObj = nextClips.filter((c) => c.objectId === objectId);
+  const nextActiveMap = { ...(ensured.activeClipByObject ?? {}) };
+  if (remainingForObj.length > 0) {
+    nextActiveMap[objectId] = remainingForObj[0].id;
+  } else {
+    delete nextActiveMap[objectId];
+  }
+  const nextActions = (ensured.actions ?? []).map((a) => ({
+    ...a,
+    clipRefs: a.clipRefs.filter((r) => r.clipId !== clipId),
+  }));
+  const otherTracks = ensured.tracks.filter(
+    (tr) => getTrackOwnerObjectId(tr, objects) !== objectId
+  );
+  const replacementTracks = remainingForObj.length > 0 ? remainingForObj[0].tracks : [];
+  return {
+    ...ensured,
+    objectClips: nextClips,
+    activeClipByObject: nextActiveMap,
+    actions: nextActions,
+    tracks: [...otherTracks, ...replacementTracks],
+  };
+}
+
+/**
+ * Syncs an updated flat `state.tracks` array back into the active clip of `objectId`
+ * (creating a default clip if `objectId` didn't have one yet) so edits made from
+ * keyframe buttons, AnimatableValue, Shape Keys, or presets stay cleanly scoped.
+ */
+export function syncObjectTracksIntoClip(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  objectId: string,
+  updatedFullState: SceneAnimationState
+): SceneAnimationState {
+  let ensured = ensureActionModel(updatedFullState, objects);
+  const objTracks = updatedFullState.tracks.filter(
+    (tr) => getTrackOwnerObjectId(tr, objects) === objectId
+  );
+  const existingClip = getActiveObjectClip(ensured, objectId);
+  if (!existingClip) {
+    if (objTracks.length === 0) return ensured;
+    const clipId = `clip-${objectId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const newClip: ObjectAnimationClip = {
+      id: clipId,
+      name: 'Anim 1',
+      objectId,
+      duration: Math.max(ensured.duration, maxTrackTime(objTracks)),
+      tracks: objTracks,
+    };
+    // Auto-create the object's animation clip, but do NOT auto-add it to any Action.
+    return {
+      ...ensured,
+      objectClips: [...(ensured.objectClips ?? []), newClip],
+      activeClipByObject: {
+        ...(ensured.activeClipByObject ?? {}),
+        [objectId]: clipId,
+      },
+    };
+  }
+  const nextDuration = Math.max(existingClip.duration ?? 0, maxTrackTime(objTracks), state.duration);
+  ensured = {
+    ...ensured,
+    objectClips: (ensured.objectClips ?? []).map((c) =>
+      c.id === existingClip.id
+        ? { ...c, tracks: objTracks, duration: Math.max(c.duration ?? 0, maxTrackTime(objTracks)) }
+        : c
+    ),
+    actions: (ensured.actions ?? []).map((a) =>
+      a.clipRefs.some((r) => r.clipId === existingClip.id)
+        ? { ...a, duration: Math.max(a.duration, nextDuration) }
+        : a
+    ),
+  };
+  return ensured;
+}
+
+/** Syncs non-object tracks (camera / scene property / standalone rig) into the active Action. */
+export function syncSharedTracksIntoActiveAction(
+  state: SceneAnimationState,
+  objects: SceneObject[]
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const shared = ensured.tracks.filter(
+    (tr) => getTrackOwnerObjectId(tr, objects) === null
+  );
+  const activeAction = getActiveSceneAction(ensured);
+  if (!activeAction) return ensured;
+  return {
+    ...ensured,
+    actions: (ensured.actions ?? []).map((a) =>
+      a.id === activeAction.id
+        ? {
+            ...a,
+            duration: Math.max(a.duration, maxTrackTime(shared)),
+            sharedTracks: shared,
+          }
+        : a
+    ),
+  };
+}
+
+export function createSceneAction(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  name?: string
+): { state: SceneAnimationState; action: SceneActionItem } {
+  const ensured = ensureActionModel(state, objects);
+  const nextNum = (ensured.actions?.length ?? 0) + 1;
+  const action: SceneActionItem = {
+    id: `act-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name: name?.trim() || `Action ${nextNum}`,
+    duration: Math.max(1, ensured.duration),
+    clipRefs: [],
+    sharedTracks: [],
+  };
+  const next: SceneAnimationState = {
+    ...ensured,
+    actions: [...(ensured.actions ?? []), action],
+    activeActionId: action.id,
+    tracks: [],
+  };
+  return { state: next, action };
+}
+
+export function selectSceneAction(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  if (!(ensured.actions ?? []).some((a) => a.id === actionId)) return ensured;
+  return applyActiveActionToTracks({ ...ensured, activeActionId: actionId });
+}
+
+export function renameSceneAction(
+  state: SceneAnimationState,
+  actionId: string,
+  name: string
+): SceneAnimationState {
+  const trimmed = name.trim();
+  if (!trimmed) return state;
+  return {
+    ...state,
+    actions: (state.actions ?? []).map((a) =>
+      a.id === actionId ? { ...a, name: trimmed } : a
+    ),
+  };
+}
+
+export function deleteSceneAction(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const remaining = (ensured.actions ?? []).filter((a) => a.id !== actionId);
+  if (remaining.length === 0) {
+    return {
+      ...ensured,
+      actions: [],
+      activeActionId: null,
+      tracks: [],
+    };
+  }
+  const nextActive =
+    ensured.activeActionId === actionId ? remaining[0].id : ensured.activeActionId;
+  return applyActiveActionToTracks({
+    ...ensured,
+    actions: remaining,
+    activeActionId: nextActive,
+  });
+}
+
+export function addClipRefToAction(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string,
+  objectId: string,
+  clipId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextActions = (ensured.actions ?? []).map((a) => {
+    if (a.id !== actionId) return a;
+    return {
+      ...a,
+      clipRefs: [
+        ...a.clipRefs,
+        {
+          id: `ref-${clipId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          objectId,
+          clipId,
+          startOffset: 0,
+          timeScale: 1,
+          muted: false,
+        },
+      ],
+    };
+  });
+  return applyActiveActionToTracks({ ...ensured, actions: nextActions });
+}
+
+export function updateActionClipRef(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string,
+  refId: string,
+  patch: Partial<SceneActionClipRef>
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextActions = (ensured.actions ?? []).map((a) =>
+    a.id !== actionId
+      ? a
+      : {
+          ...a,
+          clipRefs: a.clipRefs.map((r) => (r.id === refId ? { ...r, ...patch } : r)),
+        }
+  );
+  return applyActiveActionToTracks({ ...ensured, actions: nextActions });
+}
+
+export function removeClipRefFromAction(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string,
+  refId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextActions = (ensured.actions ?? []).map((a) =>
+    a.id !== actionId
+      ? a
+      : {
+          ...a,
+          clipRefs: a.clipRefs.filter((r) => r.id !== refId),
+          blendSpaces: (a.blendSpaces ?? []).filter((bs) => !bs.refIds.includes(refId)),
+        }
+  );
+  return applyActiveActionToTracks({ ...ensured, actions: nextActions });
+}
+
+export function upsertActionBlendSpace(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string,
+  blendSpace: ActionBlendSpace1D
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextActions = (ensured.actions ?? []).map((a) => {
+    if (a.id !== actionId) return a;
+    const prev = a.blendSpaces ?? [];
+    const exists = prev.some((bs) => bs.id === blendSpace.id);
+    const nextBlendSpaces = exists
+      ? prev.map((bs) => (bs.id === blendSpace.id ? blendSpace : bs))
+      : [...prev, blendSpace];
+    return { ...a, blendSpaces: nextBlendSpaces };
+  });
+  return applyActiveActionToTracks({ ...ensured, actions: nextActions });
+}
+
+export function resetActionBlendSpace(
+  state: SceneAnimationState,
+  objects: SceneObject[],
+  actionId: string,
+  blendSpaceId: string
+): SceneAnimationState {
+  const ensured = ensureActionModel(state, objects);
+  const nextActions = (ensured.actions ?? []).map((a) =>
+    a.id !== actionId
+      ? a
+      : { ...a, blendSpaces: (a.blendSpaces ?? []).filter((bs) => bs.id !== blendSpaceId) }
+  );
+  return applyActiveActionToTracks({ ...ensured, actions: nextActions });
 }
