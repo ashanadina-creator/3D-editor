@@ -361,13 +361,20 @@ function mirrorAcrossAxis(
   let nextVertId = working.nextVertId;
   let nextFaceId = working.nextFaceId;
 
+  const onMirrorPlaneVertIds = new Set<number>();
+  const planeEps = config.mergeCenter ? Math.max(threshold, 1e-4) : 1e-4;
+
   for (const v of working.vertices) {
     const vOrg = vertOrigins.get(v.id) ?? {
       origVertId: v.id,
       sign: [1, 1, 1] as MirrorSign,
     };
     const pos: Vec3 = [...v.pos];
-    const onPlane = config.mergeCenter && Math.abs(pos[axis] - offset) <= threshold;
+    const distToPlane = Math.abs(pos[axis] - offset);
+    if (distToPlane <= planeEps) {
+      onMirrorPlaneVertIds.add(v.id);
+    }
+    const onPlane = config.mergeCenter && distToPlane <= threshold;
     if (onPlane) {
       pos[axis] = offset;
       outVertices.push({ id: v.id, pos });
@@ -389,6 +396,16 @@ function mirrorAcrossAxis(
   }
 
   for (const f of working.faces) {
+    // Skip internal faces sitting completely on the mirror plane so meeting
+    // halves have no hidden wall between them. Source mesh retains the face,
+    // so pulling it off the mirror plane restores it automatically.
+    const allOnMirrorPlane =
+      f.vertIds.length >= 3 &&
+      f.vertIds.every((vid) => onMirrorPlaneVertIds.has(vid));
+    if (allOnMirrorPlane) {
+      continue;
+    }
+
     const fOrg = faceOrigins.get(f.id) ?? {
       origFaceId: f.id,
       sign: [1, 1, 1] as MirrorSign,
