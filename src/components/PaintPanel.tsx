@@ -369,7 +369,6 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     skipNextActiveCanvasRenderRef.current = true;
     setLayers(current => {
       const next = current.map(item => item.id === selectedLayerId ? { ...item, dataUrl } : item);
-      try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(next)); } catch { /* storage quota */ }
       return next;
     });
     const blockId = selectedImageBlockId || 'image-' + activeObject.id;
@@ -466,7 +465,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const beginBufferedStroke = (x: number, y: number) => {
     const preview = strokePreviewRef.current;
     if (!preview) return;
-    preview.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+    const previewContext = preview.getContext('2d');
+    if (!previewContext) return;
+    previewContext.clearRect(0, 0, preview.width, preview.height);
+    // Erasing needs a copy of the current layer so destination-out affects
+    // the existing pixels, not just an empty transparent preview.
+    if (activeTool === 'eraser' && paintCanvasRef.current) {
+      previewContext.drawImage(paintCanvasRef.current, 0, 0);
+    }
     drawingRef.current = { active: true, lastX: x, lastY: y };
     draw2DSegment(x, y, x, y, preview);
   };
@@ -477,7 +483,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const canvas = paintCanvasRef.current;
     const preview = strokePreviewRef.current;
     if (canvas && preview) {
-      canvas.getContext('2d')?.drawImage(preview, 0, 0);
+      const context = canvas.getContext('2d');
+      if (context) {
+        if (activeTool === 'eraser') context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(preview, 0, 0);
+      }
       preview.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
     }
     scheduleActiveLayerSave();
