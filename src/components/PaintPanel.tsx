@@ -477,6 +477,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     draw2DSegment(x, y, x, y, preview);
   };
 
+  const cancelBufferedStroke = () => {
+    drawingRef.current.active = false;
+    const preview = strokePreviewRef.current;
+    preview?.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+  };
+
   const finishBufferedStroke = () => {
     if (!drawingRef.current.active) return;
     drawingRef.current.active = false;
@@ -642,7 +648,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const handleViewportWheel = (e: React.WheelEvent<HTMLElement>) => {
     e.preventDefault();
     // Wheel zoom is a navigation gesture too: never let an active tool continue.
-    drawingRef.current.active = false;
+    cancelBufferedStroke();
     selectionDraftRef.current = [];
     warpDragRef.current = null;
     pendingTouchRef.current = null;
@@ -672,7 +678,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         pendingTouchRef.current = null;
         if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
         touchDrawTimerRef.current = null;
-        drawingRef.current.active = false;
+        cancelBufferedStroke();
         selectionDraftRef.current = [];
         warpDragRef.current = null;
         const points = [...touchPointsRef.current.values()].slice(0, 2);
