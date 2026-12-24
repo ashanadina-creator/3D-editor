@@ -602,6 +602,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleViewportWheel = (e: React.WheelEvent<HTMLElement>) => {
     e.preventDefault();
+    // Wheel zoom is a navigation gesture too: never let an active tool continue.
+    drawingRef.current.active = false;
+    selectionDraftRef.current = [];
+    warpDragRef.current = null;
+    pendingTouchRef.current = null;
+    if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+    touchDrawTimerRef.current = null;
     const rect = e.currentTarget.getBoundingClientRect();
     const cursorX = e.clientX - rect.left - rect.width / 2;
     const cursorY = e.clientY - rect.top - rect.height / 2;
