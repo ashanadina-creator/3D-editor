@@ -44,6 +44,7 @@ import {
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  BasicTransformMode,
   BridgeSettings,
   CursorSelectionSettings,
   CursorTrackingMode,
@@ -76,12 +77,12 @@ const MOVE_CANCEL_PX = 8;
 
 interface BottomDockProps {
   selectionMode: SelectionMode;
-  pendingTransformMode: 'translate' | 'rotate' | 'scale' | null;
+  pendingTransformMode: 'translate' | 'rotate' | 'scale' | 'extrude' | null;
   selectionToolMode: SelectionToolMode;
   cursorSelectionSettings: CursorSelectionSettings;
   selectionOnlyVisible: boolean;
-  autoSelectBeforeTransform: boolean;
   transformMode: TransformMode;
+  comboTransformModes: BasicTransformMode[];
   fixedViewportController: boolean;
   onToggleFixedViewportController: () => void;
   multiSelect: boolean;
@@ -155,9 +156,9 @@ interface BottomDockProps {
   onToggleCollectionCollapsed: (collectionId: string) => void;
   onDeleteCollection: (collectionId: string) => void;
   onChangeTransformMode: (m: TransformMode) => void;
+  onSetComboTransformModes: (modes: BasicTransformMode[], primary?: BasicTransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
   onUpdateCursorSelectionSettings: (patch: Partial<CursorSelectionSettings>) => void;
-  onToggleAutoSelectBeforeTransform: () => void;
   onToggleSelectionOnlyVisible: () => void;
   onOpenToolSettings: (tab: ToolSettingsTab | null) => void;
   onUpdateSmearSettings: (patch: Partial<SmearSettings>) => void;
@@ -205,8 +206,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   selectionToolMode,
   cursorSelectionSettings,
   selectionOnlyVisible,
-  autoSelectBeforeTransform,
   transformMode,
+  comboTransformModes,
   fixedViewportController,
   onToggleFixedViewportController,
   multiSelect,
@@ -290,9 +291,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleCollectionCollapsed,
   onDeleteCollection,
   onChangeTransformMode,
+  onSetComboTransformModes,
   onChangeSelectionToolMode,
   onUpdateCursorSelectionSettings,
-  onToggleAutoSelectBeforeTransform,
   onToggleSelectionOnlyVisible,
   onOpenToolSettings,
   onUpdateSmearSettings,
@@ -333,6 +334,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const holdFiredRef = useRef<boolean>(false);
   const holdMovedRef = useRef<boolean>(false);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastBasicTapRef = useRef<{ tool: BasicTransformMode; time: number; prevModes: BasicTransformMode[] } | null>(null);
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current !== null) {
@@ -533,6 +535,33 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     {cursorSelectionSettings.magnet ? 'ON' : 'OFF'}
                   </span>
                 </button>
+                {cursorSelectionSettings.magnet && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateCursorSelectionSettings({
+                        magnetMultiSelect: !cursorSelectionSettings.magnetMultiSelect,
+                      })
+                    }
+                    aria-pressed={cursorSelectionSettings.magnetMultiSelect}
+                    className={`w-full min-h-[36px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 transition ${
+                      cursorSelectionSettings.magnetMultiSelect
+                        ? 'border-orange-400/70 bg-orange-500/20 text-orange-100'
+                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span>Multi-Select Magnet (dalam radius)</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide ${
+                        cursorSelectionSettings.magnetMultiSelect
+                          ? 'bg-orange-500/35 text-orange-200'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {cursorSelectionSettings.magnetMultiSelect ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -559,7 +588,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   </span>
                 </button>
                 <p className="text-[10.5px] text-slate-400 leading-snug">
-                  Pada mode <strong className="text-sky-300">Seperti Mouse</strong>, sentuh di mana saja untuk menempatkan virtual mouse (berlaku juga pada Move/Rotate/Scale) dan geser untuk mengontrol. Ketuk <strong>2×</strong> saat Move/Rotate/Scale untuk melepas seleksi. Gunakan <strong>2 jari</strong> untuk pan &amp; zoom. Saat <strong className="text-orange-300">Magnet</strong> aktif, kursor menjadi tanda cross dan menempel ke vertex/edge/face terdekat.
+                  Pada mode <strong className="text-sky-300">Seperti Mouse</strong>, sentuh di mana saja untuk menempatkan virtual mouse dan geser untuk mengontrol (berlaku juga pada gizmo biasa &amp; gizmo sederhana). Pada gizmo biasa, kursor disembunyikan dan sumbu <strong>X/Y/Z</strong> otomatis tersnap—ketuk <strong>1×</strong> untuk mengunci sumbu (indikator kunci muncul di atas viewport), geser untuk mentransformasi, dan ketuk <strong>1×</strong> lagi untuk melepas kunci. Ketuk <strong>2×</strong> saat Move/Rotate/Scale untuk melepas seleksi, atau gunakan <strong>2 jari</strong> untuk pan &amp; zoom.
                 </p>
               </div>
             )}
@@ -631,26 +660,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span
                   className={`block w-4 h-4 rounded-full bg-white transition-transform ${
                     selectionOnlyVisible ? 'translate-x-4' : ''
-                  }`}
-                />
-              </span>
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoSelectBeforeTransform}
-              onClick={onToggleAutoSelectBeforeTransform}
-              className="w-full min-h-[38px] px-2 flex items-center justify-between text-xs text-slate-200"
-            >
-              <span>Otomatis ke Select sebelum Move/Rotate/Scale</span>
-              <span
-                className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
-                  autoSelectBeforeTransform ? 'bg-sky-500' : 'bg-slate-600'
-                }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                    autoSelectBeforeTransform ? 'translate-x-4' : ''
                   }`}
                 />
               </span>
@@ -1540,17 +1549,66 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             ) {
               return null;
             }
-            const active = transformMode === tool.id;
+            const isBasicTool =
+              tool.id === 'translate' || tool.id === 'rotate' || tool.id === 'scale';
+            const inCombo = isBasicTool && comboTransformModes.includes(tool.id);
+            const active =
+              transformMode === tool.id || (comboTransformModes.length >= 2 && inCombo);
             const waitingForSelection = pendingTransformMode === tool.id;
             const activeStyle =
               tool.id === 'extrude'
                 ? 'bg-amber-500 text-slate-950 font-semibold'
                 : tool.id === 'smear'
                 ? 'bg-cyan-400 text-slate-950 font-semibold'
+                : tool.id === 'rotate' && comboTransformModes.length >= 2
+                ? 'bg-orange-400 text-slate-950 font-semibold ring-2 ring-orange-200/70'
+                : tool.id === 'scale' && comboTransformModes.length >= 2
+                ? 'bg-violet-400 text-slate-950 font-semibold ring-2 ring-violet-200/70'
+                : tool.id === 'translate' && comboTransformModes.length >= 2
+                ? 'bg-sky-400 text-slate-950 font-semibold ring-2 ring-sky-200/70'
                 : 'bg-sky-500 text-slate-950 font-semibold';
+            const handleToolTap = () => {
+              if (!isBasicTool) {
+                lastBasicTapRef.current = null;
+                onSetComboTransformModes([]);
+                onChangeTransformMode(active && tool.id !== 'select' ? 'select' : tool.id);
+                return;
+              }
+              const now = performance.now();
+              const prevTap = lastBasicTapRef.current;
+              const currentBasicModes: BasicTransformMode[] =
+                comboTransformModes.length >= 2
+                  ? [...comboTransformModes]
+                  : transformMode === 'translate' ||
+                    transformMode === 'rotate' ||
+                    transformMode === 'scale'
+                  ? [transformMode]
+                  : pendingTransformMode === 'translate' ||
+                    pendingTransformMode === 'rotate' ||
+                    pendingTransformMode === 'scale'
+                  ? [pendingTransformMode]
+                  : [];
+              if (prevTap && prevTap.tool === tool.id && now - prevTap.time <= 340) {
+                lastBasicTapRef.current = null;
+                const nextSet = new Set<BasicTransformMode>(prevTap.prevModes);
+                if (nextSet.has(tool.id)) nextSet.delete(tool.id);
+                else nextSet.add(tool.id);
+                const nextList = Array.from(nextSet);
+                onSetComboTransformModes(nextList, tool.id);
+                return;
+              }
+              lastBasicTapRef.current = {
+                tool: tool.id,
+                time: now,
+                prevModes: currentBasicModes,
+              };
+              const isSoleActive =
+                comboTransformModes.length < 2 && transformMode === tool.id;
+              onSetComboTransformModes(isSoleActive ? [] : [tool.id], tool.id);
+            };
             const holdHandlers = makeHoldHandlers(
-              () => onChangeTransformMode(active && tool.id !== 'select' ? 'select' : tool.id),
-              tool.id === 'translate' || tool.id === 'rotate' || tool.id === 'scale'
+              handleToolTap,
+              isBasicTool
                 ? () => onOpenToolSettings('transform')
                 : tool.id === 'smear'
                 ? () => onOpenToolSettings('smear')
@@ -1569,13 +1627,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
                     : tool.id === 'select'
                     ? 'Ketuk untuk Select · Tahan lama untuk mode seleksi'
-                    : tool.id === 'translate' || tool.id === 'rotate' || tool.id === 'scale'
-                    ? `Ketuk untuk ${tool.label} · Tahan lama untuk pengaturan gizmo`
+                    : isBasicTool
+                    ? `Ketuk 1× untuk ${tool.label} · Ketuk 2× untuk gabung/lepas kombo · Tahan lama untuk pengaturan`
                     : undefined
                 }
                 aria-pressed={active || waitingForSelection}
                 {...holdHandlers}
-                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                className={`relative select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
                   waitingForSelection
                     ? 'border-2 border-amber-300 text-amber-200 motion-safe:animate-pulse'
                     : active
@@ -1583,6 +1641,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
                 }`}
               >
+                {comboTransformModes.length >= 2 && inCombo && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-slate-950/75" />
+                )}
                 {tool.icon}
                 <span className="text-[10px] leading-tight whitespace-nowrap">
                   {tool.label}

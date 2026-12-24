@@ -63,6 +63,7 @@ import {
   AnimationFramePreview,
   ArmatureData,
   ArmatureModifierConfig,
+  BasicTransformMode,
   CameraProjection,
   EdgeKey,
   MeshData,
@@ -204,7 +205,9 @@ interface Viewport3DProps {
   selectionOnlyVisible: boolean;
   deleteBrushMode: boolean;
   transformMode: TransformMode;
-  pendingTransformMode?: 'translate' | 'rotate' | 'scale' | null;
+  comboTransformModes?: BasicTransformMode[];
+  onSwitchComboPrimary?: (mode: BasicTransformMode) => void;
+  pendingTransformMode?: 'translate' | 'rotate' | 'scale' | 'extrude' | null;
   onConfirmPendingTransform?: () => void;
   gizmoOrientation: GizmoOrientation;
   shadingMode: ShadingMode;
@@ -507,6 +510,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
       orbit: OrbitControls;
       transform: TransformControls;
+      comboTransforms: [TransformControls, TransformControls];
       anchor: THREE.Object3D;
       objectsGroup: THREE.Group;
       overlayGroup: THREE.Group;
@@ -745,6 +749,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rt.activeCamera = camera;
         rt.orbit.object = camera;
         rt.transform.camera = camera;
+        for (const extra of rt.comboTransforms) {
+          extra.camera = camera;
+        }
         camera.position.set(...state.position);
         camera.quaternion.set(...state.quaternion);
         camera.zoom = state.zoom;
@@ -935,6 +942,21 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       transform.setSize(window.innerWidth < 768 ? 1.3 : 1.05);
       const helper = transform.getHelper();
       scene.add(helper);
+      const comboTransformA = new TransformControls(activeCamera, renderer.domElement);
+      comboTransformA.disconnect();
+      const comboHelperA = comboTransformA.getHelper();
+      comboHelperA.visible = false;
+      scene.add(comboHelperA);
+      const comboTransformB = new TransformControls(activeCamera, renderer.domElement);
+      comboTransformB.disconnect();
+      const comboHelperB = comboTransformB.getHelper();
+      comboHelperB.visible = false;
+      scene.add(comboHelperB);
+      renderer.domElement.style.touchAction = 'none';
+      const comboExtras = [
+        { ctrl: comboTransformA, helper: comboHelperA },
+        { ctrl: comboTransformB, helper: comboHelperB },
+      ];
 
       let frameId = 0;
       let syncFixedGizmoOverlay = () => {};
@@ -1168,6 +1190,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       fixedGizmoOverlay.style.cssText = 'position:absolute;width:92px;height:92px;transform:translate(-50%,-50%);z-index:18;display:none;pointer-events:none;touch-action:none;';
       const fixedGizmoRing = document.createElement('div');
       fixedGizmoRing.style.cssText = 'position:absolute;inset:4px;border:2px dashed #38bdf8;border-radius:9999px;box-sizing:border-box;pointer-events:auto;touch-action:none;';
+      const fixedComboRotRing = document.createElement('div');
+      fixedComboRotRing.style.cssText = 'position:absolute;left:50%;top:50%;width:132px;height:132px;margin:-66px;border:2.5px dashed #fb923c;border-radius:9999px;box-sizing:border-box;background:rgba(251,146,60,0.06);pointer-events:auto;touch-action:none;display:none;cursor:grab;';
+      const fixedComboRotTag = document.createElement('span');
+      fixedComboRotTag.textContent = 'R';
+      fixedComboRotTag.style.cssText = 'position:absolute;right:-6px;top:50%;transform:translateY(-50%);padding:1px 4px;border-radius:9999px;background:#431407;border:1px solid #fb923c;color:#ffedd5;font-size:8px;font-weight:800;line-height:11px;pointer-events:none;';
+      fixedComboRotRing.appendChild(fixedComboRotTag);
+      const fixedComboScaleRing = document.createElement('div');
+      fixedComboScaleRing.style.cssText = 'position:absolute;left:50%;top:50%;width:88px;height:88px;margin:-44px;border:2px dashed #a78bfa;border-radius:9999px;box-sizing:border-box;background:rgba(167,139,250,0.08);pointer-events:auto;touch-action:none;display:none;cursor:ns-resize;';
+      const fixedComboScaleTag = document.createElement('span');
+      fixedComboScaleTag.textContent = 'S';
+      fixedComboScaleTag.style.cssText = 'position:absolute;left:-6px;top:50%;transform:translateY(-50%);padding:1px 4px;border-radius:9999px;background:#2e1065;border:1px solid #a78bfa;color:#ede9fe;font-size:8px;font-weight:800;line-height:11px;pointer-events:none;';
+      fixedComboScaleRing.appendChild(fixedComboScaleTag);
       const fixedGizmoLine = document.createElement('div');
       fixedGizmoLine.style.cssText = 'position:absolute;left:50%;top:50%;width:200vw;height:2px;background:rgba(251,146,60,.95);transform-origin:center;display:none;pointer-events:none;box-shadow:0 0 5px rgba(251,146,60,.45);';
       const fixedGizmoGuide = document.createElement('div');
@@ -1175,13 +1209,135 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const fixedGizmoDot = document.createElement('button');
       fixedGizmoDot.type = 'button';
       fixedGizmoDot.setAttribute('aria-label','Drag transform gizmo');
-      fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;';
+      fixedGizmoDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#0ea5e9 0 9px,rgba(14,165,233,.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;color:#f8fafc;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;';
       const fixedGizmoBadge = document.createElement('div');
-      fixedGizmoBadge.style.cssText = 'position:absolute;left:50%;top:-10px;transform:translateX(-50%);padding:1px 6px;border-radius:9999px;background:#0f172a;border:1px solid rgba(56,189,248,0.7);color:#bae6fd;font-size:9px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;line-height:14px;display:none;';
+      fixedGizmoBadge.style.cssText = 'position:absolute;left:50%;top:-12px;transform:translateX(-50%);padding:1px 6px;border-radius:9999px;background:#0f172a;border:1px solid rgba(56,189,248,0.7);color:#bae6fd;font-size:9px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;line-height:14px;display:none;';
       fixedGizmoRing.append(fixedGizmoBadge, fixedGizmoGuide, fixedGizmoDot);
-      fixedGizmoOverlay.append(fixedGizmoLine, fixedGizmoRing);
+      fixedGizmoOverlay.append(fixedGizmoLine, fixedComboRotRing, fixedComboScaleRing, fixedGizmoRing);
       container.appendChild(fixedGizmoOverlay);
       let fixedGizmoOwnsCursorOverlay = false;
+      let normalGizmoUsesCursor = false;
+      let transformCursorConnected = true;
+      let cursorGizmoDragging = false;
+      let cursorGizmoLockedAxis: typeof transform.axis = null;
+      let cursorGizmoDragOrigin: { clientX: number; clientY: number; localX: number; localY: number } | null = null;
+      let lastTransformActiveColor = 0xffff00;
+      let comboTwoFingerState: {
+        axis: NonNullable<typeof transform.axis>;
+        hasRotate: boolean;
+        hasScale: boolean;
+        startMidX: number;
+        startMidY: number;
+        startDist: number;
+        startAnchorQuaternion: THREE.Quaternion;
+        startAnchorScale: THREE.Vector3;
+        restoreOrbitEnabled: boolean;
+      } | null = null;
+      const getActiveComboList = (p: Viewport3DProps): BasicTransformMode[] => {
+        if (
+          p.transformMode !== 'translate' &&
+          p.transformMode !== 'rotate' &&
+          p.transformMode !== 'scale'
+        ) {
+          return [];
+        }
+        return (p.comboTransformModes ?? []).filter(
+          (m): m is BasicTransformMode =>
+            m === 'translate' || m === 'rotate' || m === 'scale'
+        );
+      };
+      const getComboPrimaryMode = (
+        list: BasicTransformMode[],
+        fallback: BasicTransformMode
+      ): BasicTransformMode =>
+        list.length >= 2
+          ? list.includes('translate')
+            ? 'translate'
+            : list[0]
+          : fallback;
+      const getStackedGizmoSize = (mode: BasicTransformMode, isMobile: boolean) => {
+        if (isMobile) {
+          return mode === 'translate' ? 1.32 : mode === 'rotate' ? 1.04 : 0.84;
+        }
+        return mode === 'translate' ? 1.06 : mode === 'rotate' ? 0.84 : 0.68;
+      };
+      const syncTransformActiveColor = (isLocked: boolean) => {
+        const nextColor = isLocked ? 0xf97316 : 0xffff00;
+        if (nextColor !== lastTransformActiveColor) {
+          lastTransformActiveColor = nextColor;
+          transform.setColors(0xff0000, 0x00ff00, 0x0000ff, nextColor);
+        }
+        for (const extra of comboExtras) {
+          extra.ctrl.setColors(0xff0000, 0x00ff00, 0x0000ff, nextColor);
+        }
+      };
+      const syncComboStackedGizmos = (
+        hasAttachedObject: boolean,
+        fixedEnabled: boolean
+      ) => {
+        const p = propsRef.current;
+        const isMobile = window.innerWidth < 768;
+        const comboList = getActiveComboList(p);
+        const showStacked = Boolean(
+          hasAttachedObject &&
+            transform.object === anchor &&
+            !fixedEnabled &&
+            comboList.length >= 2 &&
+            !p.drawMode &&
+            !p.navigationOnly &&
+            !p.paintSettings.enabled &&
+            !p.editMirrorPlane &&
+            !(p.rigMode && p.rigSelection)
+        );
+        if (!showStacked) {
+          transform.setSize(isMobile ? 1.3 : 1.05);
+          for (const extra of comboExtras) {
+            if (extra.ctrl.object) extra.ctrl.detach();
+            extra.helper.visible = false;
+          }
+          return;
+        }
+        const primaryMode = getComboPrimaryMode(
+          comboList,
+          p.transformMode as BasicTransformMode
+        );
+        if (transform.mode !== primaryMode) {
+          transform.setMode(primaryMode);
+        }
+        transform.setSize(getStackedGizmoSize(primaryMode, isMobile));
+        const extraModes = comboList.filter((m) => m !== primaryMode);
+        const activeAxis =
+          comboTwoFingerState?.axis ??
+          (normalGizmoUsesCursor
+            ? cursorGizmoLockedAxis ?? transform.axis
+            : transform.axis);
+        const space = transform.space;
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+        for (let i = 0; i < comboExtras.length; i++) {
+          const extra = comboExtras[i];
+          const m = extraModes[i];
+          if (!m) {
+            if (extra.ctrl.object) extra.ctrl.detach();
+            extra.helper.visible = false;
+            continue;
+          }
+          extra.ctrl.camera = cam;
+          if (extra.ctrl.object !== anchor) {
+            extra.ctrl.attach(anchor);
+          }
+          if (extra.ctrl.mode !== m) {
+            extra.ctrl.setMode(m);
+          }
+          if (extra.ctrl.space !== space) {
+            extra.ctrl.setSpace(space);
+          }
+          extra.ctrl.setSize(getStackedGizmoSize(m, isMobile));
+          extra.ctrl.axis = activeAxis;
+          extra.ctrl.enabled = true;
+          extra.ctrl.setColors(0xff0000, 0x00ff00, 0x0000ff, lastTransformActiveColor);
+          extra.helper.visible = true;
+        }
+      };
       let ensureCursorInitFn: (w: number, h: number) => void = () => {};
       let getVmPosFn: () => { x: number; y: number } = () => ({ x: 0, y: 0 });
       let drawCursorReticleAtFn: (
@@ -1198,6 +1354,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       let hideMagnetOverlaysFn: () => void = () => {};
       let resetCursorCrossStyleFn: () => void = () => {};
       let snapCursorToAnchorFn: () => void = () => {};
+      let setCursorAxisBadgeFn: (label: string | null, locked: boolean) => void = () => {};
       let cursorMultiTouchActive = false;
       let lastFixedAnchorScreen: { x: number; y: number } | null = null;
       let rotationZeroAngle: number | null = null;
@@ -1212,6 +1369,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         startAnchorScale: THREE.Vector3;
         startPlanePoint: THREE.Vector3 | null;
         startAngle: number;
+        startDist?: number;
+        isCombo?: boolean;
         startAnglePending?: boolean;
         previousOrbitEnabled?: boolean;
         moved: boolean;
@@ -1260,11 +1419,41 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const wasOwningCursor = fixedGizmoOwnsCursorOverlay;
         const shouldUseCursorBridge = Boolean(enabled && p.selectionToolMode === 'cursor');
         fixedGizmoOwnsCursorOverlay = shouldUseCursorBridge;
+        const shouldUseNormalCursor = Boolean(
+          hasAttachedObject &&
+          !enabled &&
+          p.selectionToolMode === 'cursor' &&
+          (mode === 'translate' || mode === 'rotate' || mode === 'scale' || mode === 'extrude') &&
+          !p.drawMode && !p.navigationOnly && !p.paintSettings.enabled && !p.editMirrorPlane &&
+          !(p.rigMode && p.rigSelection)
+        );
+        const wasNormalCursor = normalGizmoUsesCursor;
+        normalGizmoUsesCursor = shouldUseNormalCursor;
+        if (shouldUseNormalCursor && transformCursorConnected) {
+          transform.disconnect();
+          renderer.domElement.style.touchAction = 'none';
+          transformCursorConnected = false;
+        } else if (!shouldUseNormalCursor && !transformCursorConnected) {
+          if (cursorGizmoDragging) {
+            transform.pointerUp(null);
+          }
+          cursorGizmoDragging = false;
+          cursorGizmoLockedAxis = null;
+          cursorGizmoDragOrigin = null;
+          syncTransformActiveColor(false);
+          transform.axis = null;
+          transform.connect(renderer.domElement);
+          renderer.domElement.style.touchAction = 'none';
+          transformCursorConnected = true;
+        }
+        syncComboStackedGizmos(hasAttachedObject, enabled);
         if (!enabled || !axis) {
           fixedGizmoOverlay.style.display = 'none';
           fixedGizmoBadge.style.display = 'none';
           if (wasOwningCursor) {
             snapCursorToAnchorFn();
+            if (!shouldUseNormalCursor) hideCursorOverlaysFn();
+          } else if (wasNormalCursor && !shouldUseNormalCursor) {
             hideCursorOverlaysFn();
           }
           return;
@@ -1286,25 +1475,95 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           (fixedProjected.x * 0.5 + 0.5) * rect.width + rect.left - containerRect.left;
         const anchorScreenY =
           (-fixedProjected.y * 0.5 + 0.5) * rect.height + rect.top - containerRect.top;
-        const color = mode === 'translate' ? '#38bdf8' : mode === 'rotate' ? '#fb923c' : '#a78bfa';
+        const comboList = (p.comboTransformModes ?? []).filter(
+          (m): m is BasicTransformMode => m === 'translate' || m === 'rotate' || m === 'scale'
+        );
+        const isComboSimple = comboList.length >= 2;
+        const hasComboMove = comboList.includes('translate');
+        const hasComboRot = comboList.includes('rotate');
+        const hasComboScale = comboList.includes('scale');
+        const activeDragMode = fixedDrag && fixedDrag.mode !== 'calibrate' ? fixedDrag.mode : null;
+        const effectiveBadgeMode = activeDragMode ?? mode;
+        const color = effectiveBadgeMode === 'translate' ? '#38bdf8' : effectiveBadgeMode === 'rotate' ? '#fb923c' : '#a78bfa';
         const fill =
-          mode === 'translate'
+          effectiveBadgeMode === 'translate'
             ? 'rgba(56,189,248,0.12)'
-            : mode === 'rotate'
+            : effectiveBadgeMode === 'rotate'
             ? 'rgba(251,146,60,0.12)'
             : 'rgba(167,139,250,0.12)';
         const cross =
-          mode === 'translate' ? '#e0f2fe' : mode === 'rotate' ? '#ffedd5' : '#ede9fe';
+          effectiveBadgeMode === 'translate' ? '#e0f2fe' : effectiveBadgeMode === 'rotate' ? '#ffedd5' : '#ede9fe';
         const glow =
-          mode === 'translate'
+          effectiveBadgeMode === 'translate'
             ? 'rgba(56,189,248,.22)'
-            : mode === 'rotate'
+            : effectiveBadgeMode === 'rotate'
             ? 'rgba(251,146,60,.22)'
             : 'rgba(167,139,250,.22)';
+
+        const overlaySize = isComboSimple ? 140 : 92;
+        fixedGizmoOverlay.style.width = `${overlaySize}px`;
+        fixedGizmoOverlay.style.height = `${overlaySize}px`;
+        fixedComboRotRing.style.display = isComboSimple && hasComboRot ? 'block' : 'none';
+        fixedComboScaleRing.style.display = isComboSimple && hasComboScale ? 'block' : 'none';
+        if (isComboSimple) {
+          const rotActive = activeDragMode === 'rotate';
+          const scaleActive = activeDragMode === 'scale';
+          const moveActive = activeDragMode === 'translate';
+          fixedComboRotRing.style.borderStyle = rotActive ? 'solid' : 'dashed';
+          fixedComboRotRing.style.borderColor = rotActive ? '#f97316' : 'rgba(251,146,60,0.85)';
+          fixedComboRotRing.style.boxShadow = rotActive ? '0 0 18px rgba(249,115,22,0.45)' : 'none';
+          fixedComboScaleRing.style.borderStyle = scaleActive ? 'solid' : 'dashed';
+          fixedComboScaleRing.style.borderColor = scaleActive ? '#c4b5fd' : 'rgba(167,139,250,0.85)';
+          fixedComboScaleRing.style.boxShadow = scaleActive ? '0 0 16px rgba(167,139,250,0.45)' : 'none';
+          fixedGizmoRing.style.inset = '48px';
+          fixedGizmoRing.style.borderStyle = moveActive || (!hasComboMove && scaleActive) ? 'solid' : 'dashed';
+          fixedGizmoRing.style.borderColor = hasComboMove ? '#38bdf8' : '#a78bfa';
+          fixedGizmoRing.style.boxShadow =
+            moveActive
+              ? '0 0 14px rgba(56,189,248,0.48)'
+              : !hasComboMove && scaleActive
+              ? '0 0 14px rgba(167,139,250,0.48)'
+              : 'none';
+          fixedGizmoDot.textContent = hasComboMove ? 'M' : 'S';
+          fixedGizmoDot.style.background = hasComboMove
+            ? 'radial-gradient(circle,#0ea5e9 0 11px,rgba(14,165,233,.28) 12px 19px,transparent 20px)'
+            : 'radial-gradient(circle,#8b5cf6 0 11px,rgba(167,139,250,.28) 12px 19px,transparent 20px)';
+          fixedGizmoGuide.style.display = 'none';
+          fixedGizmoLine.style.display = 'none';
+        } else {
+          fixedGizmoRing.style.inset = '4px';
+          fixedGizmoRing.style.boxShadow = 'none';
+          fixedGizmoDot.textContent = '';
+          fixedGizmoRing.style.borderColor = color;
+          fixedGizmoGuide.style.background = color;
+          fixedGizmoGuide.style.display = mode === 'scale' ? 'block' : 'none';
+          fixedGizmoDot.style.background = `radial-gradient(circle,${color} 0 9px,${glow} 10px 18px,transparent 19px)`;
+          fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
+          if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
+          fixedGizmoRing.style.borderStyle = 'dashed';
+        }
+
+        const comboShortLabel = comboList
+          .map((m) => (m === 'translate' ? 'M' : m === 'rotate' ? 'R' : 'S'))
+          .join('+');
+        const activeLabel = activeDragMode
+          ? activeDragMode === 'translate'
+            ? 'GESER'
+            : activeDragMode === 'rotate'
+            ? 'PUTAR'
+            : 'SKALA'
+          : isComboSimple
+          ? comboShortLabel
+          : mode === 'translate'
+          ? 'MOVE'
+          : mode === 'rotate'
+          ? 'ROT'
+          : 'SCALE';
 
         if (shouldUseCursorBridge) {
           hideMagnetOverlaysFn();
           resetCursorCrossStyleFn();
+          setCursorAxisBadgeFn(null, false);
           lastFixedAnchorScreen = { x: anchorScreenX, y: anchorScreenY };
           const shouldHideMouse = cursorMultiTouchActive || Boolean(p.cursorSelectionSettings?.hideMouse);
           if (shouldHideMouse) {
@@ -1320,7 +1579,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           fixedGizmoOverlay.style.left = `${mp.x}px`;
           fixedGizmoOverlay.style.top = `${mp.y}px`;
           fixedGizmoBadge.style.display = 'block';
-          fixedGizmoBadge.textContent = mode === 'translate' ? 'MOVE' : mode === 'rotate' ? 'ROT' : 'SCALE';
+          fixedGizmoBadge.style.top = isComboSimple ? '-56px' : '-12px';
+          fixedGizmoBadge.textContent = activeLabel;
           fixedGizmoBadge.style.borderColor = color;
           fixedGizmoBadge.style.color = cross;
           // Place the cursor reticle on the active selection with the same tether style as selection mode.
@@ -1330,19 +1590,20 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           fixedGizmoOverlay.style.display = 'block';
           fixedGizmoOverlay.style.left = `${anchorScreenX}px`;
           fixedGizmoOverlay.style.top = `${anchorScreenY}px`;
-          fixedGizmoBadge.style.display = 'none';
+          fixedGizmoBadge.style.display = isComboSimple ? 'block' : 'none';
+          if (isComboSimple) {
+            fixedGizmoBadge.style.top = '-56px';
+            fixedGizmoBadge.textContent = activeLabel;
+            fixedGizmoBadge.style.borderColor = color;
+            fixedGizmoBadge.style.color = cross;
+          }
           if (wasOwningCursor) hideCursorOverlaysFn();
         }
-        fixedGizmoRing.title = mode === 'rotate'
+        fixedGizmoRing.title = isComboSimple
+          ? 'Inti tengah: Geser · Lingkaran ungu: Skala · Lingkaran luar oranye: Putar'
+          : mode === 'rotate'
           ? rotationZeroAngle === null ? 'Seret titik pusat untuk menetapkan arah 0°' : 'Seret pada lingkaran untuk memutar'
           : mode === 'scale' ? 'Seret titik ke kiri-atas untuk mengecilkan, kanan-bawah untuk membesarkan' : 'Seret titik untuk menggeser';
-        fixedGizmoRing.style.borderColor = color;
-        fixedGizmoGuide.style.background = color;
-        fixedGizmoGuide.style.display = mode === 'scale' ? 'block' : 'none';
-        fixedGizmoDot.style.background = `radial-gradient(circle,${color} 0 9px,${glow} 10px 18px,transparent 19px)`;
-        fixedGizmoLine.style.display = mode === 'rotate' && rotationZeroAngle !== null ? 'block' : 'none';
-        if (rotationZeroAngle !== null) fixedGizmoLine.style.transform = `translate(-50%,-50%) rotate(${-rotationZeroAngle}rad)`;
-        fixedGizmoRing.style.borderStyle = 'dashed';
       };
       syncFixedGizmoOverlay = syncFixedGizmo;
 
@@ -1367,7 +1628,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!opts.bypassHitCheck && fixedGizmoOverlay.style.display === 'none') return false;
         const p = propsRef.current;
         const mode = p.transformMode;
-        if (mode !== 'translate' && mode !== 'rotate' && mode !== 'scale') return false;
+        const comboList = (p.comboTransformModes ?? []).filter(
+          (m): m is BasicTransformMode => m === 'translate' || m === 'rotate' || m === 'scale'
+        );
+        const isComboSimple = comboList.length >= 2;
+        if (!isComboSimple && mode !== 'translate' && mode !== 'rotate' && mode !== 'scale') return false;
 
         const rendererRect = renderer.domElement.getBoundingClientRect();
         const containerRect = container.getBoundingClientRect();
@@ -1376,6 +1641,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         let centerX: number;
         let centerY: number;
+        let chosenMode: BasicTransformMode = mode === 'rotate' || mode === 'scale' ? mode : 'translate';
+
         if (opts.moveMouseToTouch) {
           ensureCursorInitFn(w, h);
           const localX = event.clientX - containerRect.left;
@@ -1385,13 +1652,41 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           mp.y = Math.max(46, Math.min(Math.max(46, h - 46), localY));
           centerX = containerRect.left + mp.x;
           centerY = containerRect.top + mp.y;
+          if (isComboSimple) {
+            chosenMode = comboList.includes('translate')
+              ? 'translate'
+              : comboList.includes('scale')
+              ? 'scale'
+              : 'rotate';
+          }
           syncFixedGizmo();
         } else {
           const rect = fixedGizmoOverlay.getBoundingClientRect();
           centerX = rect.left + rect.width / 2;
           centerY = rect.top + rect.height / 2;
-          if (!opts.bypassHitCheck) {
-            const hitRadius = Math.hypot(event.clientX - centerX, event.clientY - centerY);
+          const hitRadius = Math.hypot(event.clientX - centerX, event.clientY - centerY);
+          if (isComboSimple) {
+            if (!opts.bypassHitCheck && hitRadius > 74) return false;
+            if (hitRadius <= 25) {
+              chosenMode = comboList.includes('translate')
+                ? 'translate'
+                : comboList.includes('scale')
+                ? 'scale'
+                : 'rotate';
+            } else if (hitRadius <= 47) {
+              chosenMode = comboList.includes('scale')
+                ? 'scale'
+                : comboList.includes('rotate')
+                ? 'rotate'
+                : 'translate';
+            } else {
+              chosenMode = comboList.includes('rotate')
+                ? 'rotate'
+                : comboList.includes('scale')
+                ? 'scale'
+                : 'translate';
+            }
+          } else if (!opts.bypassHitCheck) {
             const isDot = event.target === fixedGizmoDot;
             if (mode !== 'rotate' && !isDot) return false;
             if (mode === 'rotate' && rotationZeroAngle === null && !isDot) return false;
@@ -1401,9 +1696,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const previousOrbitEnabled = orbit.enabled;
         if (opts.captureRing) {
-          fixedGizmoRing.setPointerCapture(event.pointerId);
+          const capTarget = (event.currentTarget as HTMLElement | null) ?? fixedGizmoRing;
+          capTarget.setPointerCapture(event.pointerId);
         }
-        if (mode === 'rotate' && rotationZeroAngle === null) {
+        if (!isComboSimple && chosenMode === 'rotate' && rotationZeroAngle === null) {
           fixedDrag = {
             pointerId: event.pointerId,
             mode: 'calibrate',
@@ -1421,10 +1717,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           orbit.enabled = false;
           return true;
         }
-        const planePoint = mode === 'translate' ? getFixedPlanePoint(event.clientX, event.clientY) : null;
+        const planePoint = chosenMode === 'translate' ? getFixedPlanePoint(event.clientX, event.clientY) : null;
+        const startDist = Math.hypot(event.clientX - centerX, event.clientY - centerY);
         fixedDrag = {
           pointerId: event.pointerId,
-          mode,
+          mode: chosenMode,
           startX: event.clientX,
           startY: event.clientY,
           startAnchorPosition: anchor.position.clone(),
@@ -1432,7 +1729,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           startAnchorScale: anchor.scale.clone(),
           startPlanePoint: planePoint,
           startAngle: Math.atan2(-(event.clientY - centerY), event.clientX - centerX),
-          startAnglePending: mode === 'rotate' && opts.moveMouseToTouch,
+          startDist,
+          isCombo: isComboSimple,
+          startAnglePending: chosenMode === 'rotate' && opts.moveMouseToTouch,
           previousOrbitEnabled,
           moved: false,
         };
@@ -1482,8 +1781,20 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             );
           }
         } else if (drag.mode === 'scale') {
-          const diagonal = (dx + dy) / Math.SQRT2;
-          const factor = THREE.MathUtils.clamp(Math.exp(diagonal / 150), 0.001, 1000);
+          let factor: number;
+          if (drag.isCombo && (drag.startDist ?? 0) > 18) {
+            const isOverlayVisible = fixedGizmoOverlay.style.display !== 'none';
+            const rect = isOverlayVisible ? fixedGizmoOverlay.getBoundingClientRect() : null;
+            const containerRect = isOverlayVisible ? null : container.getBoundingClientRect();
+            const mp = isOverlayVisible ? null : getVmPosFn();
+            const scCenterX = rect ? rect.left + rect.width / 2 : containerRect!.left + mp!.x;
+            const scCenterY = rect ? rect.top + rect.height / 2 : containerRect!.top + mp!.y;
+            const curDist = Math.hypot(event.clientX - scCenterX, event.clientY - scCenterY);
+            factor = THREE.MathUtils.clamp(curDist / Math.max(12, drag.startDist!), 0.01, 100);
+          } else {
+            const diagonal = (dx + dy) / Math.SQRT2;
+            factor = THREE.MathUtils.clamp(Math.exp(diagonal / 150), 0.001, 1000);
+          }
           anchor.scale.copy(drag.startAnchorScale).multiplyScalar(factor);
         }
         drag.moved = drag.moved || Math.hypot(dx, dy) > 0.5;
@@ -1534,10 +1845,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         syncFixedGizmo();
         requestRender();
       };
-      fixedGizmoRing.addEventListener('pointerdown', onFixedPointerDown);
-      fixedGizmoRing.addEventListener('pointermove', onFixedPointerMove);
-      fixedGizmoRing.addEventListener('pointerup', finishFixedPointer);
-      fixedGizmoRing.addEventListener('pointercancel', finishFixedPointer);
+      for (const ringEl of [fixedGizmoRing, fixedComboScaleRing, fixedComboRotRing]) {
+        ringEl.addEventListener('pointerdown', onFixedPointerDown);
+        ringEl.addEventListener('pointermove', onFixedPointerMove);
+        ringEl.addEventListener('pointerup', finishFixedPointer);
+        ringEl.addEventListener('pointercancel', finishFixedPointer);
+      }
 
       // Virtual mouse & radius cursor overlays for selectionToolMode === 'cursor'
       const virtualCursorTether = document.createElement('div');
@@ -1551,7 +1864,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       vcCrossV.style.cssText = 'position:absolute;left:50%;top:50%;width:2px;height:16px;margin-left:-1px;margin-top:-8px;background:#e0f2fe;border-radius:1px;box-shadow:0 0 4px rgba(14,165,233,0.9);';
       const vcCenterDot = document.createElement('div');
       vcCenterDot.style.cssText = 'position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:9999px;background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,0.95);';
-      virtualCursorOverlay.append(vcCrossH, vcCrossV, vcCenterDot);
+      const vcAxisBadge = document.createElement('div');
+      vcAxisBadge.style.cssText = 'position:absolute;left:50%;top:-20px;transform:translateX(-50%);padding:1px 6px;border-radius:9999px;background:#0f172a;border:1px solid rgba(250,204,21,0.8);color:#fef08a;font-size:9px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;line-height:14px;display:none;';
+      virtualCursorOverlay.append(vcCrossH, vcCrossV, vcCenterDot, vcAxisBadge);
 
       // Virtual mouse handle visually styled like "gizmo sederhana"
       const virtualMouseOverlay = document.createElement('div');
@@ -1572,8 +1887,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       virtualMagnetLine.style.cssText = 'position:absolute;height:0;border-top:2px dashed #fb923c;transform-origin:0 50%;pointer-events:none;z-index:21;display:none;filter:drop-shadow(0 0 3px rgba(249,115,22,0.75));';
       const virtualMagnetRing = document.createElement('div');
       virtualMagnetRing.style.cssText = 'position:absolute;width:18px;height:18px;transform:translate(-50%,-50%);border-radius:9999px;border:2.5px solid #f97316;background:rgba(249,115,22,0.22);box-shadow:0 0 10px rgba(249,115,22,0.85);box-sizing:border-box;pointer-events:none;z-index:22;display:none;';
+      const virtualMagnetPoolLayer = document.createElement('div');
+      virtualMagnetPoolLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:21;overflow:hidden;';
+      const MAX_EXTRA_MAGNET_OVERLAYS = 31;
+      const magnetPoolItems: Array<{ line: HTMLDivElement; ring: HTMLDivElement }> = [];
+      for (let i = 0; i < MAX_EXTRA_MAGNET_OVERLAYS; i++) {
+        const line = document.createElement('div');
+        line.style.cssText = 'position:absolute;height:0;border-top:1.5px dashed rgba(251,146,60,0.85);transform-origin:0 50%;pointer-events:none;display:none;filter:drop-shadow(0 0 2px rgba(249,115,22,0.55));';
+        const ring = document.createElement('div');
+        ring.style.cssText = 'position:absolute;width:16px;height:16px;transform:translate(-50%,-50%);border-radius:9999px;border:2px solid #f97316;background:rgba(249,115,22,0.18);box-shadow:0 0 8px rgba(249,115,22,0.7);box-sizing:border-box;pointer-events:none;display:none;';
+        virtualMagnetPoolLayer.append(line, ring);
+        magnetPoolItems.push({ line, ring });
+      }
+      // Axis lock status banner (always visible when an axis is locked on the regular 3D gizmo, even if virtual mouse is hidden)
+      const axisLockBanner = document.createElement('div');
+      axisLockBanner.style.cssText = 'position:absolute;left:50%;top:14px;transform:translateX(-50%);display:none;align-items:center;gap:6px;padding:4px 11px;border-radius:9999px;background:rgba(67,20,7,0.92);border:1.5px solid rgba(249,115,22,0.95);color:#ffedd5;font-size:11px;font-weight:700;letter-spacing:0.04em;white-space:nowrap;pointer-events:none;z-index:25;box-shadow:0 4px 16px rgba(0,0,0,0.45);backdrop-filter:blur(6px);';
+      const axisLockIcon = document.createElement('span');
+      axisLockIcon.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;line-height:0;';
+      axisLockIcon.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>';
+      const axisLockText = document.createElement('span');
+      const axisLockHint = document.createElement('span');
+      axisLockHint.style.cssText = 'font-size:9px;font-weight:600;opacity:0.78;letter-spacing:0.02em;margin-left:2px;';
+      axisLockBanner.append(axisLockIcon, axisLockText, axisLockHint);
 
-      container.append(virtualCursorTether, virtualMagnetLine, virtualCursorOverlay, virtualMagnetRing, virtualMouseOverlay);
+      container.append(virtualCursorTether, virtualMagnetPoolLayer, virtualMagnetLine, virtualCursorOverlay, virtualMagnetRing, virtualMouseOverlay, axisLockBanner);
 
       let vmInitialized = false;
       let vmPos = { x: 0, y: 0 };
@@ -1605,18 +1942,31 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const _magnetNormMat = new THREE.Matrix3();
       const _magnetFaceNorm = new THREE.Vector3();
 
+      const hasSelectionNow = (p: Viewport3DProps) =>
+        p.selectionMode === 'object'
+          ? Boolean(p.activeObjectId)
+          : p.selectionMode === 'vertex'
+          ? p.selectedVerts.length > 0
+          : p.selectionMode === 'edge'
+          ? p.selectedEdges.length > 0
+          : p.selectedFaces.length > 0;
+
+      const isSelectionTransformMode = (mode: TransformMode) =>
+        mode === 'translate' || mode === 'rotate' || mode === 'scale' || mode === 'extrude';
+
+      const canUseSelectionTool = (p: Viewport3DProps) =>
+        !p.drawMode &&
+        !p.navigationOnly &&
+        !p.paintSettings.enabled &&
+        !p.editMirrorPlane &&
+        !p.loopCutPickMode &&
+        !(p.rigMode && p.rigSelection) &&
+        (p.transformMode === 'select' ||
+          (isSelectionTransformMode(p.transformMode) && !hasSelectionNow(p)));
+
       const isCursorModeVisible = () => {
         const p = propsRef.current;
-        return Boolean(
-          p.transformMode === 'select' &&
-          p.selectionToolMode === 'cursor' &&
-          !p.drawMode &&
-          !p.navigationOnly &&
-          !p.paintSettings.enabled &&
-          !p.editMirrorPlane &&
-          !p.loopCutPickMode &&
-          !(p.rigMode && p.rigSelection)
-        );
+        return Boolean(p.selectionToolMode === 'cursor' && canUseSelectionTool(p));
       };
 
       const ensureCursorPositions = (w: number, h: number) => {
@@ -1656,6 +2006,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const hideMagnetOverlays = () => {
         virtualMagnetLine.style.display = 'none';
         virtualMagnetRing.style.display = 'none';
+        for (let i = 0; i < magnetPoolItems.length; i++) {
+          magnetPoolItems[i].line.style.display = 'none';
+          magnetPoolItems[i].ring.style.display = 'none';
+        }
       };
       hideMagnetOverlaysFn = hideMagnetOverlays;
       resetCursorCrossStyleFn = () => {
@@ -1669,16 +2023,75 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
 
       type MagnetHit =
+        | { kind: 'object'; objectId: string; x: number; y: number; dist: number }
         | { kind: 'vertex'; origVertId: number; x: number; y: number; dist: number; objectId: string }
         | { kind: 'edge'; origEdgeKey: EdgeKey; x: number; y: number; dist: number; objectId: string }
         | { kind: 'face'; origFaceId: number; x: number; y: number; dist: number; objectId: string };
 
-      const findNearestMagnetTarget = (px: number, py: number, radius: number): MagnetHit | null => {
+      const findMagnetTargets = (px: number, py: number, radius: number, multi: boolean): MagnetHit[] => {
         const p = propsRef.current;
-        const activeObj = p.objects.find((obj) => obj.id === p.activeObjectId);
-        if (!activeObj?.visible) return null;
         const rt = runtimeRef.current;
-        if (!rt) return null;
+        if (!rt) return [];
+        const cam = rt.activeCamera ?? activeCamera;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const rectW = Math.max(1, rect.width);
+        const rectH = Math.max(1, rect.height);
+        const offX = rect.left - containerRect.left;
+        const offY = rect.top - containerRect.top;
+        const limit = radius + 0.001;
+
+        if (p.selectionMode === 'object') {
+          const objById = new Map(p.objects.map((o) => [o.id, o]));
+          const colById = new Map((p.collections ?? []).map((c) => [c.id, c]));
+          let bestObj: MagnetHit | null = null;
+          let bestObjDist = limit;
+          for (const obj of p.objects) {
+            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            if (obj.mesh.vertices.length === 0) continue;
+            let sumX = 0;
+            let sumY = 0;
+            let sumZ = 0;
+            for (const v of obj.mesh.vertices) {
+              sumX += v.pos[0];
+              sumY += v.pos[1];
+              sumZ += v.pos[2];
+            }
+            const n = obj.mesh.vertices.length;
+            _magnetWorld.set(sumX / n, sumY / n, sumZ / n);
+            _magnetProj.copy(_magnetWorld).project(cam);
+            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
+            const ox = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
+            const oy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+            const d = Math.hypot(ox - px, oy - py);
+            if (d < bestObjDist) {
+              bestObjDist = d;
+              bestObj = { kind: 'object', objectId: obj.id, x: ox, y: oy, dist: d };
+            }
+          }
+          if (bestObj) return [bestObj];
+          // Fallback: raycast directly under cursor cross so large objects can still be snapped in Object mode.
+          _magnetNdc.set(
+            ((px - offX) / rectW) * 2 - 1,
+            -((py - offY) / rectH) * 2 + 1
+          );
+          raycaster.setFromCamera(_magnetNdc, cam);
+          const pickMeshes: THREE.Object3D[] = [];
+          for (const obj of p.objects) {
+            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            const entry = rt.cageHitMeshes.get(obj.id) ?? rt.baseHitMeshes.get(obj.id);
+            if (entry) pickMeshes.push(entry.mesh);
+          }
+          const rayHits = pickMeshes.length > 0 ? raycaster.intersectObjects(pickMeshes, false) : [];
+          if (rayHits[0]) {
+            const hitId = rayHits[0].object.userData.objectId as string | undefined;
+            if (hitId) return [{ kind: 'object', objectId: hitId, x: px, y: py, dist: 0 }];
+          }
+          return [];
+        }
+
+        const activeObj = p.objects.find((obj) => obj.id === p.activeObjectId);
+        if (!activeObj?.visible) return [];
         const mirrorEval = rt.mirrorEvalByObj.get(activeObj.id);
         const hasMirror = Boolean(
           mirrorEval &&
@@ -1691,13 +2104,6 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const occlusionEntry =
           rt.cageHitMeshes.get(activeObj.id) ?? rt.baseHitMeshes.get(activeObj.id);
         const occlusionMesh = occlusionEntry?.mesh;
-        const cam = rt.activeCamera ?? activeCamera;
-        const rect = renderer.domElement.getBoundingClientRect();
-        const containerRect = container.getBoundingClientRect();
-        const rectW = Math.max(1, rect.width);
-        const rectH = Math.max(1, rect.height);
-        const offX = rect.left - containerRect.left;
-        const offY = rect.top - containerRect.top;
 
         const isMagnetPointVisible = (
           worldPoint: THREE.Vector3,
@@ -1723,7 +2129,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         };
 
         let best: MagnetHit | null = null;
-        let bestDist = radius + 0.001;
+        let bestDist = limit;
+        const multiMap = multi ? new Map<string | number, MagnetHit>() : null;
+        const pushHit = (key: string | number, hit: MagnetHit) => {
+          if (multiMap) {
+            const prev = multiMap.get(key);
+            if (!prev || hit.dist < prev.dist) multiMap.set(key, hit);
+          } else if (hit.dist < bestDist) {
+            bestDist = hit.dist;
+            best = hit;
+          }
+        };
 
         if (p.selectionMode === 'edge') {
           const vertices = getVertMap(candidateMesh);
@@ -1752,7 +2168,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const cx = ax + abx * t;
             const cy = ay + aby * t;
             const d = Math.hypot(cx - px, cy - py);
-            if (d >= bestDist) continue;
+            if (d >= (multi ? limit : bestDist)) continue;
 
             let originalKey = edge.key;
             if (hasMirror && mirrorEval) {
@@ -1780,10 +2196,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
             if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
 
-            bestDist = d;
-            best = { kind: 'edge', origEdgeKey: originalKey, x: cx, y: cy, dist: d, objectId: activeObj.id };
+            pushHit(originalKey, { kind: 'edge', origEdgeKey: originalKey, x: cx, y: cy, dist: d, objectId: activeObj.id });
           }
-          return best;
+          if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
+          return best ? [best] : [];
         }
 
         if (p.selectionMode === 'face') {
@@ -1808,23 +2224,24 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const fx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
             const fy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
             const d = Math.hypot(fx - px, fy - py);
-            if (d >= bestDist) continue;
+            if (d >= (multi ? limit : bestDist)) continue;
 
             const origin = hasMirror && mirrorEval ? mirrorEval.faceOrigins.get(face.id) : undefined;
             if (activeObj.mirror.lockMirroredSide && origin && isMirroredSign(origin.sign)) continue;
             if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y, face.id)) continue;
 
-            bestDist = d;
-            best = {
+            const origFaceId = origin?.origFaceId ?? face.id;
+            pushHit(origFaceId, {
               kind: 'face',
-              origFaceId: origin?.origFaceId ?? face.id,
+              origFaceId,
               x: fx,
               y: fy,
               dist: d,
               objectId: activeObj.id,
-            };
+            });
           }
-          return best;
+          if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
+          return best ? [best] : [];
         }
 
         for (const vertex of candidateMesh.vertices) {
@@ -1834,7 +2251,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const sx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
           const sy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
           const d = Math.hypot(sx - px, sy - py);
-          if (d >= bestDist) continue;
+          if (d >= (multi ? limit : bestDist)) continue;
 
           let originalId = vertex.id;
           if (hasMirror && mirrorEval) {
@@ -1846,10 +2263,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
           if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
 
-          bestDist = d;
-          best = { kind: 'vertex', origVertId: originalId, x: sx, y: sy, dist: d, objectId: activeObj.id };
+          pushHit(originalId, { kind: 'vertex', origVertId: originalId, x: sx, y: sy, dist: d, objectId: activeObj.id });
         }
-        return best;
+        if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
+        return best ? [best] : [];
       };
 
       let skipNextAutoCursorSelect = false;
@@ -1865,10 +2282,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const isMagnet = Boolean(p.cursorSelectionSettings?.magnet);
 
         if (isMagnet) {
-          const magnetHit = findNearestMagnetTarget(vcPos.x, vcPos.y, radius);
+          const isMagnetMulti = Boolean(p.cursorSelectionSettings?.magnetMultiSelect);
+          const magnetHits = findMagnetTargets(vcPos.x, vcPos.y, radius, isMagnetMulti);
           if (p.selectionMode === 'object') {
-            if (magnetHit) {
-              if (magnetHit.objectId !== p.activeObjectId) p.onSelectObject(magnetHit.objectId);
+            const primary = magnetHits[0];
+            if (primary) {
+              if (primary.objectId !== p.activeObjectId) p.onSelectObject(primary.objectId);
             } else if (!p.multiSelect && p.activeObjectId) {
               p.onDeselectObject();
             }
@@ -1877,10 +2296,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const nextVerts = p.multiSelect ? new Set(p.selectedVerts) : new Set<number>();
           const nextEdges = p.multiSelect ? new Set(p.selectedEdges) : new Set<EdgeKey>();
           const nextFaces = p.multiSelect ? new Set(p.selectedFaces) : new Set<number>();
-          if (magnetHit) {
-            if (magnetHit.kind === 'vertex') nextVerts.add(magnetHit.origVertId);
-            else if (magnetHit.kind === 'edge') nextEdges.add(magnetHit.origEdgeKey);
-            else if (magnetHit.kind === 'face') nextFaces.add(magnetHit.origFaceId);
+          for (const hit of magnetHits) {
+            if (hit.kind === 'vertex') nextVerts.add(hit.origVertId);
+            else if (hit.kind === 'edge') nextEdges.add(hit.origEdgeKey);
+            else if (hit.kind === 'face') nextFaces.add(hit.origFaceId);
           }
           const changed =
             !sameSetSorted(p.selectedVerts, nextVerts) ||
@@ -1979,11 +2398,172 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }
       };
 
+      const getCursorNdc = (cx: number, cy: number, button = 0) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const clientX = containerRect.left + cx;
+        const clientY = containerRect.top + cy;
+        return {
+          x: ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+          y: -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+          button,
+        } as unknown as PointerEvent;
+      };
+
+      const getGizmoCenterScreen = (): { x: number; y: number } | null => {
+        if (!transform.object) return null;
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        transform.object.getWorldPosition(_axisOrigin);
+        _axisEnd.copy(_axisOrigin).project(cam);
+        if (_axisEnd.z < -1 || _axisEnd.z > 1) return null;
+        return {
+          x: (_axisEnd.x * 0.5 + 0.5) * w + (rect.left - containerRect.left),
+          y: (-_axisEnd.y * 0.5 + 0.5) * h + (rect.top - containerRect.top),
+        };
+      };
+
+      const _axisOrigin = new THREE.Vector3();
+      const _axisEnd = new THREE.Vector3();
+      const _axisDir = new THREE.Vector3();
+      const _axisQuat = new THREE.Quaternion();
+      const snapNormalGizmoAxis = (cx: number, cy: number): typeof transform.axis => {
+        transform.pointerHover(getCursorNdc(cx, cy, 0));
+        if (transform.axis) return transform.axis;
+        if (!transform.object) return null;
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        const w = Math.max(1, rect.width);
+        const h = Math.max(1, rect.height);
+        const offX = rect.left - containerRect.left;
+        const offY = rect.top - containerRect.top;
+        transform.object.getWorldPosition(_axisOrigin);
+        _axisEnd.copy(_axisOrigin).project(cam);
+        if (_axisEnd.z < -1 || _axisEnd.z > 1) return null;
+        const ox = (_axisEnd.x * 0.5 + 0.5) * w + offX;
+        const oy = (-_axisEnd.y * 0.5 + 0.5) * h + offY;
+        let dx = cx - ox;
+        let dy = cy - oy;
+        const dLen = Math.hypot(dx, dy);
+        if (dLen < 1e-3) {
+          transform.axis = 'X';
+          return 'X';
+        }
+        dx /= dLen;
+        dy /= dLen;
+
+        const useLocal = transform.mode === 'scale' || transform.space === 'local';
+        if (useLocal) transform.object.getWorldQuaternion(_axisQuat);
+        const basis: Array<{ name: 'X' | 'Y' | 'Z'; x: number; y: number; z: number }> = [
+          { name: 'X', x: 1, y: 0, z: 0 },
+          { name: 'Y', x: 0, y: 1, z: 0 },
+          { name: 'Z', x: 0, y: 0, z: 1 },
+        ];
+        let bestAxis: 'X' | 'Y' | 'Z' = 'X';
+        let bestScore = -1;
+        for (const item of basis) {
+          _axisDir.set(item.x, item.y, item.z);
+          if (useLocal) _axisDir.applyQuaternion(_axisQuat);
+          _axisEnd.copy(_axisOrigin).addScaledVector(_axisDir, 0.5).project(cam);
+          const ax = (_axisEnd.x * 0.5 + 0.5) * w + offX - ox;
+          const ay = (-_axisEnd.y * 0.5 + 0.5) * h + offY - oy;
+          const aLen = Math.hypot(ax, ay);
+          if (aLen < 1e-4) continue;
+          const score = Math.abs((ax / aLen) * dx + (ay / aLen) * dy);
+          if (score > bestScore) {
+            bestScore = score;
+            bestAxis = item.name;
+          }
+        }
+        transform.axis = bestAxis;
+        return bestAxis;
+      };
+
+      const startNormalGizmoAxisDrag = (clientX: number, clientY: number) => {
+        if (!cursorGizmoLockedAxis || !transform.object) return;
+        const containerRect = container.getBoundingClientRect();
+        const localX = clientX - containerRect.left;
+        const localY = clientY - containerRect.top;
+        transform.axis = cursorGizmoLockedAxis;
+        // Ensure TransformControlsPlane aligns to the locked axis before raycasting inside pointerDown.
+        transform.getHelper().updateMatrixWorld(true);
+        transform.pointerDown(getCursorNdc(localX, localY, 0));
+        cursorGizmoDragging = transform.dragging;
+        if (cursorGizmoDragging) {
+          cursorGizmoDragOrigin = { clientX, clientY, localX, localY };
+        }
+      };
+
+      const hideAxisLockBanner = () => {
+        axisLockBanner.style.display = 'none';
+      };
+
+      const updateAxisLockBanner = (
+        axis: typeof transform.axis,
+        locked: boolean,
+        dragging: boolean
+      ) => {
+        if (!axis || (cursorMultiTouchActive && !comboTwoFingerState)) {
+          hideAxisLockBanner();
+          return;
+        }
+        const comboList = getActiveComboList(propsRef.current);
+        const isCombo = comboList.length >= 2;
+        axisLockBanner.style.display = 'inline-flex';
+        axisLockBanner.style.borderColor = locked ? '#f97316' : 'rgba(250,204,21,0.75)';
+        axisLockBanner.style.background = locked ? 'rgba(67,20,7,0.92)' : 'rgba(15,23,42,0.88)';
+        axisLockBanner.style.color = locked ? '#ffedd5' : '#fef08a';
+        axisLockBanner.style.boxShadow = locked
+          ? '0 0 18px rgba(249,115,22,0.42), 0 4px 14px rgba(0,0,0,0.45)'
+          : '0 4px 14px rgba(0,0,0,0.38)';
+        axisLockIcon.style.display = locked ? 'inline-flex' : 'none';
+        if (isCombo && (locked || dragging)) {
+          const hints: string[] = [];
+          if (comboList.includes('translate')) hints.push('1j Geser');
+          if (comboList.includes('rotate')) hints.push('Pan Putar');
+          if (comboList.includes('scale')) hints.push('Zoom Skala');
+          axisLockText.textContent = dragging ? `AKTIF ${axis}` : `${axis} TERKUNCI`;
+          axisLockHint.textContent = `• ${hints.join(' · ')}`;
+          return;
+        }
+        if (dragging) {
+          axisLockText.textContent = `GESER ${axis}`;
+          axisLockHint.textContent = '• 1× lepas kunci';
+        } else if (locked) {
+          axisLockText.textContent = `${axis} TERKUNCI`;
+          axisLockHint.textContent = '• geser / 1× lepas';
+        } else {
+          axisLockText.textContent = `SUMBU ${axis}`;
+          axisLockHint.textContent = '• 1× kunci';
+        }
+      };
+
+      const setCursorAxisBadge = (label: string | null, locked: boolean) => {
+        if (!label) {
+          vcAxisBadge.style.display = 'none';
+          return;
+        }
+        vcAxisBadge.style.display = 'block';
+        vcAxisBadge.textContent = label;
+        vcAxisBadge.style.borderColor = locked
+          ? 'rgba(249,115,22,0.95)'
+          : 'rgba(250,204,21,0.85)';
+        vcAxisBadge.style.color = locked ? '#ffedd5' : '#fef08a';
+        vcAxisBadge.style.background = locked ? '#431407' : '#0f172a';
+      };
+      setCursorAxisBadgeFn = setCursorAxisBadge;
+
       const hideCursorOverlays = () => {
         virtualMouseOverlay.style.display = 'none';
         virtualCursorOverlay.style.display = 'none';
         virtualCursorTether.style.display = 'none';
+        setCursorAxisBadge(null, false);
         hideMagnetOverlays();
+        hideAxisLockBanner();
       };
 
       const snapCursorToAnchor = () => {
@@ -2025,10 +2605,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (fixedGizmoOwnsCursorOverlay) {
           // Fixed gizmo acts as the virtual mouse at vmPos and draws the cursor reticle on the selection.
           virtualMouseOverlay.style.display = 'none';
+          setCursorAxisBadge(null, false);
           return;
         }
-        const visible = isCursorModeVisible();
-        if (!visible) {
+        const isSelectCursor = isCursorModeVisible();
+        const isNormalGizmoCursor = normalGizmoUsesCursor;
+        if (!isSelectCursor && !isNormalGizmoCursor) {
           hideCursorOverlays();
           return;
         }
@@ -2055,8 +2637,105 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         ensureCursorPositions(w, h);
 
         const isFixed = trackingMode === 'fixed';
+        const shouldHideMouse = cursorMultiTouchActive || Boolean(p.cursorSelectionSettings?.hideMouse);
+
+        if (isNormalGizmoCursor) {
+          hideMagnetOverlays();
+          resetCursorCrossStyleFn();
+          // Hide cursor reticle & tether on regular 3D gizmo; auto-snap straight to nearest X/Y/Z axis.
+          virtualCursorOverlay.style.display = 'none';
+          virtualCursorTether.style.display = 'none';
+          setCursorAxisBadge(null, false);
+          if (cursorGizmoLockedAxis && !cursorGizmoDragging && !comboTwoFingerState) {
+            transform.axis = cursorGizmoLockedAxis;
+          } else if (!cursorGizmoDragging && !comboTwoFingerState) {
+            snapNormalGizmoAxis(vcPos.x, vcPos.y);
+          }
+          const activeAxis = comboTwoFingerState?.axis ?? cursorGizmoLockedAxis ?? transform.axis;
+          const isLockedOrDragging = Boolean(
+            cursorGizmoLockedAxis || cursorGizmoDragging || comboTwoFingerState
+          );
+          syncTransformActiveColor(isLockedOrDragging);
+          updateAxisLockBanner(
+            activeAxis,
+            Boolean(cursorGizmoLockedAxis || comboTwoFingerState),
+            Boolean(cursorGizmoDragging || comboTwoFingerState)
+          );
+          syncComboStackedGizmos(Boolean(transform.object), false);
+          if (shouldHideMouse) {
+            virtualMouseOverlay.style.display = 'none';
+            return;
+          }
+          const mode = p.transformMode;
+          const modeColor =
+            mode === 'translate'
+              ? '#38bdf8'
+              : mode === 'rotate'
+              ? '#fb923c'
+              : mode === 'extrude'
+              ? '#f59e0b'
+              : '#a78bfa';
+          const modeCross =
+            mode === 'translate'
+              ? '#e0f2fe'
+              : mode === 'rotate'
+              ? '#ffedd5'
+              : mode === 'extrude'
+              ? '#fef3c7'
+              : '#ede9fe';
+          const modeLabel =
+            mode === 'translate'
+              ? 'MOVE'
+              : mode === 'rotate'
+              ? 'ROT'
+              : mode === 'extrude'
+              ? 'EXTRUDE'
+              : 'SCALE';
+          const axisLabel = activeAxis
+            ? cursorGizmoDragging
+              ? `GESER ${activeAxis}`
+              : cursorGizmoLockedAxis
+              ? `LOCK ${activeAxis}`
+              : `TAP ${activeAxis}`
+            : null;
+          const mouseColor = isLockedOrDragging
+            ? '#f97316'
+            : activeAxis
+            ? '#facc15'
+            : isFixed
+            ? '#a78bfa'
+            : modeColor;
+          const mouseGlow = isLockedOrDragging
+            ? 'rgba(249,115,22,0.38)'
+            : activeAxis
+            ? 'rgba(250,204,21,0.24)'
+            : isFixed
+            ? 'rgba(167,139,250,0.24)'
+            : 'rgba(56,189,248,0.24)';
+          virtualMouseOverlay.style.display = 'block';
+          virtualMouseOverlay.style.left = `${vmPos.x}px`;
+          virtualMouseOverlay.style.top = `${vmPos.y}px`;
+          virtualMouseRing.style.borderColor = mouseColor;
+          virtualMouseRing.style.borderStyle = isLockedOrDragging ? 'solid' : 'dashed';
+          virtualMouseRing.style.boxShadow = isLockedOrDragging ? '0 0 16px rgba(249,115,22,0.42)' : 'none';
+          virtualMouseBadge.textContent = axisLabel ?? modeLabel;
+          virtualMouseBadge.style.borderColor = mouseColor;
+          virtualMouseBadge.style.background = isLockedOrDragging ? 'rgba(67,20,7,0.92)' : '#0f172a';
+          virtualMouseBadge.style.color = isLockedOrDragging ? '#ffedd5' : activeAxis ? '#fef08a' : modeCross;
+          virtualMouseDot.style.background = `radial-gradient(circle,${mouseColor} 0 9px,${mouseGlow} 10px 18px,transparent 19px)`;
+          return;
+        }
+
+        syncTransformActiveColor(false);
+        hideAxisLockBanner();
+        virtualMouseRing.style.boxShadow = 'none';
+        virtualMouseBadge.style.background = '#0f172a';
+        setCursorAxisBadge(null, false);
+        virtualMouseRing.style.borderStyle = 'dashed';
         const isMagnet = Boolean(p.cursorSelectionSettings?.magnet);
-        const magnetHit = isMagnet ? findNearestMagnetTarget(vcPos.x, vcPos.y, radius) : null;
+        const isMagnetMulti = isMagnet && Boolean(p.cursorSelectionSettings?.magnetMultiSelect);
+        const magnetHits = isMagnet ? findMagnetTargets(vcPos.x, vcPos.y, radius, isMagnetMulti) : [];
+        const magnetHit = magnetHits[0] ?? null;
         const mouseAccent = isFixed ? '#a78bfa' : '#38bdf8';
         const mouseGlow = isFixed ? 'rgba(167,139,250,0.24)' : 'rgba(56,189,248,0.24)';
         const cursorAccent = isMagnet
@@ -2114,17 +2793,54 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           } else {
             virtualMagnetLine.style.display = 'none';
           }
+          for (let i = 0; i < magnetPoolItems.length; i++) {
+            const extra = magnetHits[i + 1];
+            const slot = magnetPoolItems[i];
+            if (!extra) {
+              slot.line.style.display = 'none';
+              slot.ring.style.display = 'none';
+              continue;
+            }
+            slot.ring.style.display = 'block';
+            slot.ring.style.left = `${extra.x}px`;
+            slot.ring.style.top = `${extra.y}px`;
+            const ex = extra.x - vcPos.x;
+            const ey = extra.y - vcPos.y;
+            const elen = Math.hypot(ex, ey);
+            if (elen > 2) {
+              slot.line.style.display = 'block';
+              slot.line.style.left = `${vcPos.x}px`;
+              slot.line.style.top = `${vcPos.y}px`;
+              slot.line.style.width = `${elen}px`;
+              slot.line.style.transform = `rotate(${Math.atan2(ey, ex)}rad)`;
+            } else {
+              slot.line.style.display = 'none';
+            }
+          }
         } else {
           hideMagnetOverlays();
         }
 
         const pending = p.pendingTransformMode;
         const pendingLabel =
-          pending === 'translate' ? '2× MOVE' : pending === 'rotate' ? '2× ROT' : pending === 'scale' ? '2× SCALE' : null;
+          pending === 'translate'
+            ? '2× MOVE'
+            : pending === 'rotate'
+            ? '2× ROT'
+            : pending === 'scale'
+            ? '2× SCALE'
+            : pending === 'extrude'
+            ? '2× EXTRUDE'
+            : null;
         const pendingColor =
-          pending === 'translate' ? '#38bdf8' : pending === 'rotate' ? '#fb923c' : '#a78bfa';
+          pending === 'translate'
+            ? '#38bdf8'
+            : pending === 'rotate'
+            ? '#fb923c'
+            : pending === 'extrude'
+            ? '#f59e0b'
+            : '#a78bfa';
 
-        const shouldHideMouse = cursorMultiTouchActive || Boolean(p.cursorSelectionSettings?.hideMouse);
         if (shouldHideMouse) {
           virtualMouseOverlay.style.display = 'none';
           drawCursorReticleAt(
@@ -2179,6 +2895,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       let lastVmTapTime = 0;
       let lastFixedTapTime = 0;
+      let lastNormalTapTime = 0;
 
       const releaseVmDrag = (restoreOrbit: boolean) => {
         if (!vmDrag) return null;
@@ -2291,12 +3008,169 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         requestRender();
       };
 
+      const _comboDeltaQuat = new THREE.Quaternion();
+      const _comboAxisVec = new THREE.Vector3();
+      const getComboRotationAxis = (
+        axis: NonNullable<typeof transform.axis>,
+        baseQuat: THREE.Quaternion,
+        cam: THREE.Camera
+      ): THREE.Vector3 => {
+        _comboAxisVec.set(0, 0, 0);
+        if (axis.includes('X') && !axis.includes('Y') && !axis.includes('Z')) {
+          _comboAxisVec.set(1, 0, 0);
+        } else if (axis.includes('Y') && !axis.includes('X') && !axis.includes('Z')) {
+          _comboAxisVec.set(0, 1, 0);
+        } else if (axis.includes('Z') && !axis.includes('X') && !axis.includes('Y')) {
+          _comboAxisVec.set(0, 0, 1);
+        } else if (axis === 'XY') {
+          _comboAxisVec.set(0, 0, 1);
+        } else if (axis === 'XZ') {
+          _comboAxisVec.set(0, 1, 0);
+        } else if (axis === 'YZ') {
+          _comboAxisVec.set(1, 0, 0);
+        } else {
+          cam.getWorldDirection(_comboAxisVec).negate();
+          return _comboAxisVec.normalize();
+        }
+        if (transform.space === 'local') {
+          _comboAxisVec.applyQuaternion(baseQuat);
+        }
+        return _comboAxisVec.normalize();
+      };
+
+      const startComboTwoFinger = (
+        axis: NonNullable<typeof transform.axis>,
+        comboList: BasicTransformMode[],
+        p0: { x: number; y: number },
+        p1: { x: number; y: number },
+        restoreOrbitEnabled: boolean
+      ) => {
+        comboTwoFingerState = {
+          axis,
+          hasRotate: comboList.includes('rotate'),
+          hasScale: comboList.includes('scale'),
+          startMidX: (p0.x + p1.x) * 0.5,
+          startMidY: (p0.y + p1.y) * 0.5,
+          startDist: Math.hypot(p1.x - p0.x, p1.y - p0.y),
+          startAnchorQuaternion: anchor.quaternion.clone(),
+          startAnchorScale: anchor.scale.clone(),
+          restoreOrbitEnabled,
+        };
+        orbit.enabled = false;
+        transform.axis = axis;
+        transform.dispatchEvent({ type: 'dragging-changed', value: true });
+        syncTransformActiveColor(true);
+        updateAxisLockBanner(axis, true, true);
+        syncComboStackedGizmos(Boolean(transform.object), false);
+        requestRender();
+      };
+
+      const applyComboTwoFingerTransform = (
+        p0: { x: number; y: number },
+        p1: { x: number; y: number }
+      ) => {
+        const st = comboTwoFingerState;
+        if (!st) return;
+        const midX = (p0.x + p1.x) * 0.5;
+        const midY = (p0.y + p1.y) * 0.5;
+        const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+        const cam = runtimeRef.current?.activeCamera ?? activeCamera;
+
+        if (st.hasRotate) {
+          const dx = midX - st.startMidX;
+          const dy = midY - st.startMidY;
+          const angle = (dx - dy) * 0.011;
+          getComboRotationAxis(st.axis, st.startAnchorQuaternion, cam);
+          _comboDeltaQuat.setFromAxisAngle(_comboAxisVec, angle);
+          anchor.quaternion.copy(_comboDeltaQuat).multiply(st.startAnchorQuaternion);
+        }
+
+        if (st.hasScale && st.startDist > 8 && dist > 8) {
+          const factor = THREE.MathUtils.clamp(dist / st.startDist, 0.08, 12);
+          const sx = st.startAnchorScale.x;
+          const sy = st.startAnchorScale.y;
+          const sz = st.startAnchorScale.z;
+          const scaleX =
+            st.axis === 'X' ||
+            st.axis === 'XY' ||
+            st.axis === 'XZ' ||
+            st.axis === 'XYZ' ||
+            st.axis === 'E' ||
+            st.axis === 'XYZE';
+          const scaleY =
+            st.axis === 'Y' ||
+            st.axis === 'XY' ||
+            st.axis === 'YZ' ||
+            st.axis === 'XYZ' ||
+            st.axis === 'E' ||
+            st.axis === 'XYZE';
+          const scaleZ =
+            st.axis === 'Z' ||
+            st.axis === 'XZ' ||
+            st.axis === 'YZ' ||
+            st.axis === 'XYZ' ||
+            st.axis === 'E' ||
+            st.axis === 'XYZE';
+          anchor.scale.set(
+            THREE.MathUtils.clamp(scaleX ? sx * factor : sx, 0.01, 100),
+            THREE.MathUtils.clamp(scaleY ? sy * factor : sy, 0.01, 100),
+            THREE.MathUtils.clamp(scaleZ ? sz * factor : sz, 0.01, 100)
+          );
+        }
+
+        anchor.updateMatrixWorld();
+        transform.dispatchEvent({ type: 'objectChange' });
+        syncTransformActiveColor(true);
+        updateAxisLockBanner(st.axis, true, true);
+        syncComboStackedGizmos(Boolean(transform.object), false);
+        requestRender();
+      };
+
+      const releaseComboTwoFinger = () => {
+        if (!comboTwoFingerState) return false;
+        const restore = comboTwoFingerState.restoreOrbitEnabled;
+        comboTwoFingerState = null;
+        transform.dispatchEvent({ type: 'dragging-changed', value: false });
+        orbit.enabled = restore;
+        cursorSavedRestoreOrbit = true;
+        syncTransformActiveColor(Boolean(cursorGizmoLockedAxis));
+        updateAxisLockBanner(
+          normalGizmoUsesCursor ? cursorGizmoLockedAxis ?? transform.axis : null,
+          Boolean(cursorGizmoLockedAxis),
+          false
+        );
+        syncComboStackedGizmos(Boolean(transform.object), fixedGizmoOwnsCursorOverlay);
+        requestRender();
+        return true;
+      };
+
       const onCursorContainerPointerDown = (event: PointerEvent) => {
         const isFixedBridge = fixedGizmoOwnsCursorOverlay;
-        if (!isCursorModeVisible() && !isFixedBridge) return;
+        const isNormalGizmoCursor = normalGizmoUsesCursor;
+        const comboList = getActiveComboList(propsRef.current);
+        const isDirectStackedCombo = Boolean(
+          !isFixedBridge &&
+            !isNormalGizmoCursor &&
+            transform.object === anchor &&
+            comboList.length >= 2 &&
+            (comboList.includes('rotate') || comboList.includes('scale')) &&
+            !propsRef.current.drawMode &&
+            !propsRef.current.navigationOnly &&
+            !propsRef.current.paintSettings.enabled &&
+            !propsRef.current.editMirrorPlane &&
+            !(propsRef.current.rigMode && propsRef.current.rigSelection)
+        );
+        if (!isCursorModeVisible() && !isFixedBridge && !isNormalGizmoCursor && !isDirectStackedCombo) {
+          return;
+        }
         const target = event.target as HTMLElement | null;
         const isMouseHandle = !isFixedBridge && (target === virtualMouseRing || target === virtualMouseDot);
-        const isFixedHandle = isFixedBridge && (target === fixedGizmoRing || target === fixedGizmoDot);
+        const isFixedHandle =
+          isFixedBridge &&
+          (target === fixedGizmoRing ||
+            target === fixedGizmoDot ||
+            target === fixedComboScaleRing ||
+            target === fixedComboRotRing);
         const isCanvas = target === renderer.domElement;
         if (!isMouseHandle && !isFixedHandle && !isCanvas) return;
         if (event.pointerType === 'mouse' && event.button !== 0 && cursorTouchPointers.size === 0) {
@@ -2305,10 +3179,70 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         cursorTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
+        // Direct touch stacked combo: let 1-finger drag pass straight through to TransformControls,
+        // and only intercept 2 fingers when an axis is actively held/selected.
+        if (isDirectStackedCombo) {
+          if (cursorTouchPointers.size >= 2) {
+            if (comboTwoFingerState) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            const directAxis = transform.axis;
+            if (directAxis) {
+              const pts = Array.from(cursorTouchPointers.values());
+              const restoreOrbit = !propsRef.current.orbitLocked;
+              if (transform.dragging) {
+                transform.pointerUp(null);
+              }
+              cursorMultiTouchActive = true;
+              cursorSavedRestoreOrbit = restoreOrbit;
+              startComboTwoFinger(directAxis, comboList, pts[0], pts[1], restoreOrbit);
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }
+          return;
+        }
+
         if (cursorTouchPointers.size >= 2) {
           lastVmTapTime = 0;
           lastFixedTapTime = 0;
+          lastNormalTapTime = 0;
           cursorMultiTouchActive = true;
+          const canCursorComboTwoFinger = Boolean(
+            isNormalGizmoCursor &&
+              cursorGizmoLockedAxis &&
+              comboList.length >= 2 &&
+              (comboList.includes('rotate') || comboList.includes('scale'))
+          );
+          if (comboTwoFingerState) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          if (cursorGizmoDragging) {
+            transform.pointerUp(null);
+            cursorGizmoDragging = false;
+            cursorGizmoDragOrigin = null;
+          }
+          if (canCursorComboTwoFinger && cursorGizmoLockedAxis) {
+            const prevDrag = vmDrag ? releaseVmDrag(false) : null;
+            const pts = Array.from(cursorTouchPointers.values());
+            cursorSavedRestoreOrbit = prevDrag?.previousOrbitEnabled ?? !propsRef.current.orbitLocked;
+            startComboTwoFinger(
+              cursorGizmoLockedAxis,
+              comboList,
+              pts[0],
+              pts[1],
+              cursorSavedRestoreOrbit
+            );
+            event.preventDefault();
+            event.stopPropagation();
+            syncFixedGizmo();
+            syncVirtualCursor();
+            return;
+          }
           if (vmDrag) {
             const prevDrag = releaseVmDrag(false);
             const pts = Array.from(cursorTouchPointers.values());
@@ -2368,12 +3302,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           event.preventDefault();
           event.stopPropagation();
           startVmDrag(event, false);
+          if (isNormalGizmoCursor && cursorGizmoLockedAxis) {
+            startNormalGizmoAxisDrag(event.clientX, event.clientY);
+            syncVirtualCursor();
+            requestRender();
+          }
           return;
         }
         if (isCanvas && allowCanvasDrag) {
           event.preventDefault();
           event.stopPropagation();
           startVmDrag(event, trackingMode === 'mouse');
+          if (isNormalGizmoCursor && cursorGizmoLockedAxis) {
+            startNormalGizmoAxisDrag(event.clientX, event.clientY);
+            syncVirtualCursor();
+            requestRender();
+          }
         }
       };
 
@@ -2382,6 +3326,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           cursorTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         }
         if (cursorMultiTouchActive) {
+          if (comboTwoFingerState && cursorTouchPointers.size >= 2) {
+            const pts = Array.from(cursorTouchPointers.values());
+            applyComboTwoFingerTransform(pts[0], pts[1]);
+            event.preventDefault();
+            return;
+          }
           if (cursorTwoFingerNav && cursorTouchPointers.size >= 2) {
             const pts = Array.from(cursorTouchPointers.values());
             applyTwoFingerPanZoom(pts[0], pts[1]);
@@ -2394,7 +3344,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           return;
         }
         if (!vmDrag || vmDrag.pointerId !== event.pointerId) return;
-        if (!isCursorModeVisible()) {
+        const isSelectCursor = isCursorModeVisible();
+        const isNormalGizmoCursor = normalGizmoUsesCursor;
+        if (!isSelectCursor && !isNormalGizmoCursor) {
+          if (cursorGizmoDragging) {
+            transform.pointerUp(null);
+            cursorGizmoDragging = false;
+            cursorGizmoDragOrigin = null;
+          }
           releaseVmDrag(true);
           syncVirtualCursor();
           return;
@@ -2425,6 +3382,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const scale = dist > maxPull ? maxPull / dist : 1;
           virtualMouseDot.style.transform = `translate(${ox * scale}px, ${oy * scale}px)`;
         }
+        if (isNormalGizmoCursor) {
+          if (cursorGizmoDragging && cursorGizmoDragOrigin) {
+            const dragX = cursorGizmoDragOrigin.localX + (event.clientX - cursorGizmoDragOrigin.clientX);
+            const dragY = cursorGizmoDragOrigin.localY + (event.clientY - cursorGizmoDragOrigin.clientY);
+            // Three.js TransformControls.pointerMove requires pointer.button === -1.
+            transform.pointerMove(getCursorNdc(dragX, dragY, -1));
+          } else {
+            // Keep invisible cursor orbiting close to gizmo center so switching X/Y/Z is effortless.
+            if (!cursorGizmoLockedAxis) {
+              const center = getGizmoCenterScreen();
+              if (center) {
+                const gx = vcPos.x - center.x;
+                const gy = vcPos.y - center.y;
+                const gd = Math.hypot(gx, gy);
+                if (gd > 120) {
+                  vcPos.x = center.x + (gx / gd) * 120;
+                  vcPos.y = center.y + (gy / gd) * 120;
+                }
+              }
+            }
+            snapNormalGizmoAxis(vcPos.x, vcPos.y);
+          }
+          syncVirtualCursor();
+          requestRender();
+          return;
+        }
         syncVirtualCursor();
         applyVirtualCursorSelection();
       };
@@ -2432,6 +3415,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const finishCursorPointer = (event: PointerEvent) => {
         const hadPointer = cursorTouchPointers.delete(event.pointerId);
         if (cursorMultiTouchActive) {
+          if (cursorTouchPointers.size < 2 && comboTwoFingerState) {
+            releaseComboTwoFinger();
+          }
           if (cursorTouchPointers.size < 2 && cursorTwoFingerNav) {
             cursorSavedRestoreOrbit = cursorTwoFingerNav.restoreOrbitEnabled;
             cursorTwoFingerNav = null;
@@ -2481,6 +3467,59 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!vmDrag || vmDrag.pointerId !== event.pointerId) return;
         event.preventDefault();
         const dragDist = Math.hypot(event.clientX - vmDrag.startX, event.clientY - vmDrag.startY);
+        const isNormalGizmoCursor = normalGizmoUsesCursor;
+        if (isNormalGizmoCursor) {
+          if (cursorGizmoDragging) {
+            const endX = cursorGizmoDragOrigin
+              ? cursorGizmoDragOrigin.localX + (event.clientX - cursorGizmoDragOrigin.clientX)
+              : vcPos.x;
+            const endY = cursorGizmoDragOrigin
+              ? cursorGizmoDragOrigin.localY + (event.clientY - cursorGizmoDragOrigin.clientY)
+              : vcPos.y;
+            transform.pointerUp(getCursorNdc(endX, endY, 0));
+            cursorGizmoDragging = false;
+            cursorGizmoDragOrigin = null;
+          }
+          releaseVmDrag(true);
+          if (event.type === 'pointerup' && dragDist <= 10) {
+            const now = performance.now();
+            if (now - lastNormalTapTime <= 340) {
+              // Double-tap always deselects, even when an axis is auto-snapped or locked.
+              lastNormalTapTime = 0;
+              cursorGizmoLockedAxis = null;
+              const p = propsRef.current;
+              if (p.selectionMode === 'object') {
+                if (p.activeObjectId) {
+                  skipNextAutoCursorSelect = true;
+                  p.onDeselectObject();
+                }
+              } else if (
+                p.selectedVerts.length > 0 ||
+                p.selectedEdges.length > 0 ||
+                p.selectedFaces.length > 0
+              ) {
+                skipNextAutoCursorSelect = true;
+                p.onUpdateSelection([], [], []);
+              }
+            } else {
+              lastNormalTapTime = now;
+              if (cursorGizmoLockedAxis) {
+                // Single tap unlocks the axis back to auto-snap mode.
+                cursorGizmoLockedAxis = null;
+              } else {
+                const axisToLock = transform.axis ?? snapNormalGizmoAxis(vcPos.x, vcPos.y);
+                if (axisToLock) {
+                  cursorGizmoLockedAxis = axisToLock;
+                }
+              }
+            }
+          } else {
+            lastNormalTapTime = 0;
+          }
+          syncVirtualCursor();
+          requestRender();
+          return;
+        }
         releaseVmDrag(true);
         if (event.type === 'pointerup' && dragDist <= 10) {
           const now = performance.now();
@@ -2499,13 +3538,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const resetCursorPointers = () => {
         const hadMulti = cursorMultiTouchActive;
         const hadTwoNav = Boolean(cursorTwoFingerNav);
+        const hadComboTwo = Boolean(comboTwoFingerState);
         const hadDrag = Boolean(vmDrag);
         const hadFixedDrag = Boolean(fixedDrag && fixedGizmoOwnsCursorOverlay);
         cursorTouchPointers.clear();
         cursorMultiTouchActive = false;
         cursorTwoFingerNav = null;
+        if (hadComboTwo) {
+          releaseComboTwoFinger();
+        }
         lastVmTapTime = 0;
         lastFixedTapTime = 0;
+        lastNormalTapTime = 0;
+        if (cursorGizmoDragging) {
+          transform.pointerUp(null);
+          cursorGizmoDragging = false;
+          cursorGizmoDragOrigin = null;
+        }
+        cursorGizmoLockedAxis = null;
+        syncTransformActiveColor(false);
         if (hadDrag) {
           releaseVmDrag(true);
         } else if (hadFixedDrag) {
@@ -2713,6 +3764,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         activeCamera,
         orbit,
         transform,
+        comboTransforms: [comboTransformA, comboTransformB] as [
+          TransformControls,
+          TransformControls,
+        ],
         anchor,
         objectsGroup,
         overlayGroup,
@@ -4095,6 +5150,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               result.objectIds.add(obj.id);
             }
           }
+          if (!bounds && result.objectIds.size === 0) {
+            const pickMeshes: THREE.Object3D[] = [];
+            for (const obj of p.objects) {
+              if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+              const entry = runtime.cageHitMeshes.get(obj.id) ?? runtime.baseHitMeshes.get(obj.id);
+              if (entry) pickMeshes.push(entry.mesh);
+            }
+            if (pickMeshes.length > 0) {
+              pointerNdc.x = (px / Math.max(1, rectWidth)) * 2 - 1;
+              pointerNdc.y = -(py / Math.max(1, rectHeight)) * 2 + 1;
+              raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+              const hits = raycaster.intersectObjects(pickMeshes, false);
+              const hitObjId = hits[0]?.object.userData.objectId as string | undefined;
+              if (hitObjId) result.objectIds.add(hitObjId);
+            }
+          }
           return result;
         }
 
@@ -4533,12 +5604,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const selectY = e.clientY - selectRect.top;
         if (
           e.isPrimary &&
-          selectProps.transformMode === 'select' &&
+          canUseSelectionTool(selectProps) &&
           (selectProps.selectionToolMode === 'rectangle' || selectProps.selectionToolMode === 'brush') &&
-          !selectProps.drawMode &&
-          !selectProps.paintSettings.enabled &&
-          !selectProps.editMirrorPlane &&
-          !selectProps.loopCutPickMode &&
           !transform.dragging &&
           activePointers === 1 &&
           (e.pointerType !== 'mouse' || e.button === 0)
@@ -4612,7 +5679,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const px = e.clientX - rect.left;
         const py = e.clientY - rect.top;
 
-        if (p.selectionToolMode === 'brush' && p.transformMode === 'select') {
+        if (p.selectionToolMode === 'brush' && canUseSelectionTool(p)) {
           const radius = 28;
           if (brushSelectRingRef.current && !selectionGesture) {
             brushSelectRingRef.current.style.left = `${px - radius}px`;
@@ -5358,12 +6425,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         virtualMagnetLine.remove();
         virtualCursorOverlay.remove();
         virtualMagnetRing.remove();
+        virtualMagnetPoolLayer.remove();
         virtualMouseOverlay.remove();
+        axisLockBanner.remove();
         virtualCursorApiRef.current = null;
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
         orbit.dispose();
         transform.dispose();
+        comboTransformA.dispose();
+        comboTransformB.dispose();
         for (const entry of runtime.texCache.values()) {
           entry.tex.dispose();
         }
@@ -6377,7 +7448,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             props.transformMode === 'rotate' ||
             props.transformMode === 'scale'
           ) {
-            rt.transform.setMode(props.transformMode);
+            const comboList = (props.comboTransformModes ?? []).filter(
+              (m): m is BasicTransformMode =>
+                m === 'translate' || m === 'rotate' || m === 'scale'
+            );
+            const primaryMode =
+              comboList.length >= 2
+                ? comboList.includes('translate')
+                  ? 'translate'
+                  : comboList[0]
+                : props.transformMode;
+            rt.transform.setMode(primaryMode);
           }
 
           rt.anchor.updateMatrixWorld();
@@ -6396,6 +7477,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.selectionMode,
       props.selectionHighlightMode,
       props.transformMode,
+      props.comboTransformModes,
       props.fixedViewportController,
       props.gizmoOrientation,
       props.shadingMode,
@@ -6556,6 +7638,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.orbit.object = rt.activeCamera;
       rt.orbit.update();
       rt.transform.camera = rt.activeCamera;
+      for (const extra of rt.comboTransforms) {
+        extra.camera = rt.activeCamera;
+      }
       rt.requestRender();
     }, [props.cameraProjection]);
 
@@ -6591,7 +7676,21 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     // 7. Keep virtual mouse & cursor reticle synced with cursor selection settings and modes
     useEffect(() => {
       virtualCursorApiRef.current?.sync();
-      if (props.selectionToolMode === 'cursor' && props.transformMode === 'select') {
+      const canCursorSelect =
+        props.selectionToolMode === 'cursor' &&
+        (props.transformMode === 'select' ||
+          ((props.transformMode === 'translate' ||
+            props.transformMode === 'rotate' ||
+            props.transformMode === 'scale' ||
+            props.transformMode === 'extrude') &&
+            (props.selectionMode === 'object'
+              ? !props.activeObjectId
+              : props.selectionMode === 'vertex'
+              ? props.selectedVerts.length === 0
+              : props.selectionMode === 'edge'
+              ? props.selectedEdges.length === 0
+              : props.selectedFaces.length === 0)));
+      if (canCursorSelect) {
         virtualCursorApiRef.current?.applySelection();
       }
       runtimeRef.current?.requestRender();
@@ -6600,8 +7699,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.cursorSelectionSettings,
       props.fixedViewportController,
       props.transformMode,
+      props.comboTransformModes,
       props.pendingTransformMode,
       props.selectionMode,
+      props.activeObjectId,
+      props.selectedVerts.length,
+      props.selectedEdges.length,
+      props.selectedFaces.length,
       props.multiSelect,
       props.drawMode,
       props.navigationOnly,

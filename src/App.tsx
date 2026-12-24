@@ -98,6 +98,7 @@ import {
   AnimatableValueType,
   ArmatureData,
   ArmatureModifierConfig,
+  BasicTransformMode,
   BoneData,
   BridgeSettings,
   CameraProjection,
@@ -416,8 +417,9 @@ export default function App() {
     return true;
   });
   const [pendingTransformMode, setPendingTransformMode] = useState<
-    'translate' | 'rotate' | 'scale' | null
+    'translate' | 'rotate' | 'scale' | 'extrude' | null
   >(null);
+  const [comboTransformModes, setComboTransformModes] = useState<BasicTransformMode[]>([]);
   const [selectionToolMode, setSelectionToolMode] = useState<SelectionToolMode>(() => {
     try {
       const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
@@ -452,6 +454,7 @@ export default function App() {
             trackingMode: tm === 'fixed' ? 'fixed' : 'mouse',
             radius: typeof r === 'number' && Number.isFinite(r) ? Math.max(16, Math.min(120, r)) : 38,
             magnet: Boolean(parsed.cursorSelectionSettings.magnet),
+            magnetMultiSelect: Boolean(parsed.cursorSelectionSettings.magnetMultiSelect),
             hideMouse: Boolean(parsed.cursorSelectionSettings.hideMouse),
           };
         }
@@ -459,7 +462,7 @@ export default function App() {
     } catch {
       // Ignore invalid cursor selection settings
     }
-    return { trackingMode: 'mouse', radius: 38, magnet: false, hideMouse: false };
+    return { trackingMode: 'mouse', radius: 38, magnet: false, magnetMultiSelect: false, hideMouse: false };
   });
   const [selectionOnlyVisible, setSelectionOnlyVisible] = useState(() => {
     try {
@@ -472,20 +475,6 @@ export default function App() {
       // Ignore invalid selection settings
     }
     return false;
-  });
-  const [autoSelectBeforeTransform, setAutoSelectBeforeTransform] = useState(() => {
-    try {
-      const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { autoSelectBeforeTransform?: boolean };
-        if (typeof parsed.autoSelectBeforeTransform === 'boolean') {
-          return parsed.autoSelectBeforeTransform;
-        }
-      }
-    } catch {
-      // Ignore invalid selection settings
-    }
-    return true;
   });
   const [selectionHighlightMode, setSelectionHighlightMode] = useState<SelectionHighlightMode>(() => {
     try {
@@ -771,7 +760,6 @@ export default function App() {
       if (state.transformMode) setTransformMode(state.transformMode);
       if (state.selectionToolMode) setSelectionToolMode(state.selectionToolMode);
       if (typeof state.selectionOnlyVisible === 'boolean') setSelectionOnlyVisible(state.selectionOnlyVisible);
-      if (typeof state.autoSelectBeforeTransform === 'boolean') setAutoSelectBeforeTransform(state.autoSelectBeforeTransform);
       if (typeof state.fixedViewportController === 'boolean') setFixedViewportController(state.fixedViewportController);
       if (state.shadingMode) setShadingMode(state.shadingMode);
       if (state.cameraProjection) setCameraProjection(state.cameraProjection);
@@ -862,7 +850,7 @@ export default function App() {
         application: 'Zeliya',
         state: {
           objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
-          selectionOnlyVisible, autoSelectBeforeTransform, fixedViewportController, shadingMode, cameraProjection,
+          selectionOnlyVisible, fixedViewportController, shadingMode, cameraProjection,
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
@@ -895,7 +883,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', flush);
     };
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
-    selectionOnlyVisible, autoSelectBeforeTransform, fixedViewportController, shadingMode, cameraProjection, orbitLocked,
+    selectionOnlyVisible, fixedViewportController, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
@@ -935,7 +923,6 @@ export default function App() {
         JSON.stringify({
           selectionToolMode,
           cursorSelectionSettings,
-          autoSelectBeforeTransform,
           selectionOnlyVisible,
           selectionHighlightMode,
           fixedViewportController,
@@ -944,7 +931,7 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  }, [selectionToolMode, cursorSelectionSettings, autoSelectBeforeTransform, selectionOnlyVisible, selectionHighlightMode, fixedViewportController]);
+  }, [selectionToolMode, cursorSelectionSettings, selectionOnlyVisible, selectionHighlightMode, fixedViewportController]);
 
   useEffect(() => {
     try {
@@ -956,14 +943,14 @@ export default function App() {
 
   const projectFingerprint = useMemo(() => JSON.stringify({
     objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
-    selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+    selectionOnlyVisible, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, addonsState, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
-    autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
+    shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
@@ -1236,12 +1223,14 @@ export default function App() {
         setTransformMode(pendingTransformMode);
         setPendingTransformMode(null);
       } else if (
-        autoSelectBeforeTransform &&
+        selectionToolMode === 'cursor' &&
         !hasModeSelection &&
         (transformMode === 'translate' ||
           transformMode === 'rotate' ||
-          transformMode === 'scale')
+          transformMode === 'scale' ||
+          transformMode === 'extrude')
       ) {
+        // In cursor mode, let the user finish picking elements with the cursor before re-attaching the gizmo on double-tap.
         setPendingTransformMode(transformMode);
         setTransformMode('select');
       }
@@ -1254,7 +1243,6 @@ export default function App() {
       pendingTransformMode,
       selectionMode,
       selectionToolMode,
-      autoSelectBeforeTransform,
       transformMode,
     ]
   );
@@ -1342,13 +1330,6 @@ export default function App() {
         setTransformMode((current) =>
           current === 'extrude' || current === 'smear' ? 'translate' : current
         );
-      } else if (
-        autoSelectBeforeTransform &&
-        (transformMode === 'translate' ||
-          transformMode === 'rotate' ||
-          transformMode === 'scale')
-      ) {
-        setTransformMode('select');
       }
       // Convert the current component selection into the destination mode instead
       // of clearing it. This mirrors Blender's selection-mode conversion behavior.
@@ -1424,8 +1405,6 @@ export default function App() {
       setSelectionMode(mode);
     },
     [
-      autoSelectBeforeTransform,
-      transformMode,
       deleteBrushMode,
       restoreSelectionToolModeAfterDeleteBrush,
       activeObject,
@@ -1437,30 +1416,47 @@ export default function App() {
   );
 
   const handleChangeTransformMode = useCallback(
-    (mode: TransformMode) => {
+    (mode: TransformMode, opts?: { keepCombo?: boolean }) => {
       if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
-      const hasComponentSelection =
-        selectionMode === 'vertex'
+      if (!opts?.keepCombo && (mode === 'select' || mode === 'extrude' || mode === 'smear' || mode === 'translate' || mode === 'rotate' || mode === 'scale')) {
+        setComboTransformModes([]);
+      }
+      const hasCurrentSelection =
+        selectionMode === 'object'
+          ? Boolean(activeObjectId)
+          : selectionMode === 'vertex'
           ? selectedVerts.length > 0
           : selectionMode === 'edge'
           ? selectedEdges.length > 0
-          : selectionMode === 'face'
-          ? selectedFaces.length > 0
-          : true;
-      if (
-        autoSelectBeforeTransform &&
-        selectionMode !== 'object' &&
-        !hasComponentSelection &&
-        (mode === 'translate' || mode === 'rotate' || mode === 'scale')
-      ) {
-        setTransformMode('select');
-        setPendingTransformMode(mode);
-        if (selectionToolMode === 'cursor') {
-          const label = mode === 'translate' ? 'Move' : mode === 'rotate' ? 'Rotate' : 'Scale';
-          showToast(`Mode Cursor: arahkan kursor lalu ketuk 2× virtual mouse untuk ${label}`);
+          : selectedFaces.length > 0;
+      const isSelectionTransform =
+        mode === 'translate' || mode === 'rotate' || mode === 'scale' || mode === 'extrude';
+      if (selectionToolMode === 'cursor' && isSelectionTransform) {
+        if (mode === 'extrude' && (selectionMode === 'object' || selectionMode === 'vertex')) {
+          setSelectionMode('face');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+          setTransformMode('select');
+          setPendingTransformMode('extrude');
+          showToast('Mode Cursor: arahkan kursor ke face lalu ketuk 2× virtual mouse untuk Extrude');
+          return;
         }
-        return;
+        if (!hasCurrentSelection) {
+          setTransformMode('select');
+          setPendingTransformMode(mode);
+          const label =
+            mode === 'translate'
+              ? 'Move'
+              : mode === 'rotate'
+              ? 'Rotate'
+              : mode === 'scale'
+              ? 'Scale'
+              : 'Extrude';
+          showToast(`Mode Cursor: arahkan kursor lalu ketuk 2× virtual mouse untuk ${label}`);
+          return;
+        }
       }
       setPendingTransformMode(null);
       setLoopCutPickMode(false);
@@ -1473,12 +1469,12 @@ export default function App() {
           setSelectedVerts([]);
           setSelectedEdges([]);
           setSelectedFaces([]);
-          showToast('Pilih face lalu seret panah gizmo untuk extrude');
+          showToast('Pilih face menggunakan mode seleksi aktif lalu seret gizmo untuk extrude');
         } else if (
           (selectionMode === 'face' && selectedFaces.length === 0) ||
           (selectionMode === 'edge' && selectedEdges.length === 0)
         ) {
-          showToast('Ketuk face/edge lalu seret panah gizmo untuk extrude');
+          showToast('Pilih face/edge menggunakan mode seleksi aktif lalu seret gizmo untuk extrude');
         }
       } else if (mode === 'smear') {
         if (selectionMode === 'object') {
@@ -1491,17 +1487,39 @@ export default function App() {
       }
     },
     [
-      autoSelectBeforeTransform,
+      activeObjectId,
       selectionMode,
       selectionToolMode,
       selectedVerts.length,
       selectedEdges.length,
       selectedFaces.length,
       showToast,
-      showToast,
       deleteBrushMode,
       restoreSelectionToolModeAfterDeleteBrush,
     ]
+  );
+
+  const handleSetComboTransformModes = useCallback(
+    (modes: BasicTransformMode[], primary?: BasicTransformMode) => {
+      const order: BasicTransformMode[] = ['translate', 'rotate', 'scale'];
+      const unique = order.filter((m) => modes.includes(m));
+      if (unique.length === 0) {
+        setComboTransformModes([]);
+        handleChangeTransformMode('select', { keepCombo: true });
+        return;
+      }
+      if (unique.length === 1) {
+        setComboTransformModes([]);
+        handleChangeTransformMode(unique[0], { keepCombo: true });
+        return;
+      }
+      setComboTransformModes(unique);
+      const nextPrimary = primary && unique.includes(primary) ? primary : unique[0];
+      handleChangeTransformMode(nextPrimary, { keepCombo: true });
+      const labels = unique.map((m) => (m === 'translate' ? 'Geser' : m === 'rotate' ? 'Putar' : 'Skala'));
+      showToast(`Kombo aktif: ${labels.join(' + ')}`);
+    },
+    [handleChangeTransformMode, showToast]
   );
 
   const handleLiveMeshChange = useCallback(
@@ -2040,6 +2058,7 @@ export default function App() {
       return;
     }
     if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) {
+      setTransformMode('select');
       showToast('Pilih edge terlebih dahulu untuk Bevel');
       return;
     }
@@ -2054,7 +2073,11 @@ export default function App() {
   }, [activeObject, selectionMode, selectedEdges, objects, pushHistory, showToast]);
 
   const handleInset = useCallback(() => {
-    if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) { showToast('Pilih face terlebih dahulu untuk Inset'); return; }
+    if (!activeObject || selectionMode !== 'face' || !selectedFaces.length) {
+      setTransformMode('select');
+      showToast('Pilih face terlebih dahulu untuk Inset');
+      return;
+    }
     const mesh = insetFacesFromMesh(activeObject.mesh, selectedFaces, insetAmount);
     pushHistory(objects.map(o => o.id === activeObject.id ? { ...o, mesh } : o));
     setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]); setOpenToolSettings(null); showToast('Inset diterapkan');
@@ -2106,6 +2129,7 @@ export default function App() {
       return;
     }
     if (!activeObject || (selectionMode !== 'vertex' && selectionMode !== 'edge')) {
+      setTransformMode('select');
       showToast('Pilih vertex atau edge terlebih dahulu untuk Slide');
       return;
     }
@@ -2206,6 +2230,7 @@ export default function App() {
 
       if (tab === 'bevel') {
         if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) {
+          setTransformMode('select');
           showToast('Pilih edge terlebih dahulu untuk Bevel');
           return;
         }
@@ -4535,7 +4560,6 @@ export default function App() {
         if (state.transformMode) setTransformMode(state.transformMode);
         if (state.selectionToolMode) setSelectionToolMode(state.selectionToolMode);
         if (typeof state.selectionOnlyVisible === 'boolean') setSelectionOnlyVisible(state.selectionOnlyVisible);
-        if (typeof state.autoSelectBeforeTransform === 'boolean') setAutoSelectBeforeTransform(state.autoSelectBeforeTransform);
         if (state.shadingMode) setShadingMode(state.shadingMode);
         if (state.cameraProjection) setCameraProjection(state.cameraProjection);
         if (typeof state.orbitLocked === 'boolean') setOrbitLocked(state.orbitLocked);
@@ -4595,7 +4619,7 @@ export default function App() {
       application: 'Zeliya',
       state: {
         objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
-        selectionOnlyVisible, autoSelectBeforeTransform, shadingMode, cameraProjection,
+        selectionOnlyVisible, shadingMode, cameraProjection,
         camera: viewportRef.current?.getCameraState() ?? null,
         orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
         selectedVerts, selectedEdges, selectedFaces,
@@ -4621,7 +4645,7 @@ export default function App() {
     hasUnsavedChangesRef.current = false;
     showToast('Project Zeliya berhasil disimpan');
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
-    autoSelectBeforeTransform, shadingMode, cameraProjection, orbitLocked, navigationOnly,
+    shadingMode, cameraProjection, orbitLocked, navigationOnly,
     deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
     drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
@@ -5117,6 +5141,8 @@ export default function App() {
           selectionOnlyVisible={selectionOnlyVisible}
           deleteBrushMode={deleteBrushMode}
           transformMode={transformMode}
+          comboTransformModes={comboTransformModes}
+          onSwitchComboPrimary={(mode) => handleChangeTransformMode(mode, { keepCombo: true })}
           pendingTransformMode={pendingTransformMode}
           onConfirmPendingTransform={handleConfirmPendingTransform}
           gizmoOrientation={gizmoOrientation}
@@ -5155,12 +5181,23 @@ export default function App() {
             setSelectedVerts([]);
             setSelectedEdges([]);
             setSelectedFaces([]);
+            if (pendingTransformMode && selectionToolMode !== 'cursor') {
+              setTransformMode(pendingTransformMode);
+              setPendingTransformMode(null);
+            }
           }}
           onDeselectObject={() => {
             setActiveObjectId('');
             setSelectedVerts([]);
             setSelectedEdges([]);
             setSelectedFaces([]);
+            if (
+              selectionToolMode === 'cursor' &&
+              (transformMode === 'translate' || transformMode === 'rotate' || transformMode === 'scale')
+            ) {
+              setPendingTransformMode(transformMode);
+              setTransformMode('select');
+            }
           }}
           onUpdateSelection={handleUpdateSelection}
           onBrushDelete={handleBrushDelete}
@@ -5344,8 +5381,9 @@ export default function App() {
         selectionToolMode={selectionToolMode}
         cursorSelectionSettings={cursorSelectionSettings}
         selectionOnlyVisible={selectionOnlyVisible}
-        autoSelectBeforeTransform={autoSelectBeforeTransform}
         transformMode={transformMode}
+        comboTransformModes={comboTransformModes}
+        onSetComboTransformModes={handleSetComboTransformModes}
         fixedViewportController={fixedViewportController}
         onToggleFixedViewportController={() => setFixedViewportController((enabled) => !enabled)}
         multiSelect={multiSelect}
@@ -5647,7 +5685,6 @@ export default function App() {
           }
           setSelectionToolMode(nextMode);
           if (nextMode === 'cursor') {
-            setTransformMode('select');
             showToast('Mode Cursor: seret virtual mouse untuk mengarahkan kursor seleksi');
           } else if (nextMode === 'shortestPath') {
             showToast('Shortest Path: ketuk elemen awal lalu elemen tujuan');
@@ -5655,9 +5692,6 @@ export default function App() {
         }}
         onUpdateCursorSelectionSettings={(patch) =>
           setCursorSelectionSettings((prev) => ({ ...prev, ...patch }))
-        }
-        onToggleAutoSelectBeforeTransform={() =>
-          setAutoSelectBeforeTransform((enabled) => !enabled)
         }
         onToggleSelectionOnlyVisible={() =>
           setSelectionOnlyVisible((enabled) => !enabled)

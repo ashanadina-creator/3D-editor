@@ -58,12 +58,15 @@ export interface CursorSelectionSettings {
   trackingMode: CursorTrackingMode;
   radius: number;
   magnet: boolean;
+  magnetMultiSelect: boolean;
   hideMouse: boolean;
 }
 export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
 export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
 
+export type BasicTransformMode = 'translate' | 'rotate' | 'scale';
 export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'smear';
+export type PendingTransformMode = 'translate' | 'rotate' | 'scale' | 'extrude';
 export type ShadingMode = 'solid' | 'wireframe' | 'xray';
 export type CameraProjection = 'perspective' | 'orthographic';
 
