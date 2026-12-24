@@ -352,6 +352,7 @@ function parseOBJProject(source: string): SceneObject[] {
 export default function App() {
   const dataBlocks = useDataBlocks();
   const dataBlocksReady = isDataBlockStoreReady();
+  const [startupEntered, setStartupEntered] = useState(false);
   const hasUnsavedChangesRef = useRef(false);
   const savedFingerprintRef = useRef<string | null>(null);
   const lastSavedCameraRef = useRef<string | null>(null);
@@ -5172,6 +5173,18 @@ export default function App() {
     viewportRef.current?.setCameraPreset(preset);
   };
 
+  const handleEnterEditor = async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      }
+    } catch {
+      // Some browsers or installed-app modes may deny the Fullscreen API.
+      // Continue into the editor so the user is never blocked at the welcome screen.
+    }
+    setStartupEntered(true);
+  };
+
   if (!startupReady) {
     return (
       <div
@@ -5197,6 +5210,40 @@ export default function App() {
             />
           </div>
           <p className="mt-3 text-center text-xs text-slate-400">{startupLabel}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (startupReady && !startupEntered) {
+    return (
+      <div
+        className="fixed inset-0 z-[99999] flex min-h-[100dvh] items-center justify-center bg-[#111318] px-7 text-slate-100"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Siap membuka Zeliya3D"
+      >
+        <div className="w-full max-w-xs text-center">
+          <div className="mb-7 flex items-center justify-center">
+            <div className="flex h-20 w-20 items-center justify-center rounded-3xl border border-orange-400/30 bg-orange-500/10 text-4xl font-bold text-orange-400">
+              Z
+            </div>
+          </div>
+          <h1 className="text-xl font-semibold tracking-wide">Zeliya3D siap</h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-400">
+            Project berhasil dimuat. Tekan tombol di bawah untuk membuka editor dalam mode layar penuh.
+          </p>
+          <button
+            type="button"
+            onClick={handleEnterEditor}
+            className="mt-8 flex min-h-14 w-full items-center justify-center gap-3 rounded-xl bg-orange-500 px-5 py-4 text-base font-bold text-white shadow-lg shadow-orange-950/30 transition active:scale-[0.98] hover:bg-orange-400"
+          >
+            <span>⛶</span>
+            Masuk Full Screen
+          </button>
+          <p className="mt-4 text-[11px] text-slate-500">
+            Gunakan tombol ini untuk mengizinkan Android masuk ke layar penuh.
+          </p>
         </div>
       </div>
     );
