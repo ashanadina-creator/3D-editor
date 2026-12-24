@@ -46,6 +46,8 @@ export interface ColorPickerProps {
   disabled?: boolean;
   presets?: string[];
   children?: React.ReactNode;
+  holdToOpen?: boolean;
+  onSwatchClick?: () => void;
 }
 
 export const ColorPicker: React.FC<ColorPickerProps> = ({
@@ -60,6 +62,8 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
   disabled = false,
   presets = DEFAULT_PRESETS,
   children,
+  holdToOpen = false,
+  onSwatchClick,
 }) => {
   const safeHex = normalizeHexColor(value);
   const [open, setOpen] = useState(false);
@@ -70,6 +74,8 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
   });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const heldRef = useRef(false);
 
   useEffect(() => {
     setDraftHex(safeHex);
@@ -256,9 +262,32 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="dialog"
+        onPointerDown={() => {
+          if (!holdToOpen || disabled) return;
+          heldRef.current = false;
+          holdTimerRef.current = setTimeout(() => {
+            heldRef.current = true;
+            setOpen(true);
+          }, 500);
+        }}
+        onPointerUp={() => {
+          if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }}
+        onPointerLeave={() => {
+          if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }}
+        onContextMenu={(e) => { if (holdToOpen) e.preventDefault(); }}
         onClick={(e) => {
           e.stopPropagation();
-          if (!disabled) setOpen((prev) => !prev);
+          if (disabled) return;
+          if (holdToOpen) {
+            if (heldRef.current) { heldRef.current = false; return; }
+            onSwatchClick?.();
+            return;
+          }
+          setOpen((prev) => !prev);
         }}
         className={`inline-flex items-center gap-1.5 rounded-md border bg-[#121720] hover:brightness-110 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${borderClassName} ${
           showHex ? 'pr-2 p-0.5' : 'overflow-hidden p-0'
