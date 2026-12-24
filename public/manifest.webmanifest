@@ -1,0 +1,21 @@
+{
+  "id": "./",
+  "name": "Zeliya3D",
+  "short_name": "Zeliya3D",
+  "description": "Touch-friendly 3D modeling and mesh editing.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#111318",
+  "theme_color": "#111318",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./zeliya3d-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
