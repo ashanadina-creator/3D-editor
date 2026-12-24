@@ -89,6 +89,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [paintSwatches, setPaintSwatches] = useState<string[]>(PAINT_SWATCHES);
+  const [toolSettingsOpen, setToolSettingsOpen] = useState(false);
+  const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit'>('brush');
   const [brushHardness, setBrushHardness] = useState(85);
@@ -455,6 +458,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
+    if (toolSettingsOpen) {
+      setToolSettingsOpen(false);
+      drawingRef.current.active = false;
+      selectionDraftRef.current = [];
+      warpDragRef.current = null;
+      return;
+    }
     if (activeTool === 'select') { const pt=getCanvasPoint(e); selectionDraftRef.current=[pt]; setSelection([pt]); e.currentTarget.setPointerCapture(e.pointerId); return; }
     if (activeTool === 'warp') { const pt=getCanvasPoint(e); let nearest=0; for(let i=1;i<warpPoints.length;i++) if(Math.hypot(warpPoints[i].x-pt.x,warpPoints[i].y-pt.y)<Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)) nearest=i; if(Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)<90){warpDragRef.current=nearest;e.currentTarget.setPointerCapture(e.pointerId);} return; }
     if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
@@ -808,7 +818,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </div>
 
-          <div className="absolute inset-x-0 bottom-[76px] z-30 max-h-[50dvh] overflow-y-auto overscroll-contain border-t border-white/15 bg-[#0c1017]/[0.98] shadow-[0_-12px_32px_rgba(0,0,0,0.45)]">
+          {toolSettingsOpen && <div className="absolute inset-x-0 bottom-[76px] z-30 max-h-[50dvh] overflow-y-auto overscroll-contain border-t border-white/15 bg-[#0c1017]/[0.98] shadow-[0_-12px_32px_rgba(0,0,0,0.45)]">
             <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
                           {(activeTool === 'brush' || activeTool === 'eraser') && (
                             <div className="space-y-2.5">
@@ -941,7 +951,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           {activeTool === 'unwrap' && <p className="text-xs text-slate-300">UV map objek aktif dibuat ulang menggunakan Auto Unwrap. Aktifkan UV Lines di header untuk melihat hasilnya.</p>}
                           {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
                         </div>
-          </div>
+          </div>}
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
             <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
               {([
@@ -959,7 +969,30 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
               ] as { id: typeof activeTool; label: string; icon: React.ReactNode }[]).map((tool) => (
                 <button key={tool.id} type="button"
+                  onPointerDown={() => {
+                    toolHoldTriggeredRef.current = false;
+                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                    toolHoldTimerRef.current = setTimeout(() => {
+                      toolHoldTriggeredRef.current = true;
+                      setActiveTool(tool.id);
+                      setToolSettingsOpen(true);
+                    }, 450);
+                  }}
+                  onPointerUp={() => {
+                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                    toolHoldTimerRef.current = null;
+                  }}
+                  onPointerLeave={() => {
+                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                    toolHoldTimerRef.current = null;
+                  }}
+                  onContextMenu={event => event.preventDefault()}
                   onClick={() => {
+                    if (toolHoldTriggeredRef.current) {
+                      toolHoldTriggeredRef.current = false;
+                      return;
+                    }
+                    setToolSettingsOpen(false);
                     setActiveTool(tool.id);
                     if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
                     if (tool.id === 'unwrap') onAutoUnwrap();
