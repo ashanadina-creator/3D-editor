@@ -72,13 +72,9 @@ function getSurfaceColorImageNode(object: SceneObject | undefined): MaterialNode
 }
 
 const PAINT_SWATCHES = [
-  '#f59e0b',
-  '#ef4444',
-  '#38bdf8',
-  '#22c55e',
-  '#a78bfa',
-  '#ffffff',
-  '#1e293b',
+  '#f59e0b', '#ef4444', '#38bdf8', '#22c55e', '#a78bfa', '#ffffff', '#1e293b',
+  '#f97316', '#eab308', '#14b8a6', '#0ea5e9', '#6366f1', '#a855f7', '#ec4899',
+  '#8b5a2b', '#c4a47b', '#64748b', '#0f172a', '#84cc16', '#f43f5e',
 ];
 
 export const PaintPanel: React.FC<PaintPanelProps> = ({
@@ -92,6 +88,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onDownloadTexture,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
+  const [paintSwatches, setPaintSwatches] = useState<string[]>(PAINT_SWATCHES);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit'>('brush');
   const [brushHardness, setBrushHardness] = useState(85);
@@ -788,24 +785,25 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </main>
 
-          <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10">
-            <div className="flex w-full items-stretch gap-0 overflow-hidden">
-              {PAINT_SWATCHES.map((hex) => (
+          <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10 px-2 py-1.5">
+            <div className="grid w-full grid-cols-[repeat(auto-fill,34px)] justify-between gap-x-1 gap-y-1.5">
+              {paintSwatches.map((hex, index) => (
                 <ColorPicker
-                  key={hex}
-                  value={paintSettings.color.toLowerCase() === hex ? paintSettings.color : hex}
-                  onChange={(color) => onUpdatePaintSettings({ color })}
+                  key={index}
+                  value={hex}
+                  onChange={(color) => {
+                    setPaintSwatches(current => current.map((swatch, swatchIndex) => swatchIndex === index ? color : swatch));
+                    onUpdatePaintSettings({ color });
+                  }}
                   onSwatchClick={() => onUpdatePaintSettings({ color: hex })}
                   holdToOpen
-                  ariaLabel={`Warna ${hex}`}
-                  title={`Tahan untuk memilih warna kustom dari ${hex}`}
-                  swatchClassName="!w-full !h-6 !rounded-none !border-0"
-                  borderClassName={paintSettings.color.toLowerCase() === hex ? "ring-inset ring-2 ring-white" : "border-0"}
-                  className="flex-1 min-w-0 !rounded-none !border-0"
-                  presets={PAINT_SWATCHES}
-                >
-                  <span className="block w-full h-full" style={{ backgroundColor: hex }} />
-                </ColorPicker>
+                  ariaLabel={`Swatch warna ${index + 1}`}
+                  title={`Pilih warna ${hex}; tahan untuk mengedit swatch ini`}
+                  swatchClassName="!w-[34px] !h-6 !rounded-sm !border-0"
+                  borderClassName={paintSettings.color.toLowerCase() === hex.toLowerCase() ? "ring-inset ring-2 ring-white" : "border-0"}
+                  className="!w-[34px] !h-6 !rounded-sm !border !border-white/10"
+                  presets={paintSwatches}
+                />
               ))}
             </div>
           </div>
