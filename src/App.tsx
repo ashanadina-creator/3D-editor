@@ -3339,20 +3339,24 @@ export default function App() {
 
   const handleCommitTexture = useCallback(
     (objectId: string, dataUrl: string, imageBlockId?: string) => {
-      const next = objects.map((o) => {
-        if (o.id !== objectId) return o;
-        const materialNodes = imageBlockId
-          ? (o.materialNodes ?? []).map((node) =>
-              node.type === 'imageTexture' && node.imageBlockId === imageBlockId
-                ? { ...node, imageDataUrl: dataUrl }
-                : node
-            )
-          : o.materialNodes;
-        return { ...o, textureDataUrl: dataUrl, materialNodes };
-      });
-      pushHistory(next);
+      // Texture painting is a frequent, large-data update. Apply it directly
+      // instead of routing it through pushHistory, which deep-clones the whole
+      // scene and normalizes vertex groups before the viewport can refresh.
+      setObjects((current) =>
+        current.map((object) => {
+          if (object.id !== objectId) return object;
+          const materialNodes = imageBlockId
+            ? (object.materialNodes ?? []).map((node) =>
+                node.type === 'imageTexture' && node.imageBlockId === imageBlockId
+                  ? { ...node, imageDataUrl: dataUrl }
+                  : node
+              )
+            : object.materialNodes;
+          return { ...object, textureDataUrl: dataUrl, materialNodes };
+        })
+      );
     },
-    [objects, pushHistory]
+    []
   );
 
   const handleResetTexture = useCallback(
