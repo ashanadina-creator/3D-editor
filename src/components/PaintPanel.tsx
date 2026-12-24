@@ -115,6 +115,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; scale: number; centerX: number; centerY: number; lastCenterX: number; lastCenterY: number } | null>(null);
+  // Touch drawing is delayed briefly so a second finger can claim the gesture
+  // for viewport navigation before the brush has a chance to mark the texture.
+  const touchGestureLockedRef = useRef(false);
+  const pendingTouchRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const touchDrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
@@ -457,6 +462,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     if (toolSettingsOpen) {
       setToolSettingsOpen(false);
@@ -494,6 +504,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
     if(activeTool==='select' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
@@ -503,7 +514,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     drawingRef.current.lastY = pt.y;
   };
 
-  const handleCanvasPointerUp = () => {
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
     if(activeTool==='select' && selectionDraftRef.current.length){selectionDraftRef.current=[];return;}
     if(activeTool==='warp' && warpDragRef.current!==null){warpDragRef.current=null;return;}
     if (!drawingRef.current.active) return;
@@ -609,6 +621,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (e.pointerType === 'touch') {
       touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPointsRef.current.size >= 2) {
+        // A second finger always wins: cancel any pending/in-progress canvas action.
+        touchGestureLockedRef.current = true;
+        pendingTouchRef.current = null;
+        if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+        touchDrawTimerRef.current = null;
+        drawingRef.current.active = false;
+        selectionDraftRef.current = [];
+        warpDragRef.current = null;
         const points = [...touchPointsRef.current.values()].slice(0, 2);
         const centerX = (points[0].x + points[1].x) / 2;
         const centerY = (points[0].y + points[1].y) / 2;
@@ -630,6 +650,31 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
+      if (activeTool === 'brush' || activeTool === 'eraser') {
+        // Do not forward the first touch to the paint canvas yet. A pinch may
+        // begin a few milliseconds later, and must never leave an accidental dot.
+        touchGestureLockedRef.current = false;
+        pendingTouchRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        e.stopPropagation();
+        if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+        touchDrawTimerRef.current = setTimeout(() => {
+          const pending = pendingTouchRef.current;
+          if (!pending || pending.pointerId !== e.pointerId ||
+              touchGestureLockedRef.current || touchPointsRef.current.size !== 1) return;
+          const canvas = paintCanvasRef.current;
+          const layer = layers.find(item => item.id === selectedLayerId);
+          if (!canvas || !canvasReadyRef.current || !layer?.visible) return;
+          const rect = canvas.getBoundingClientRect();
+          const x = ((pending.x - rect.left) / rect.width) * canvas.width;
+          const y = ((pending.y - rect.top) / rect.height) * canvas.height;
+          pendingTouchRef.current = null;
+          drawingRef.current = { active: true, lastX: x, lastY: y };
+          draw2DSegment(x, y, x, y);
+        }, 120);
+        return;
+      }
     }
     const shouldPan = e.button === 1 || (e.button === 0 && spacePressedRef.current);
     if (!shouldPan) return;
@@ -640,7 +685,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === 'touch' && pinchRef.current && touchPointsRef.current.has(e.pointerId)) {
+    if (e.pointerType === 'touch' && pendingTouchRef.current?.pointerId === e.pointerId) {
+      pendingTouchRef.current.x = e.clientX;
+      pendingTouchRef.current.y = e.clientY;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.pointerType === 'touch' && touchGestureLockedRef.current) {
+      if (pinchRef.current && touchPointsRef.current.has(e.pointerId)) {
       touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const points = [...touchPointsRef.current.values()].slice(0, 2);
       if (points.length === 2) {
@@ -662,6 +715,22 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         });
       }
       e.preventDefault();
+      e.stopPropagation();
+      return;
+      }
+      return;
+    }
+    if (e.pointerType === 'touch' && drawingRef.current.active) {
+      const canvas = paintCanvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
+      draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, x, y);
+      drawingRef.current.lastX = x;
+      drawingRef.current.lastY = y;
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
     if (e.pointerType === 'touch' && panRef.current.active && panRef.current.pointerId === e.pointerId) {
@@ -683,8 +752,30 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleViewportPointerUp = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType === 'touch') {
+      const pending = pendingTouchRef.current;
+      if (pending?.pointerId === e.pointerId) {
+        if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+        touchDrawTimerRef.current = null;
+        pendingTouchRef.current = null;
+        // Preserve a deliberate tap as a single brush dab.
+        if (!touchGestureLockedRef.current && touchPointsRef.current.size === 1) {
+          const canvas = paintCanvasRef.current;
+          const layer = layers.find(item => item.id === selectedLayerId);
+          if (canvas && canvasReadyRef.current && layer?.visible) {
+            const rect = canvas.getBoundingClientRect();
+            const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+            const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
+            draw2DSegment(x, y, x, y);
+            saveActiveLayer();
+          }
+        }
+      } else if (drawingRef.current.active && !touchGestureLockedRef.current) {
+        drawingRef.current.active = false;
+        saveActiveLayer();
+      }
       touchPointsRef.current.delete(e.pointerId);
       if (touchPointsRef.current.size < 2) pinchRef.current = null;
+      if (touchPointsRef.current.size === 0) touchGestureLockedRef.current = false;
     }
     if (panRef.current.pointerId === e.pointerId) {
       panRef.current.active = false;
