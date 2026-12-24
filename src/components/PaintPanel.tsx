@@ -94,6 +94,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit'>('brush');
+  const [brushHardness, setBrushHardness] = useState(85);
+  const [brushFlow, setBrushFlow] = useState(100);
+  const [brushSpacing, setBrushSpacing] = useState(18);
+  const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>('source-over');
+  const [brushPreset, setBrushPreset] = useState<'hard' | 'soft' | 'airbrush' | 'pencil'>('hard');
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
@@ -423,19 +428,29 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (!ctx) return;
 
     const dist = Math.hypot(x1 - x0, y1 - y0);
-    const step = Math.max(1, paintSettings.size * 0.22);
-    const steps = Math.max(1, Math.ceil(dist / step));
-    const r = paintSettings.size * 0.5;
+    const spacing = Math.max(1, paintSettings.size * brushSpacing / 100);
+    const steps = Math.max(1, Math.ceil(dist / spacing));
+    const radius = Math.max(0.5, paintSettings.size * 0.5);
+    const hardness = brushPreset === 'hard' ? Math.max(brushHardness, 92) : brushPreset === 'soft' ? Math.min(brushHardness, 45) : brushPreset === 'airbrush' ? Math.min(brushHardness, 12) : 100;
 
     ctx.save();
-    ctx.globalAlpha = paintSettings.opacity;
-    ctx.globalCompositeOperation = activeTool === 'eraser' ? 'destination-out' : 'source-over';
-    ctx.fillStyle = paintSettings.color;
+    ctx.globalAlpha = paintSettings.opacity * brushFlow / 100;
+    ctx.globalCompositeOperation = activeTool === 'eraser' ? 'destination-out' : brushBlend;
     if (selection.length >= 3) { ctx.beginPath(); selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y)); ctx.closePath(); ctx.clip(); }
     for (let s = 0; s <= steps; s++) {
       const t = s / steps;
+      const px = x0 + (x1 - x0) * t;
+      const py = y0 + (y1 - y0) * t;
       ctx.beginPath();
-      ctx.arc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r, 0, Math.PI * 2);
+      ctx.arc(px, py, radius, 0, Math.PI * 2);
+      if (hardness >= 99 || brushPreset === 'pencil') {
+        ctx.fillStyle = paintSettings.color;
+      } else {
+        const gradient = ctx.createRadialGradient(px, py, radius * hardness / 100, px, py, radius);
+        gradient.addColorStop(0, paintSettings.color);
+        gradient.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = gradient;
+      }
       ctx.fill();
     }
     ctx.restore();
@@ -835,6 +850,35 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                       <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
                         onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
                       <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
+                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Hardness</span>
+                      <input type="range" min={0} max={100} step={1} value={brushHardness} onChange={e => setBrushHardness(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{brushHardness}%</span>
+                    </label>
+                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Flow</span>
+                      <input type="range" min={1} max={100} step={1} value={brushFlow} onChange={e => setBrushFlow(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{brushFlow}%</span>
+                    </label>
+                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                      <span className="w-14 shrink-0">Spacing</span>
+                      <input type="range" min={1} max={100} step={1} value={brushSpacing} onChange={e => setBrushSpacing(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{brushSpacing}%</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
+                      <span className="shrink-0">Preset</span>
+                      <select value={brushPreset} onChange={e => setBrushPreset(e.target.value as typeof brushPreset)} className="min-w-0 flex-1 h-9 rounded-lg bg-[#171d27] border border-white/10 px-2">
+                        <option value="hard">Hard Round</option><option value="soft">Soft Brush</option><option value="airbrush">Airbrush</option><option value="pencil">Pencil</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                      <span className="shrink-0">Blend</span>
+                      <select value={brushBlend} onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)} className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2">
+                        <option value="source-over">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="darken">Darken</option><option value="lighten">Lighten</option><option value="color-dodge">Color Dodge</option><option value="color-burn">Color Burn</option><option value="hard-light">Hard Light</option><option value="soft-light">Soft Light</option><option value="difference">Difference</option><option value="exclusion">Exclusion</option>
+                      </select>
                     </label>
                   </div>
                 </div>
