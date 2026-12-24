@@ -363,6 +363,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const saveActiveLayer = () => {
+    if (strokeSaveTimerRef.current) {
+      clearTimeout(strokeSaveTimerRef.current);
+      strokeSaveTimerRef.current = null;
+    }
     const canvas = paintCanvasRef.current;
     if (!canvas || !selectedLayerId || !activeObject) return;
     const dataUrl = canvas.toDataURL('image/png');
