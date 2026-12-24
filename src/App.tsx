@@ -5139,36 +5139,6 @@ export default function App() {
     : !autoSaveReady ? 'Memulihkan project terakhir...'
     : 'Menyiapkan viewport...';
 
-  if (!startupReady) {
-    return (
-      <div
-        className="fixed inset-0 z-[99999] flex min-h-[100dvh] items-center justify-center bg-[#111318] px-7 text-slate-100"
-        role="status"
-        aria-live="polite"
-        aria-label="Memuat Zeliya3D"
-      >
-        <div className="w-full max-w-xs">
-          <div className="mb-8 flex items-center justify-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-orange-400/30 bg-orange-500/10 text-3xl font-bold text-orange-400">
-              Z
-            </div>
-          </div>
-          <div className="mb-2 flex items-center justify-between text-sm">
-            <span className="font-semibold tracking-wide">Zeliya3D</span>
-            <span className="font-mono text-xs text-slate-400">{startupProgress}%</span>
-          </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-700/70">
-            <div
-              className="h-full rounded-full bg-orange-500 transition-[width] duration-500 ease-out"
-              style={{ width: `${startupProgress}%` }}
-            />
-          </div>
-          <p className="mt-3 text-center text-xs text-slate-400">{startupLabel}</p>
-        </div>
-      </div>
-    );
-  }
-
   const activeModifierCount = useMemo(() => {
     if (!activeObject) return 0;
     return (
@@ -5201,6 +5171,36 @@ export default function App() {
   const handleCameraPreset = (preset: CameraPreset) => {
     viewportRef.current?.setCameraPreset(preset);
   };
+
+  if (!startupReady) {
+    return (
+      <div
+        className="fixed inset-0 z-[99999] flex min-h-[100dvh] items-center justify-center bg-[#111318] px-7 text-slate-100"
+        role="status"
+        aria-live="polite"
+        aria-label="Memuat Zeliya3D"
+      >
+        <div className="w-full max-w-xs">
+          <div className="mb-8 flex items-center justify-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-orange-400/30 bg-orange-500/10 text-3xl font-bold text-orange-400">
+              Z
+            </div>
+          </div>
+          <div className="mb-2 flex items-center justify-between text-sm">
+            <span className="font-semibold tracking-wide">Zeliya3D</span>
+            <span className="font-mono text-xs text-slate-400">{startupProgress}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-700/70">
+            <div
+              className="h-full rounded-full bg-orange-500 transition-[width] duration-500 ease-out"
+              style={{ width: `${startupProgress}%` }}
+            />
+          </div>
+          <p className="mt-3 text-center text-xs text-slate-400">{startupLabel}</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <AnimationPropertyProvider
