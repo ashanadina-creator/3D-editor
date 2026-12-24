@@ -203,6 +203,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [layers, layersObjectId, activeObject?.id]);
 
   const selectedLayer = layers.find(item => item.id === selectedLayerId);
+  // A brush stroke is already drawn directly onto the active canvas. Skip the
+  // image reload caused by persisting that stroke, otherwise the canvas flashes
+  // while the data URL is decoded again.
+  const skipNextActiveCanvasRenderRef = useRef(false);
   useEffect(() => {
     const linkedNode = getSurfaceColorImageNode(activeObject);
     if (!linkedNode?.imageBlockId || !imageBlocks.some(block => block.id === linkedNode.imageBlockId)) return;
@@ -215,6 +219,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     setSelectedLayerId('base');
   }, [activeObject?.id, activeObject?.materialNodes, imageBlocks, selectedImageBlockId]);
   useEffect(() => {
+    if (skipNextActiveCanvasRenderRef.current) {
+      skipNextActiveCanvasRenderRef.current = false;
+      return;
+    }
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
@@ -239,6 +247,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [selectedLayerId, selectedLayer?.dataUrl, selectedLayer?.visible, editorOpen]);
 
   const layerStackRenderVersionRef = useRef({ below: 0, above: 0 });
+  const selectedLayerIndex = layers.findIndex(item => item.id === selectedLayerId);
+  const surroundingLayerSignature = JSON.stringify(
+    layers.filter((_, index) => index !== selectedLayerIndex)
+      .map(layer => [layer.id, layer.dataUrl, layer.visible, layer.opacity])
+  );
   useEffect(() => {
     const below = layersBelowRef.current, above = layersAboveRef.current;
     if (!below || !above) return;
@@ -269,7 +282,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const index = layers.findIndex(item => item.id === selectedLayerId);
     drawStack(below, index < 0 ? [] : layers.slice(0, index), 'below');
     drawStack(above, index < 0 ? [] : layers.slice(index + 1), 'above');
-  }, [layers, selectedLayerId, editorOpen]);
+  }, [surroundingLayerSignature, selectedLayerIndex, selectedLayerId, editorOpen]);
 
   const commitLayers = (next: typeof layers, imageBlockId?: string) => {
     if (!activeObject) return;
@@ -341,6 +354,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const canvas = paintCanvasRef.current;
     if (!canvas || !selectedLayerId || !activeObject) return;
     const dataUrl = canvas.toDataURL('image/png');
+    skipNextActiveCanvasRenderRef.current = true;
     setLayers(current => {
       const next = current.map(item => item.id === selectedLayerId ? { ...item, dataUrl } : item);
       try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(next)); } catch { /* storage quota */ }
