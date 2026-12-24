@@ -788,26 +788,26 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </main>
 
-          <div className="shrink-0 flex items-center gap-2 bg-[#0c1017] border-t border-white/10 px-3 py-2">
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Colors</span>
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar touch-pan-x py-0.5">
+          <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10">
+            <div className="flex w-full items-stretch gap-0 overflow-hidden">
               {PAINT_SWATCHES.map((hex) => (
-                <button key={hex} type="button"
-                  onClick={() => onUpdatePaintSettings({ color: hex })}
-                  aria-label={`Warna ${hex}`} aria-pressed={paintSettings.color.toLowerCase() === hex}
-                  className={`w-7 h-7 shrink-0 rounded-md border ${paintSettings.color.toLowerCase() === hex ? 'border-white ring-1 ring-white/50 scale-110' : 'border-white/20'}`}
-                  style={{ backgroundColor: hex }} />
+                <ColorPicker
+                  key={hex}
+                  value={paintSettings.color.toLowerCase() === hex ? paintSettings.color : hex}
+                  onChange={(color) => onUpdatePaintSettings({ color })}
+                  onSwatchClick={() => onUpdatePaintSettings({ color: hex })}
+                  holdToOpen
+                  ariaLabel={`Warna ${hex}`}
+                  title={`Tahan untuk memilih warna kustom dari ${hex}`}
+                  swatchClassName="!w-full !h-6 !rounded-none !border-0"
+                  borderClassName={paintSettings.color.toLowerCase() === hex ? "ring-inset ring-2 ring-white" : "border-0"}
+                  className="flex-1 min-w-0 !rounded-none !border-0"
+                  presets={PAINT_SWATCHES}
+                >
+                  <span className="block w-full h-full" style={{ backgroundColor: hex }} />
+                </ColorPicker>
               ))}
-              <ColorPicker
-                value={paintSettings.color}
-                onChange={(color) => onUpdatePaintSettings({ color })}
-                ariaLabel="Warna kustom"
-                title="Warna kustom"
-                swatchClassName="w-7 h-7 shrink-0"
-                borderClassName="border-white/25"
-              />
             </div>
-            <span className="shrink-0 text-[10px] font-mono text-slate-400">{paintSettings.color.toUpperCase()}</span>
           </div>
 
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
