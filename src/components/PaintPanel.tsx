@@ -120,11 +120,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const touchGestureLockedRef = useRef(false);
   const pendingTouchRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const touchDrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const strokeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
   });
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strokePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const canvasReadyRef = useRef(false);
   const canvasRenderVersionRef = useRef(0);
   const layersBelowRef = useRef<HTMLCanvasElement | null>(null);
@@ -426,8 +428,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     };
   };
 
-  const draw2DSegment = (x0: number, y0: number, x1: number, y1: number) => {
-    const canvas = paintCanvasRef.current;
+  const draw2DSegment = (x0: number, y0: number, x1: number, y1: number, target: HTMLCanvasElement | null = paintCanvasRef.current) => {
+    const canvas = target;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -459,6 +461,34 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       ctx.fill();
     }
     ctx.restore();
+  };
+
+  const beginBufferedStroke = (x: number, y: number) => {
+    const preview = strokePreviewRef.current;
+    if (!preview) return;
+    preview.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+    drawingRef.current = { active: true, lastX: x, lastY: y };
+    draw2DSegment(x, y, x, y, preview);
+  };
+
+  const finishBufferedStroke = () => {
+    if (!drawingRef.current.active) return;
+    drawingRef.current.active = false;
+    const canvas = paintCanvasRef.current;
+    const preview = strokePreviewRef.current;
+    if (canvas && preview) {
+      canvas.getContext('2d')?.drawImage(preview, 0, 0);
+      preview.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+    }
+    scheduleActiveLayerSave();
+  };
+
+  const scheduleActiveLayerSave = () => {
+    if (strokeSaveTimerRef.current) clearTimeout(strokeSaveTimerRef.current);
+    strokeSaveTimerRef.current = setTimeout(() => {
+      strokeSaveTimerRef.current = null;
+      saveActiveLayer();
+    }, 350);
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -499,8 +529,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
 
     e.currentTarget.setPointerCapture(e.pointerId);
-    drawingRef.current = { active: true, lastX: pt.x, lastY: pt.y };
-    draw2DSegment(pt.x, pt.y, pt.x, pt.y);
+    beginBufferedStroke(pt.x, pt.y);
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -509,7 +538,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
     const pt = getCanvasPoint(e);
-    draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y);
+    draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, strokePreviewRef.current);
     drawingRef.current.lastX = pt.x;
     drawingRef.current.lastY = pt.y;
   };
@@ -519,7 +548,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if(activeTool==='select' && selectionDraftRef.current.length){selectionDraftRef.current=[];return;}
     if(activeTool==='warp' && warpDragRef.current!==null){warpDragRef.current=null;return;}
     if (!drawingRef.current.active) return;
-    drawingRef.current.active = false; saveActiveLayer();
+    finishBufferedStroke();
   };
 
   const renderWarp = (source: HTMLCanvasElement, target: HTMLCanvasElement, points: {x:number;y:number}[], bounds: {x:number;y:number;width:number;height:number}, polygon: {x:number;y:number}[]) => {
@@ -677,8 +706,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           const x = ((pending.x - rect.left) / rect.width) * canvas.width;
           const y = ((pending.y - rect.top) / rect.height) * canvas.height;
           pendingTouchRef.current = null;
-          drawingRef.current = { active: true, lastX: x, lastY: y };
-          draw2DSegment(x, y, x, y);
+          beginBufferedStroke(x, y);
         }, 120);
         return;
       }
@@ -733,7 +761,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const rect = canvas.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
       const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-      draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, x, y);
+      draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, x, y, strokePreviewRef.current);
       drawingRef.current.lastX = x;
       drawingRef.current.lastY = y;
       e.preventDefault();
@@ -772,13 +800,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             const rect = canvas.getBoundingClientRect();
             const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
             const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-            draw2DSegment(x, y, x, y);
-            saveActiveLayer();
+            beginBufferedStroke(x, y);
+            finishBufferedStroke();
           }
         }
       } else if (drawingRef.current.active && !touchGestureLockedRef.current) {
-        drawingRef.current.active = false;
-        saveActiveLayer();
+        finishBufferedStroke();
       }
       touchPointsRef.current.delete(e.pointerId);
       if (touchPointsRef.current.size < 2) pinchRef.current = null;
@@ -858,6 +885,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
                   className="relative z-10 w-full h-full block cursor-crosshair" />
                 <canvas ref={layersAboveRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-20 w-full h-full" />
+                <canvas ref={strokePreviewRef} width={1024} height={1024}
+                  style={{ opacity: selectedLayer?.opacity ?? 1 }}
+                  className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
