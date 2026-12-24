@@ -5,8 +5,12 @@
   "description": "Touch-friendly 3D modeling and mesh editing.",
   "start_url": "./",
   "scope": "./",
-  "display": "standalone",
-  "display_override": ["standalone", "minimal-ui"],
+  "display": "fullscreen",
+  "display_override": [
+    "fullscreen",
+    "standalone",
+    "minimal-ui"
+  ],
   "background_color": "#111318",
   "theme_color": "#111318",
   "orientation": "any",
