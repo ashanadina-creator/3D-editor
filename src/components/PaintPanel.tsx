@@ -810,6 +810,140 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </div>
 
+          <div className="absolute inset-x-0 bottom-[76px] z-30 max-h-[50dvh] overflow-y-auto overscroll-contain border-t border-white/15 bg-[#0c1017]/[0.98] shadow-[0_-12px_32px_rgba(0,0,0,0.45)]">
+            <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
+                          {(activeTool === 'brush' || activeTool === 'eraser') && (
+                            <div className="space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
+                                <label className="flex items-center gap-3 text-xs text-slate-300">
+                                  <span className="w-14 shrink-0">Size</span>
+                                  <input type="range" min={4} max={64} step={2} value={paintSettings.size}
+                                    onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
+                                  <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
+                                </label>
+                                <label className="flex items-center gap-3 text-xs text-slate-300">
+                                  <span className="w-14 shrink-0">Opacity</span>
+                                  <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
+                                    onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                  <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
+                                <label className="flex items-center gap-3 text-xs text-slate-300">
+                                  <span className="w-14 shrink-0">Hardness</span>
+                                  <input type="range" min={0} max={100} step={1} value={brushHardness} onChange={e => setBrushHardness(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                  <span className="w-10 text-right font-mono-num">{brushHardness}%</span>
+                                </label>
+                                <label className="flex items-center gap-3 text-xs text-slate-300">
+                                  <span className="w-14 shrink-0">Flow</span>
+                                  <input type="range" min={1} max={100} step={1} value={brushFlow} onChange={e => setBrushFlow(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                  <span className="w-10 text-right font-mono-num">{brushFlow}%</span>
+                                </label>
+                                <label className="flex items-center gap-3 text-xs text-slate-300">
+                                  <span className="w-14 shrink-0">Spacing</span>
+                                  <input type="range" min={1} max={100} step={1} value={brushSpacing} onChange={e => setBrushSpacing(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                  <span className="w-10 text-right font-mono-num">{brushSpacing}%</span>
+                                </label>
+                                <label className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
+                                  <span className="shrink-0">Preset</span>
+                                  <select value={brushPreset} onChange={e => setBrushPreset(e.target.value as typeof brushPreset)} className="min-w-0 flex-1 h-9 rounded-lg bg-[#171d27] border border-white/10 px-2">
+                                    <option value="hard">Hard Round</option><option value="soft">Soft Brush</option><option value="airbrush">Airbrush</option><option value="pencil">Pencil</option>
+                                  </select>
+                                </label>
+                                <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                                  <span className="shrink-0">Blend</span>
+                                  <select value={brushBlend} onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)} className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2">
+                                    <option value="source-over">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="darken">Darken</option><option value="lighten">Lighten</option><option value="color-dodge">Color Dodge</option><option value="color-burn">Color Burn</option><option value="hard-light">Hard Light</option><option value="soft-light">Soft Light</option><option value="difference">Difference</option><option value="exclusion">Exclusion</option>
+                                  </select>
+                                </label>
+                              </div>
+                            </div>
+                          )}
+                          {activeTool === 'fill' && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                            <span>Fill seluruh texture dengan warna terpilih.</span>
+                            <button type="button" onClick={() => {
+                              const canvas = paintCanvasRef.current;
+                              const ctx = canvas?.getContext('2d');
+                              if (!canvas || !ctx) return;
+                              ctx.save(); if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();} ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
+                              ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
+                              saveActiveLayer();
+                            }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
+                            <ColorPicker
+                              value={paintSettings.color}
+                              onChange={(color) => onUpdatePaintSettings({ color })}
+                              ariaLabel="Fill color"
+                              swatchClassName="h-9 w-auto"
+                              showHex
+                            />
+                          </div>}
+                          {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
+                          {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
+                          {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{saveActiveLayer();const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:c.toDataURL('image/png'),visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>setSelectedLayerId(layer.id)} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>commitLayers(layers)} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
+                          {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
+                          {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                            <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
+                            <button type="button" onClick={() => importInputRef.current?.click()} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Import Image</button>
+                            <input ref={importInputRef} type="file" accept="image/*" className="hidden" onChange={e => { importImageFile(e.target.files?.[0]); e.currentTarget.value=''; }} />
+                            <button type="button" onClick={() => {
+                              if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
+                              const canvas = document.createElement('canvas');
+                              canvas.width = 1024; canvas.height = 1024;
+                              const blank = canvas.toDataURL('image/png');
+                              const id = 'image-' + Date.now();
+                              setImageBlocks(current => [...current, { id, name: activeObject.name + ' Image', dataUrl: blank, width: 1024, height: 1024 }]);
+                              setSelectedImageBlockId(id);
+                              commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }], id);
+                              setSelectedLayerId('base'); setSelection([]);
+                              setActiveTool('brush');
+                            }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
+                          </div>}
+                          {activeTool === 'edit' && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                            <button type="button" onClick={() => {
+                              const source=paintCanvasRef.current;if(!source)return;
+                              const copy=document.createElement('canvas');copy.width=1024;copy.height=1024;const ctx=copy.getContext('2d');if(!ctx)return;
+                              if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
+                              ctx.drawImage(source,0,0);setClipboardImage(copy.toDataURL('image/png'));
+                            }} className="h-9 px-3 rounded-lg bg-white/10 flex items-center gap-2"><Copy className="w-4 h-4"/> Copy Selection</button>
+                            <button type="button" disabled={!clipboardImage} onClick={() => {
+                              if(!clipboardImage)return;const img=new Image();img.onload=()=>{const pasted=document.createElement('canvas');pasted.width=1024;pasted.height=1024;const ctx=pasted.getContext('2d');if(!ctx)return;
+                                if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
+                                ctx.drawImage(img,0,0,1024,1024);const id='layer-paste-'+Date.now();const next=[...layers,{id,name:'Pasted Image',dataUrl:pasted.toDataURL('image/png'),visible:true,opacity:1}];setLayers(next);setSelectedLayerId(id);
+                                const output=document.createElement('canvas');output.width=1024;output.height=1024;const out=output.getContext('2d');if(!out)return;let i=0;const draw=()=>{const layer=next.filter(l=>l.visible)[i++];if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}const image=new Image();image.onload=()=>{out.globalAlpha=layer.opacity;out.drawImage(image,0,0,1024,1024);out.globalAlpha=1;draw();};image.src=layer.dataUrl;};draw();
+                              };img.src=clipboardImage;
+                            }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste as New Layer</button>
+                            <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
+                          </div>}
+                          {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
+                            <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
+                            <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
+                            <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
+                              {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
+                                <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
+                                <span className="min-w-0 flex-1"><span className="block truncate text-slate-100">{block.name}</span><span className="text-[10px] text-slate-500">{block.width} × {block.height}</span></span>
+                                <span role="button" aria-label={'Hapus ' + block.name} title="Hapus datablock" onClick={event => { event.stopPropagation(); if (!window.confirm('Hapus image datablock ini?')) return; setImageBlocks(current => current.filter(item => item.id !== block.id)); if (selectedImageBlockId === block.id) setSelectedImageBlockId(null); }} className="p-2 rounded-md text-red-300 hover:bg-red-500/15"><Trash2 className="w-4 h-4"/></span>
+                              </button>)}
+                              {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
+                            </div>
+                            {(() => {
+                              const usages = objects.flatMap(object => (object.materialNodes ?? [])
+                                .filter(node => node.type === 'imageTexture' && (
+                                  (selectedImageBlockId && node.imageBlockId === selectedImageBlockId) ||
+                                  (!selectedImageBlockId && selectedLayer && node.imageDataUrl === selectedLayer.dataUrl)
+                                ))
+                                .map(node => ({ object, node })));
+                              return usages.length ? usages.map(({ object, node }) => (
+                                <div key={object.id + ':' + node.id} className="flex items-center justify-between gap-2">
+                                  <span className="truncate">{object.name} · {node.name}</span>
+                                  <span className="text-emerald-300 shrink-0">Image Texture</span>
+                                </div>
+                              )) : <p className="text-slate-500">Tidak ada Image Texture node yang menggunakan data block ini.</p>;
+                            })()}
+                          </div>}
+                          {activeTool === 'unwrap' && <p className="text-xs text-slate-300">UV map objek aktif dibuat ulang menggunakan Auto Unwrap. Aktifkan UV Lines di header untuk melihat hasilnya.</p>}
+                          {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
+                        </div>
+          </div>
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
             <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
               {([
@@ -840,138 +974,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 </button>
               ))}
             </div>
-            <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
-              {(activeTool === 'brush' || activeTool === 'eraser') && (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
-                    <label className="flex items-center gap-3 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Size</span>
-                      <input type="range" min={4} max={64} step={2} value={paintSettings.size}
-                        onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
-                      <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
-                    </label>
-                    <label className="flex items-center gap-3 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Opacity</span>
-                      <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
-                        onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
-                      <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
-                    </label>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
-                    <label className="flex items-center gap-3 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Hardness</span>
-                      <input type="range" min={0} max={100} step={1} value={brushHardness} onChange={e => setBrushHardness(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                      <span className="w-10 text-right font-mono-num">{brushHardness}%</span>
-                    </label>
-                    <label className="flex items-center gap-3 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Flow</span>
-                      <input type="range" min={1} max={100} step={1} value={brushFlow} onChange={e => setBrushFlow(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                      <span className="w-10 text-right font-mono-num">{brushFlow}%</span>
-                    </label>
-                    <label className="flex items-center gap-3 text-xs text-slate-300">
-                      <span className="w-14 shrink-0">Spacing</span>
-                      <input type="range" min={1} max={100} step={1} value={brushSpacing} onChange={e => setBrushSpacing(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                      <span className="w-10 text-right font-mono-num">{brushSpacing}%</span>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-                      <span className="shrink-0">Preset</span>
-                      <select value={brushPreset} onChange={e => setBrushPreset(e.target.value as typeof brushPreset)} className="min-w-0 flex-1 h-9 rounded-lg bg-[#171d27] border border-white/10 px-2">
-                        <option value="hard">Hard Round</option><option value="soft">Soft Brush</option><option value="airbrush">Airbrush</option><option value="pencil">Pencil</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
-                      <span className="shrink-0">Blend</span>
-                      <select value={brushBlend} onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)} className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2">
-                        <option value="source-over">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="darken">Darken</option><option value="lighten">Lighten</option><option value="color-dodge">Color Dodge</option><option value="color-burn">Color Burn</option><option value="hard-light">Hard Light</option><option value="soft-light">Soft Light</option><option value="difference">Difference</option><option value="exclusion">Exclusion</option>
-                      </select>
-                    </label>
-                  </div>
-                </div>
-              )}
-              {activeTool === 'fill' && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-                <span>Fill seluruh texture dengan warna terpilih.</span>
-                <button type="button" onClick={() => {
-                  const canvas = paintCanvasRef.current;
-                  const ctx = canvas?.getContext('2d');
-                  if (!canvas || !ctx) return;
-                  ctx.save(); if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();} ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
-                  ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
-                  saveActiveLayer();
-                }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
-                <ColorPicker
-                  value={paintSettings.color}
-                  onChange={(color) => onUpdatePaintSettings({ color })}
-                  ariaLabel="Fill color"
-                  swatchClassName="h-9 w-auto"
-                  showHex
-                />
-              </div>}
-              {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
-              {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
-              {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{saveActiveLayer();const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:c.toDataURL('image/png'),visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>setSelectedLayerId(layer.id)} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>commitLayers(layers)} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
-              {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
-              {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
-                <button type="button" onClick={() => importInputRef.current?.click()} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Import Image</button>
-                <input ref={importInputRef} type="file" accept="image/*" className="hidden" onChange={e => { importImageFile(e.target.files?.[0]); e.currentTarget.value=''; }} />
-                <button type="button" onClick={() => {
-                  if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
-                  const canvas = document.createElement('canvas');
-                  canvas.width = 1024; canvas.height = 1024;
-                  const blank = canvas.toDataURL('image/png');
-                  const id = 'image-' + Date.now();
-                  setImageBlocks(current => [...current, { id, name: activeObject.name + ' Image', dataUrl: blank, width: 1024, height: 1024 }]);
-                  setSelectedImageBlockId(id);
-                  commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }], id);
-                  setSelectedLayerId('base'); setSelection([]);
-                  setActiveTool('brush');
-                }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
-              </div>}
-              {activeTool === 'edit' && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                <button type="button" onClick={() => {
-                  const source=paintCanvasRef.current;if(!source)return;
-                  const copy=document.createElement('canvas');copy.width=1024;copy.height=1024;const ctx=copy.getContext('2d');if(!ctx)return;
-                  if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
-                  ctx.drawImage(source,0,0);setClipboardImage(copy.toDataURL('image/png'));
-                }} className="h-9 px-3 rounded-lg bg-white/10 flex items-center gap-2"><Copy className="w-4 h-4"/> Copy Selection</button>
-                <button type="button" disabled={!clipboardImage} onClick={() => {
-                  if(!clipboardImage)return;const img=new Image();img.onload=()=>{const pasted=document.createElement('canvas');pasted.width=1024;pasted.height=1024;const ctx=pasted.getContext('2d');if(!ctx)return;
-                    if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
-                    ctx.drawImage(img,0,0,1024,1024);const id='layer-paste-'+Date.now();const next=[...layers,{id,name:'Pasted Image',dataUrl:pasted.toDataURL('image/png'),visible:true,opacity:1}];setLayers(next);setSelectedLayerId(id);
-                    const output=document.createElement('canvas');output.width=1024;output.height=1024;const out=output.getContext('2d');if(!out)return;let i=0;const draw=()=>{const layer=next.filter(l=>l.visible)[i++];if(!layer){onCommitTexture(activeObject.id,output.toDataURL('image/png'));return;}const image=new Image();image.onload=()=>{out.globalAlpha=layer.opacity;out.drawImage(image,0,0,1024,1024);out.globalAlpha=1;draw();};image.src=layer.dataUrl;};draw();
-                  };img.src=clipboardImage;
-                }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste as New Layer</button>
-                <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
-              </div>}
-              {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
-                <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
-                <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
-                <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
-                  {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
-                    <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
-                    <span className="min-w-0 flex-1"><span className="block truncate text-slate-100">{block.name}</span><span className="text-[10px] text-slate-500">{block.width} × {block.height}</span></span>
-                    <span role="button" aria-label={'Hapus ' + block.name} title="Hapus datablock" onClick={event => { event.stopPropagation(); if (!window.confirm('Hapus image datablock ini?')) return; setImageBlocks(current => current.filter(item => item.id !== block.id)); if (selectedImageBlockId === block.id) setSelectedImageBlockId(null); }} className="p-2 rounded-md text-red-300 hover:bg-red-500/15"><Trash2 className="w-4 h-4"/></span>
-                  </button>)}
-                  {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
-                </div>
-                {(() => {
-                  const usages = objects.flatMap(object => (object.materialNodes ?? [])
-                    .filter(node => node.type === 'imageTexture' && (
-                      (selectedImageBlockId && node.imageBlockId === selectedImageBlockId) ||
-                      (!selectedImageBlockId && selectedLayer && node.imageDataUrl === selectedLayer.dataUrl)
-                    ))
-                    .map(node => ({ object, node })));
-                  return usages.length ? usages.map(({ object, node }) => (
-                    <div key={object.id + ':' + node.id} className="flex items-center justify-between gap-2">
-                      <span className="truncate">{object.name} · {node.name}</span>
-                      <span className="text-emerald-300 shrink-0">Image Texture</span>
-                    </div>
-                  )) : <p className="text-slate-500">Tidak ada Image Texture node yang menggunakan data block ini.</p>;
-                })()}
-              </div>}
-              {activeTool === 'unwrap' && <p className="text-xs text-slate-300">UV map objek aktif dibuat ulang menggunakan Auto Unwrap. Aktifkan UV Lines di header untuk melihat hasilnya.</p>}
-              {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
-            </div>
+
           </footer>
         </div>
       )}
