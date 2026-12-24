@@ -75,7 +75,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="w-full h-13 px-2 sm:px-4 bg-[#161920] border-b border-white/10 flex items-center gap-2 z-30 shrink-0 overflow-hidden">
-      <span className="text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 pr-1">Forma3D</span>
+      <span className="text-[8px] sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 pr-1 h-9 sm:h-auto flex items-center [writing-mode:vertical-rl] [text-orientation:upright] sm:[writing-mode:horizontal-tb] sm:[text-orientation:mixed]">Zeliya3D</span>
       <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden no-scrollbar touch-pan-x">
         <div className="w-max min-w-full flex items-center justify-between gap-2">
       {/* Zone 1: Undo/Redo */}
