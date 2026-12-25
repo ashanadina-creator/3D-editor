@@ -51,7 +51,7 @@ export interface MeshData {
 
 export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 
-export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face';
+export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face' | 'bone';
 export type SelectionToolMode = 'single' | 'rectangle' | 'brush' | 'shortestPath' | 'cursor';
 export type CursorTrackingMode = 'mouse' | 'fixed';
 export interface CursorSelectionSettings {
@@ -201,6 +201,8 @@ export interface IKChain {
   chainLength: number; // Number of bones solved (default 2)
   targetPos: Vec3; // World-space IK target handle
   polePos: Vec3 | null; // World-space pole vector target (elbow / knee direction)
+  targetObjectId?: string | null; // Linked Empty controller SceneObject ID for target
+  poleObjectId?: string | null; // Linked Empty controller SceneObject ID for pole
   weight: number; // 0..1 blend between FK and IK
   iterations: number; // Used by FABRIK when chainLength !== 2
 }
@@ -223,6 +225,8 @@ export interface ConstraintIKConfig {
   chainLength: number;
   targetPos: Vec3;
   polePos: Vec3 | null;
+  targetObjectId?: string | null;
+  poleObjectId?: string | null;
   iterations: number;
 }
 
@@ -295,6 +299,8 @@ export interface ArmatureData {
   ikChains: IKChain[];
   animations: SkeletalAnimationClip[];
   activeAnimationId: string | null;
+  /** Optional single ObjectGroup ID (an armature can belong to at most one group). */
+  groupId?: string;
 }
 
 export type RigSelection =
@@ -858,6 +864,23 @@ export interface SceneCollection {
   color?: string;
 }
 
+export interface ObjectGroup {
+  id: string;
+  name: string;
+  visible: boolean;
+  collapsed?: boolean;
+  color?: string;
+}
+
+export type ObjectKind = 'mesh' | 'empty';
+export type EmptyDisplayType = 'axes' | 'diamond' | 'sphere';
+
+export interface EmptyIKLink {
+  armatureId: string;
+  ikId: string;
+  role: 'target' | 'pole';
+}
+
 export type CustomPropertyWidget = 'number' | 'slider' | 'color' | 'text' | 'checkbox';
 export type DriverTransformChannel = 'locationX' | 'locationY' | 'locationZ' | 'roughness' | 'metalness' | 'opacity' | 'smoothFactor' | 'shrinkwrapOffset' | 'subdivideLevels' | 'visible';
 export interface CustomPropertyDriverVariable {
@@ -914,12 +937,30 @@ export interface SceneObject {
   activeVertexGroupCollectionId?: string;
   /** Optional parent object ID for scene tree transform & visibility hierarchy. */
   parentId?: string;
+  /** Optional parent armature ID when this object (e.g. IK Empty) is parented to a bone. */
+  parentArmatureId?: string;
+  /** Optional parent bone ID within parentArmatureId. */
+  parentBoneId?: string;
   /** Optional primary SceneCollection folder ID organizing this object (kept in sync with collectionIds[0]). */
   collectionId?: string;
   /** Optional list of SceneCollection folder IDs when linked to multiple collections (no duplication). */
   collectionIds?: string[];
   /** Opt-in mark: when true, allows this object to be linked into multiple collections via checkboxes. */
   allowMultiCollection?: boolean;
+  /** Optional single ObjectGroup ID (strictly one group per object). */
+  groupId?: string;
+  /** Object kind: 'mesh' (default) or 'empty' (Blender-style transform controller). */
+  objectType?: ObjectKind;
+  /** Visual helper style when objectType === 'empty'. */
+  emptyDisplay?: EmptyDisplayType;
+  /** Visual helper radius when objectType === 'empty'. */
+  emptySize?: number;
+  /** Euler XYZ rotation (radians) stored on Empty objects. */
+  emptyRotation?: Vec3;
+  /** Scale stored on Empty objects. */
+  emptyScale?: Vec3;
+  /** Link metadata when this Empty acts as an IK target or pole controller. */
+  ikLink?: EmptyIKLink;
   /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
   sourceAddonId?: string;
   customProperties?: CustomPropertyDefinition[];

@@ -44,11 +44,13 @@ import {
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  ArmatureData,
   BasicTransformMode,
   BridgeSettings,
   CursorSelectionSettings,
   CursorTrackingMode,
   LoopCutSettings,
+  ObjectGroup,
   SceneCollection,
   SceneObject,
   SelectionMode,
@@ -142,12 +144,21 @@ interface BottomDockProps {
   onAssignSelectedToGroup: (groupId: string) => void;
   objects: SceneObject[];
   collections: SceneCollection[];
+  objectGroups?: ObjectGroup[];
+  armatures?: ArmatureData[];
   activeObjectId: string | undefined;
+  selectedObjectIds?: string[];
+  activeArmatureId?: string | null;
   addonsState: EditorAddonsState;
-  onSelectObject: (id: string) => void;
+  onSelectObject: (id: string, options?: { multi?: boolean }) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObjectById: (id: string) => void;
+  onSelectArmature?: (id: string) => void;
+  onToggleArmatureVisibility?: (id: string) => void;
+  onDeleteArmature?: (id: string) => void;
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
+  onMakeSelectedChildren?: () => void;
+  onClearSelectedParent?: () => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
   onToggleObjectCollection: (objectId: string, collectionId: string) => void;
   onToggleObjectMultiCollection: (objectId: string) => void;
@@ -155,6 +166,12 @@ interface BottomDockProps {
   onToggleCollectionVisibility: (collectionId: string) => void;
   onToggleCollectionCollapsed: (collectionId: string) => void;
   onDeleteCollection: (collectionId: string) => void;
+  onCreateObjectGroup?: (name: string) => void;
+  onToggleObjectGroupVisibility?: (groupId: string) => void;
+  onToggleObjectGroupCollapsed?: (groupId: string) => void;
+  onDeleteObjectGroup?: (groupId: string) => void;
+  onAssignObjectToGroup?: (objectId: string, groupId: string | undefined) => void;
+  onAssignArmatureToGroup?: (armatureId: string, groupId: string | undefined) => void;
   onChangeTransformMode: (m: TransformMode) => void;
   onSetComboTransformModes: (modes: BasicTransformMode[], primary?: BasicTransformMode) => void;
   onChangeSelectionToolMode: (mode: SelectionToolMode) => void;
@@ -184,6 +201,7 @@ interface BottomDockProps {
   onStartLoopCut: () => void;
   onSubdivide: () => void;
   onDeleteSelected: () => void;
+  onAddChildBone?: () => void;
   onDissolveVertices: () => void;
   onDissolveEdges: () => void;
   onStartDeleteBrush: () => void;
@@ -277,12 +295,21 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onAssignSelectedToGroup,
   objects,
   collections,
+  objectGroups,
+  armatures,
   activeObjectId,
+  selectedObjectIds = [],
+  activeArmatureId,
   addonsState,
   onSelectObject,
   onUpdateObject,
   onDeleteObjectById,
+  onSelectArmature,
+  onToggleArmatureVisibility,
+  onDeleteArmature,
   onSetObjectParent,
+  onMakeSelectedChildren,
+  onClearSelectedParent,
   onMoveObjectToCollection,
   onToggleObjectCollection,
   onToggleObjectMultiCollection,
@@ -290,6 +317,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleCollectionVisibility,
   onToggleCollectionCollapsed,
   onDeleteCollection,
+  onCreateObjectGroup,
+  onToggleObjectGroupVisibility,
+  onToggleObjectGroupCollapsed,
+  onDeleteObjectGroup,
+  onAssignObjectToGroup,
+  onAssignArmatureToGroup,
   onChangeTransformMode,
   onSetComboTransformModes,
   onChangeSelectionToolMode,
@@ -309,6 +342,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onStartLoopCut,
   onSubdivide,
   onDeleteSelected,
+  onAddChildBone,
   onDissolveVertices,
   onDissolveEdges,
   onStartDeleteBrush,
@@ -612,7 +646,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <Spline className="w-4 h-4" />
               Edge Loop Selection
             </button>
-            {selectionMode !== 'object' && (
+            {selectionMode !== 'object' && selectionMode !== 'bone' && (
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -748,7 +782,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="max-w-3xl mx-auto space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-cyan-300">
-                Lainnya · Flip / Mirror & Duplicate
+                Lainnya · Parent, Flip / Mirror & Duplicate
               </span>
               <button
                 type="button"
@@ -759,6 +793,67 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {onMakeSelectedChildren && (
+              <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                    <GitBranch className="w-3.5 h-3.5 text-sky-300" />
+                    Parent & Child
+                  </span>
+                  <span className="text-[10px] text-slate-300 font-mono-num">
+                    {selectedObjectIds.length} objek dipilih
+                  </span>
+                </div>
+                {(() => {
+                  const primaryObj = selectedObjectIds[0]
+                    ? objects.find((o) => o.id === selectedObjectIds[0])
+                    : activeObjectId
+                      ? objects.find((o) => o.id === activeObjectId)
+                      : undefined;
+                  const canParent = selectedObjectIds.length >= 2;
+                  const canUnparent = selectedObjectIds.some((id) => {
+                    const o = objects.find((x) => x.id === id);
+                    return Boolean(o?.parentId || o?.parentArmatureId);
+                  }) || Boolean(primaryObj?.parentId || primaryObj?.parentArmatureId);
+                  return (
+                    <>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!canParent}
+                          onClick={() => {
+                            onMakeSelectedChildren();
+                            onOpenToolSettings(null);
+                          }}
+                          className="min-h-[40px] px-2.5 rounded-lg border border-sky-400/50 bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-35 text-sky-100 text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          <span>Jadikan Anak</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canUnparent || !onClearSelectedParent}
+                          onClick={() => {
+                            onClearSelectedParent?.();
+                            onOpenToolSettings(null);
+                          }}
+                          className="min-h-[40px] px-2.5 rounded-lg border border-white/15 bg-[#262b38] hover:bg-[#303746] disabled:opacity-35 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>Lepas Parent</span>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-slate-300/90 leading-snug">
+                        {canParent
+                          ? `Parent: "${primaryObj?.name ?? 'Objek #1'}" · ${selectedObjectIds.length - 1} objek terpilih lainnya akan menjadi anak.`
+                          : 'Pilih minimal 2 objek (aktifkan Multi atau tahan Shift lalu klik) agar pilihan pertama menjadi Parent.'}
+                      </p>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
@@ -1455,12 +1550,19 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <CollectionTreeView
                   objects={objects}
                   collections={collections}
+                  objectGroups={objectGroups}
+                  armatures={armatures}
                   activeObjectId={activeObjectId}
+                  selectedObjectIds={selectedObjectIds}
+                  activeArmatureId={activeArmatureId}
                   addonsState={addonsState}
                   compact
                   onSelectObject={onSelectObject}
                   onUpdateObject={onUpdateObject}
                   onDeleteObject={onDeleteObjectById}
+                  onSelectArmature={onSelectArmature}
+                  onToggleArmatureVisibility={onToggleArmatureVisibility}
+                  onDeleteArmature={onDeleteArmature}
                   onSetObjectParent={onSetObjectParent}
                   onMoveObjectToCollection={onMoveObjectToCollection}
                   onToggleObjectCollection={onToggleObjectCollection}
@@ -1469,6 +1571,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onToggleCollectionVisibility={onToggleCollectionVisibility}
                   onToggleCollectionCollapsed={onToggleCollectionCollapsed}
                   onDeleteCollection={onDeleteCollection}
+                  onCreateObjectGroup={onCreateObjectGroup}
+                  onToggleObjectGroupVisibility={onToggleObjectGroupVisibility}
+                  onToggleObjectGroupCollapsed={onToggleObjectGroupCollapsed}
+                  onDeleteObjectGroup={onDeleteObjectGroup}
+                  onAssignObjectToGroup={onAssignObjectToGroup}
+                  onAssignArmatureToGroup={onAssignArmatureToGroup}
                 />
               ) : (
                 <div className="space-y-2">
@@ -1547,6 +1655,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               selectionMode === 'object' &&
               (tool.id === 'extrude' || tool.id === 'smear')
             ) {
+              return null;
+            }
+            if (selectionMode === 'bone' && tool.id === 'smear') {
               return null;
             }
             const isBasicTool =
@@ -1652,7 +1763,33 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             );
           })}
 
-          {selectionMode !== 'object' ? (
+          {selectionMode === 'bone' ? (
+            <>
+              <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+              {onAddChildBone && (
+                <button
+                  type="button"
+                  title="Tambah child bone pada ujung bone terpilih"
+                  disabled={!hasSelection}
+                  onClick={onAddChildBone}
+                  className="select-none min-w-[60px] min-h-[48px] px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+                >
+                  <Bone className="w-4 h-4" />
+                  <span className="text-[10px] leading-tight whitespace-nowrap">+ Child</span>
+                </button>
+              )}
+              <button
+                type="button"
+                title="Hapus bone terpilih"
+                disabled={!hasSelection}
+                onClick={onDeleteSelected}
+                className="select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 text-red-300 disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
+              </button>
+            </>
+          ) : selectionMode !== 'object' ? (
             <>
               <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
 

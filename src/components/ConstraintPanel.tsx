@@ -32,6 +32,7 @@ interface ConstraintPanelProps {
   rigSelection: RigSelection;
   onSelectArmature: (id: string) => void;
   onSelectRig: (sel: RigSelection) => void;
+  onSelectObject?: (id: string) => void;
   onAddConstraint: (
     kind: ConstraintKind,
     ownerKind: 'object' | 'bone',
@@ -69,12 +70,34 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
   rigSelection,
   onSelectArmature,
   onSelectRig,
+  onSelectObject,
   onAddConstraint,
   onUpdateConstraint,
   onDeleteConstraint,
   onReorderConstraint,
 }) => {
-  const [subTab, setSubTab] = useState<ConstraintSubTab>('object');
+  const boundArmatureId = useMemo(() => {
+    const cfg = activeObject?.armature;
+    if (!cfg?.enabled || !cfg.armatureId) return null;
+    return armatures.some((a) => a.id === cfg.armatureId) ? cfg.armatureId : null;
+  }, [activeObject, armatures]);
+
+  const targetBoneArmature = useMemo(() => {
+    if (rigSelection) {
+      return armatures.find((a) => a.id === rigSelection.armatureId) ?? undefined;
+    }
+    if (boundArmatureId) {
+      return armatures.find((a) => a.id === boundArmatureId) ?? undefined;
+    }
+    return undefined;
+  }, [rigSelection, boundArmatureId, armatures]);
+
+  const selectedBoneIdFromRig =
+    rigSelection?.kind === 'bone' ? rigSelection.boneId : null;
+
+  const [subTab, setSubTab] = useState<ConstraintSubTab>(() =>
+    rigSelection ? 'bone' : 'object'
+  );
   const [selectedObjectKind, setSelectedObjectKind] = useState<ConstraintKind>('copyLocation');
   const [selectedBoneId, setSelectedBoneId] = useState<string>('');
 
@@ -91,19 +114,27 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
     [constraints, activeObject]
   );
 
-  const boneConstraints = useMemo(
-    () =>
-      activeArmature
-        ? constraints.filter((c) => c.ownerKind === 'bone' && c.ownerId === activeArmature.id)
-        : [],
-    [constraints, activeArmature]
-  );
+  const boneConstraints = useMemo(() => {
+    if (!targetBoneArmature) return [];
+    return constraints.filter((c) => {
+      if (c.ownerKind !== 'bone' || c.ownerId !== targetBoneArmature.id) return false;
+      if (selectedBoneIdFromRig) return c.ownerBoneId === selectedBoneIdFromRig;
+      if (rigSelection?.kind === 'ikTarget' || rigSelection?.kind === 'ikPole') {
+        return c.id === rigSelection.ikId;
+      }
+      if (boundArmatureId && targetBoneArmature.id === boundArmatureId) return true;
+      return false;
+    });
+  }, [constraints, targetBoneArmature, selectedBoneIdFromRig, rigSelection, boundArmatureId]);
 
-  const activeOwnerReady = subTab === 'object' ? Boolean(activeObject) : Boolean(activeArmature);
+  const activeOwnerReady = subTab === 'object' ? Boolean(activeObject) : Boolean(targetBoneArmature);
   const effectiveBoneId =
-    selectedBoneId && activeArmature?.bones.some((b) => b.id === selectedBoneId)
+    selectedBoneIdFromRig &&
+    targetBoneArmature?.bones.some((b) => b.id === selectedBoneIdFromRig)
+      ? selectedBoneIdFromRig
+      : selectedBoneId && targetBoneArmature?.bones.some((b) => b.id === selectedBoneId)
       ? selectedBoneId
-      : activeArmature?.bones[activeArmature.bones.length - 1]?.id ?? '';
+      : targetBoneArmature?.bones[targetBoneArmature.bones.length - 1]?.id ?? '';
 
   const numInputClass =
     'w-full min-h-[34px] px-2 rounded-lg bg-[#181c24] border border-white/10 text-xs text-slate-100 font-mono-num focus:outline-none focus:border-amber-400';
@@ -141,8 +172,8 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
       c.ownerKind === 'object' ? o.id !== c.ownerId : true
     );
     const boneName =
-      c.kind === 'ik' && activeArmature
-        ? activeArmature.bones.find((b) => b.id === c.ownerBoneId)?.name ?? c.ownerBoneId ?? 'Bone'
+      c.kind === 'ik' && targetBoneArmature
+        ? targetBoneArmature.bones.find((b) => b.id === c.ownerBoneId)?.name ?? c.ownerBoneId ?? 'Bone'
         : null;
     const isTargetSelected =
       c.kind === 'ik' &&
@@ -429,13 +460,18 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
-                    onClick={() =>
-                      onSelectRig({
-                        kind: 'ikTarget',
-                        armatureId: c.ownerId,
-                        ikId: c.id,
-                      })
-                    }
+                    onClick={() => {
+                      const emptyId = c.ik?.targetObjectId ?? c.targetObjectId;
+                      if (emptyId && onSelectObject) {
+                        onSelectObject(emptyId);
+                      } else {
+                        onSelectRig({
+                          kind: 'ikTarget',
+                          armatureId: c.ownerId,
+                          ikId: c.id,
+                        });
+                      }
+                    }}
                     className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border flex items-center gap-1.5 ${
                       isTargetSelected
                         ? 'bg-amber-500 text-slate-950 border-amber-400'
@@ -443,25 +479,30 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
                     }`}
                   >
                     <Crosshair className="w-3.5 h-3.5" />
-                    <span>Pilih Target di Viewport</span>
+                    <span>{c.ik.targetObjectId ? 'Pilih Target Empty' : 'Pilih Target di Viewport'}</span>
                   </button>
                   {c.ik.polePos && (
                     <button
                       type="button"
-                      onClick={() =>
-                        onSelectRig({
-                          kind: 'ikPole',
-                          armatureId: c.ownerId,
-                          ikId: c.id,
-                        })
-                      }
+                      onClick={() => {
+                        const poleEmptyId = c.ik?.poleObjectId;
+                        if (poleEmptyId && onSelectObject) {
+                          onSelectObject(poleEmptyId);
+                        } else {
+                          onSelectRig({
+                            kind: 'ikPole',
+                            armatureId: c.ownerId,
+                            ikId: c.id,
+                          });
+                        }
+                      }}
                       className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border ${
                         isPoleSelected
                           ? 'bg-amber-500 text-slate-950 border-amber-400'
                           : 'bg-pink-500/15 border-pink-400/40 text-pink-200'
                       }`}
                     >
-                      Pilih Pole
+                      {c.ik.poleObjectId ? 'Pilih Pole Empty' : 'Pilih Pole'}
                     </button>
                   )}
                 </div>
@@ -524,7 +565,11 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
           <div className="text-sm font-semibold text-slate-100">
             Constraint Stack
             {subTab === 'object' && activeObject ? ` · ${activeObject.name}` : ''}
-            {subTab === 'bone' && activeArmature ? ` · ${activeArmature.name}` : ''}
+            {subTab === 'bone' && targetBoneArmature
+              ? selectedBoneIdFromRig
+                ? ` · ${targetBoneArmature.bones.find((b) => b.id === selectedBoneIdFromRig)?.name ?? targetBoneArmature.name}`
+                : ` · ${targetBoneArmature.name}`
+              : ''}
           </div>
           <div className="text-[11px] text-slate-400">
             Urutan evaluasi: Base → Keyframes → Drivers → Constraints (preview non-destruktif)
@@ -594,30 +639,20 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
                 <span>Tambah</span>
               </button>
             </div>
-          ) : armatures.length === 0 || !activeArmature ? (
+          ) : armatures.length === 0 || !targetBoneArmature ? (
             <div className="text-xs text-slate-400 text-center py-1">
-              Belum ada Armature / Rig di scene. Buat rig di <strong className="text-amber-300">Tab Rig</strong> terlebih dahulu.
+              {armatures.length === 0 ? (
+                <>
+                  Belum ada Armature / Rig di scene. Buat rig di <strong className="text-amber-300">Tab Rig</strong> terlebih dahulu.
+                </>
+              ) : (
+                <>
+                  Pilih <strong className="text-amber-300">bone di viewport</strong> atau objek yang sudah terikat (bind) ke rig untuk melihat &amp; menambah IK Constraint.
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-2">
-              {armatures.length > 1 && (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {armatures.map((arm) => (
-                    <button
-                      key={arm.id}
-                      type="button"
-                      onClick={() => onSelectArmature(arm.id)}
-                      className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold border ${
-                        arm.id === activeArmature.id
-                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                          : 'bg-[#222630] border-white/10 text-slate-300'
-                      }`}
-                    >
-                      {arm.name}
-                    </button>
-                  ))}
-                </div>
-              )}
               <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                 <select
                   aria-label="Pilih jenis constraint tulang"
@@ -630,10 +665,14 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
                 <select
                   aria-label="Pilih bone effector"
                   value={effectiveBoneId}
+                  disabled={Boolean(selectedBoneIdFromRig)}
                   onChange={(e) => setSelectedBoneId(e.target.value)}
-                  className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-[#222630] border border-white/10 text-xs text-slate-100 focus:outline-none focus:border-amber-400"
+                  className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-[#222630] border border-white/10 text-xs text-slate-100 disabled:opacity-80 focus:outline-none focus:border-amber-400"
                 >
-                  {activeArmature.bones.map((bone) => (
+                  {(selectedBoneIdFromRig
+                    ? targetBoneArmature.bones.filter((b) => b.id === selectedBoneIdFromRig)
+                    : targetBoneArmature.bones
+                  ).map((bone) => (
                     <option key={bone.id} value={bone.id}>
                       {bone.name}
                     </option>
@@ -644,7 +683,7 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
                   disabled={!effectiveBoneId}
                   onClick={() => {
                     if (!effectiveBoneId) return;
-                    onAddConstraint('ik', 'bone', activeArmature.id, effectiveBoneId);
+                    onAddConstraint('ik', 'bone', targetBoneArmature.id, effectiveBoneId);
                   }}
                   className="min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-semibold flex items-center gap-1.5 shrink-0"
                 >
@@ -667,11 +706,18 @@ export const ConstraintPanel: React.FC<ConstraintPanelProps> = ({
           <p className="text-xs text-slate-400 text-center py-4">
             {subTab === 'object'
               ? 'Pilih objek terlebih dahulu untuk menambahkan constraint.'
-              : 'Pilih atau buat Armature di Tab Rig untuk mengelola IK Constraint.'}
+              : 'Pilih bone di viewport atau objek yang sudah terikat (bind) ke rig untuk mengelola IK Constraint.'}
           </p>
         ) : (subTab === 'object' ? objectConstraints : boneConstraints).length === 0 ? (
           <div className="py-5 px-4 rounded-xl bg-[#181c24] border border-dashed border-white/10 text-center text-xs text-slate-400">
-            Belum ada constraint terpasang. Pilih jenis constraint dari drop-down di atas lalu ketuk <strong className="text-amber-300">Tambah</strong>.
+            {subTab === 'bone' && selectedBoneIdFromRig ? (
+              'Belum ada constraint pada bone yang dipilih.'
+            ) : (
+              <>
+                Belum ada constraint terpasang. Pilih jenis constraint dari drop-down di atas lalu ketuk{' '}
+                <strong className="text-amber-300">Tambah</strong>.
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-2.5">

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  Bone,
   Box,
   Save,
   FolderOpen,
@@ -19,6 +20,8 @@ import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
 
 interface TopBarProps {
   selectionMode: SelectionMode;
+  boneModeActive?: boolean;
+  emptyModeActive?: boolean;
   shadingMode: ShadingMode;
   gizmoOrientation: GizmoOrientation;
   onChangeGizmoOrientation: (orientation: GizmoOrientation) => void;
@@ -43,8 +46,19 @@ const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
   { id: 'face', label: 'Face', icon: <Square className="w-4 h-4" /> },
 ];
 
+const BONE_MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
+  { id: 'object', label: 'Obj', icon: <Box className="w-4 h-4" /> },
+  { id: 'bone', label: 'Bone', icon: <Bone className="w-4 h-4" /> },
+];
+
+const EMPTY_MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
+  { id: 'object', label: 'Obj', icon: <Box className="w-4 h-4" /> },
+];
+
 export const TopBar: React.FC<TopBarProps> = ({
   selectionMode,
+  boneModeActive = false,
+  emptyModeActive = false,
   shadingMode,
   gizmoOrientation,
   onChangeGizmoOrientation,
@@ -114,7 +128,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         aria-label="Selection Mode"
         className="flex items-center bg-[#111318] p-1 rounded-xl border border-white/10 gap-0.5 shrink-0"
       >
-        {MODES.map((m) => {
+        {(boneModeActive || selectionMode === 'bone'
+          ? BONE_MODES
+          : emptyModeActive
+          ? EMPTY_MODES
+          : MODES
+        ).map((m) => {
           const active = selectionMode === m.id;
           const isVertex = m.id === 'vertex';
           return (

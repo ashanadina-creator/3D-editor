@@ -10,8 +10,252 @@ import {
   getSubdivideConfig,
 } from './meshModifiers';
 import { cloneMeshData } from './primitives';
-import { MeshData, MirrorConfig, SceneObject, Vec3 } from './types';
+import {
+  ArmatureData,
+  EmptyDisplayType,
+  EmptyIKLink,
+  MeshData,
+  MirrorConfig,
+  ObjectGroup,
+  SceneObject,
+  Vec3,
+} from './types';
 import { cloneVertexGroupCollections, cloneVertexGroups } from './vertexGroups';
+
+/** Returns true when a SceneObject is a Blender-style Empty controller (no mesh geometry). */
+export function isEmptyObject(obj: SceneObject | undefined | null): boolean {
+  return Boolean(obj && obj.objectType === 'empty');
+}
+
+/** Creates a standalone Blender-style Empty SceneObject for driving constraints, drivers, or IK. */
+export function createEmptyObject(input: {
+  id?: string;
+  name: string;
+  origin?: Vec3;
+  emptyDisplay?: EmptyDisplayType;
+  emptySize?: number;
+  emptyRotation?: Vec3;
+  emptyScale?: Vec3;
+  color?: string;
+  visible?: boolean;
+  groupId?: string;
+  collectionId?: string;
+  parentId?: string;
+  parentArmatureId?: string;
+  parentBoneId?: string;
+  ikLink?: EmptyIKLink;
+}): SceneObject {
+  const origin: Vec3 = input.origin ? ([...input.origin] as Vec3) : [0, 0, 0];
+  const color = input.color ?? '#f59e0b';
+  return {
+    id: input.id ?? createUniqueId('empty'),
+    name: input.name,
+    objectType: 'empty',
+    emptyDisplay: input.emptyDisplay ?? 'axes',
+    emptySize: input.emptySize ?? 0.35,
+    emptyRotation: input.emptyRotation ? ([...input.emptyRotation] as Vec3) : [0, 0, 0],
+    emptyScale: input.emptyScale ? ([...input.emptyScale] as Vec3) : [1, 1, 1],
+    ...(input.ikLink ? { ikLink: { ...input.ikLink } } : {}),
+    mesh: { vertices: [], faces: [], nextVertId: 0, nextFaceId: 0 },
+    origin,
+    color,
+    roughness: 0.5,
+    metalness: 0,
+    opacity: 1,
+    mirror: createDefaultMirrorConfig(),
+    smoothShading: false,
+    visible: input.visible ?? true,
+    ...(input.groupId ? { groupId: input.groupId } : {}),
+    ...(input.collectionId ? { collectionId: input.collectionId } : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+    ...(input.parentArmatureId ? { parentArmatureId: input.parentArmatureId } : {}),
+    ...(input.parentBoneId ? { parentBoneId: input.parentBoneId } : {}),
+  };
+}
+
+/**
+ * Ensures every IK target and pole across the given armatures is represented by a real
+ * Empty SceneObject instead of an unknown handle inside the armature bone object.
+ * Also optionally bundles newly linked armature + its IK Empties into an ObjectGroup.
+ */
+export function ensureIKControllerEmpties(
+  armatures: ArmatureData[],
+  objects: SceneObject[],
+  groups: ObjectGroup[],
+  options?: { createGroupIfMissing?: boolean; preferGroupNameByArmId?: Record<string, string>; bindObjectIdByArmId?: Record<string, string> }
+): {
+  armatures: ArmatureData[];
+  objects: SceneObject[];
+  groups: ObjectGroup[];
+  changed: boolean;
+} {
+  let changed = false;
+  const nextObjects = [...objects];
+  const nextGroups = [...groups];
+  const objById = new Map(nextObjects.map((o) => [o.id, o]));
+  const groupIds = new Set(nextGroups.map((g) => g.id));
+
+  const findEmptyForIK = (armId: string, ikId: string, role: 'target' | 'pole', preferredId?: string | null) => {
+    if (preferredId) {
+      const hit = objById.get(preferredId);
+      if (hit && isEmptyObject(hit)) return hit;
+    }
+    return nextObjects.find(
+      (o) =>
+        isEmptyObject(o) &&
+        o.ikLink?.armatureId === armId &&
+        o.ikLink?.ikId === ikId &&
+        o.ikLink?.role === role
+    );
+  };
+
+  const nextArmatures = armatures.map((arm) => {
+    if (arm.ikChains.length === 0) return arm;
+    let armChanged = false;
+    let targetGroupId = arm.groupId && groupIds.has(arm.groupId) ? arm.groupId : undefined;
+
+    if (options?.createGroupIfMissing && !targetGroupId) {
+      const gId = `grp-${arm.id}`;
+      if (!groupIds.has(gId)) {
+        const gName = options.preferGroupNameByArmId?.[arm.id] ?? `${arm.name} Group`;
+        nextGroups.push({
+          id: gId,
+          name: gName,
+          visible: true,
+          collapsed: false,
+          color: '#f59e0b',
+        });
+        groupIds.add(gId);
+        changed = true;
+      }
+      targetGroupId = gId;
+      armChanged = true;
+    }
+
+    const bindObjId = options?.bindObjectIdByArmId?.[arm.id];
+    if (bindObjId && targetGroupId) {
+      const idx = nextObjects.findIndex((o) => o.id === bindObjId);
+      if (idx >= 0 && !nextObjects[idx].groupId) {
+        nextObjects[idx] = { ...nextObjects[idx], groupId: targetGroupId };
+        objById.set(bindObjId, nextObjects[idx]);
+        changed = true;
+      }
+    }
+
+    const rootBoneId =
+      arm.bones.find((b) => !b.parentId)?.id ?? arm.bones[0]?.id;
+
+    const nextChains = arm.ikChains.map((ik) => {
+      let targetObj = findEmptyForIK(arm.id, ik.id, 'target', ik.targetObjectId);
+      if (!targetObj) {
+        const newTarget = createEmptyObject({
+          id: `empty-ik-t-${arm.id}-${ik.id}`,
+          name: `IK Target · ${ik.name}`,
+          origin: [...ik.targetPos] as Vec3,
+          emptyDisplay: 'diamond',
+          emptySize: 0.085,
+          color: '#22d3ee',
+          groupId: targetGroupId,
+          parentArmatureId: arm.id,
+          parentBoneId: rootBoneId,
+          ikLink: { armatureId: arm.id, ikId: ik.id, role: 'target' },
+        });
+        nextObjects.push(newTarget);
+        objById.set(newTarget.id, newTarget);
+        targetObj = newTarget;
+        armChanged = true;
+        changed = true;
+      } else if (
+        (targetGroupId && !targetObj.groupId) ||
+        targetObj.parentArmatureId !== arm.id ||
+        (rootBoneId && !targetObj.parentBoneId)
+      ) {
+        const idx = nextObjects.findIndex((o) => o.id === targetObj!.id);
+        if (idx >= 0) {
+          nextObjects[idx] = {
+            ...nextObjects[idx],
+            groupId: nextObjects[idx].groupId ?? targetGroupId,
+            parentArmatureId: arm.id,
+            parentBoneId: nextObjects[idx].parentBoneId ?? rootBoneId,
+            ikLink: { armatureId: arm.id, ikId: ik.id, role: 'target' },
+          };
+          objById.set(targetObj.id, nextObjects[idx]);
+          targetObj = nextObjects[idx];
+          changed = true;
+        }
+      }
+
+      let poleObj = ik.polePos
+        ? findEmptyForIK(arm.id, ik.id, 'pole', ik.poleObjectId)
+        : undefined;
+      if (ik.polePos && !poleObj) {
+        const newPole = createEmptyObject({
+          id: `empty-ik-p-${arm.id}-${ik.id}`,
+          name: `IK Pole · ${ik.name}`,
+          origin: [...ik.polePos] as Vec3,
+          emptyDisplay: 'sphere',
+          emptySize: 0.06,
+          color: '#f472b6',
+          groupId: targetGroupId,
+          parentArmatureId: arm.id,
+          parentBoneId: rootBoneId,
+          ikLink: { armatureId: arm.id, ikId: ik.id, role: 'pole' },
+        });
+        nextObjects.push(newPole);
+        objById.set(newPole.id, newPole);
+        poleObj = newPole;
+        armChanged = true;
+        changed = true;
+      } else if (
+        poleObj &&
+        ((targetGroupId && !poleObj.groupId) ||
+          poleObj.parentArmatureId !== arm.id ||
+          (rootBoneId && !poleObj.parentBoneId))
+      ) {
+        const idx = nextObjects.findIndex((o) => o.id === poleObj!.id);
+        if (idx >= 0) {
+          nextObjects[idx] = {
+            ...nextObjects[idx],
+            groupId: nextObjects[idx].groupId ?? targetGroupId,
+            parentArmatureId: arm.id,
+            parentBoneId: nextObjects[idx].parentBoneId ?? rootBoneId,
+            ikLink: { armatureId: arm.id, ikId: ik.id, role: 'pole' },
+          };
+          objById.set(poleObj.id, nextObjects[idx]);
+          poleObj = nextObjects[idx];
+          changed = true;
+        }
+      }
+
+      const nextTargetId = targetObj.id;
+      const nextPoleId = ik.polePos ? (poleObj?.id ?? null) : null;
+      if (ik.targetObjectId !== nextTargetId || ik.poleObjectId !== nextPoleId) {
+        armChanged = true;
+        changed = true;
+        return {
+          ...ik,
+          targetObjectId: nextTargetId,
+          poleObjectId: nextPoleId,
+        };
+      }
+      return ik;
+    });
+
+    if (!armChanged) return arm;
+    return {
+      ...arm,
+      groupId: targetGroupId ?? arm.groupId,
+      ikChains: nextChains,
+    };
+  });
+
+  return {
+    armatures: changed ? nextArmatures : armatures,
+    objects: changed ? nextObjects : objects,
+    groups: changed ? nextGroups : groups,
+    changed,
+  };
+}
 
 /** Generates a collision-resistant unique ID with an optional semantic prefix. */
 export function createUniqueId(prefix = 'id'): string {
@@ -216,6 +460,9 @@ export function cloneSceneObject(
     vertexGroups: cloneVertexGroups(source.vertexGroups),
     vertexGroupCollections: cloneVertexGroupCollections(source.vertexGroupCollections),
     collectionIds: source.collectionIds ? [...source.collectionIds] : undefined,
+    ...(source.emptyRotation ? { emptyRotation: [...source.emptyRotation] as Vec3 } : {}),
+    ...(source.emptyScale ? { emptyScale: [...source.emptyScale] as Vec3 } : {}),
+    ...(source.ikLink ? { ikLink: { ...source.ikLink } } : {}),
     geometryNodesMod: source.geometryNodesMod
       ? {
           ...source.geometryNodesMod,

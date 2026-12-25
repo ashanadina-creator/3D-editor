@@ -3,6 +3,7 @@ import {
   Activity,
   Anchor,
   Bone,
+  Check,
   Crosshair,
   Eye,
   EyeOff,
@@ -39,8 +40,10 @@ interface RigPanelProps {
   onUpdateArmature: (arm: ArmatureData, commit?: boolean) => void;
   onBindArmatureToActive: (armatureId: string) => void;
   onResetPose: () => void;
+  onSetRestPose: () => void;
   onSnapIKToPose: () => void;
   onSelectRig: (sel: RigSelection) => void;
+  onSelectObject?: (id: string) => void;
   onAddChildBone: (parentBoneId: string) => void;
   onTogglePlay: () => void;
   onScrubTime: (time: number) => void;
@@ -70,8 +73,10 @@ export const RigPanel: React.FC<RigPanelProps> = ({
   onUpdateArmature,
   onBindArmatureToActive,
   onResetPose,
+  onSetRestPose,
   onSnapIKToPose,
   onSelectRig,
+  onSelectObject,
   onAddChildBone,
   onTogglePlay,
   onScrubTime,
@@ -86,39 +91,91 @@ export const RigPanel: React.FC<RigPanelProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<RigSubTab>('bones');
   const armCfg = getArmatureModifierConfig(activeObject);
+  const boundArmatureId =
+    armCfg.enabled && armCfg.armatureId && armatures.some((a) => a.id === armCfg.armatureId)
+      ? armCfg.armatureId
+      : null;
+
+  const selectedBoneRef =
+    rigSelection?.kind === 'bone'
+      ? { armatureId: rigSelection.armatureId, boneId: rigSelection.boneId }
+      : null;
+
+  // Rig Panel only exposes a rig when a bone/IK handle is selected OR the active object is bound to one.
+  const displayArmature = React.useMemo(() => {
+    if (rigSelection) {
+      return armatures.find((a) => a.id === rigSelection.armatureId) ?? activeArmature;
+    }
+    if (boundArmatureId) {
+      return armatures.find((a) => a.id === boundArmatureId);
+    }
+    return undefined;
+  }, [armatures, activeArmature, rigSelection, boundArmatureId]);
+
   const isActiveBound = Boolean(
-    activeArmature && armCfg.enabled && armCfg.armatureId === activeArmature.id
+    displayArmature && armCfg.enabled && armCfg.armatureId === displayArmature.id
   );
 
   const selectedBone =
-    activeArmature && rigSelection?.kind === 'bone' && rigSelection.armatureId === activeArmature.id
-      ? activeArmature.bones.find((b) => b.id === rigSelection.boneId)
+    displayArmature &&
+    selectedBoneRef &&
+    selectedBoneRef.armatureId === displayArmature.id
+      ? displayArmature.bones.find((b) => b.id === selectedBoneRef.boneId)
       : undefined;
 
-  const activeClip: SkeletalAnimationClip | undefined =
-    activeArmature?.animations.find((c) => c.id === activeArmature.activeAnimationId) ??
-    activeArmature?.animations[0];
+  const parentBone = selectedBone?.parentId && displayArmature
+    ? displayArmature.bones.find((b) => b.id === selectedBone.parentId)
+    : undefined;
 
-  // Build flat depth-annotated bone list for clean hierarchy indentation
+  const activeClip: SkeletalAnimationClip | undefined =
+    displayArmature?.animations.find((c) => c.id === displayArmature.activeAnimationId) ??
+    displayArmature?.animations[0];
+
+  // Build depth-annotated bone list:
+  // - When a bone is selected: show ONLY that bone and its children/descendants.
+  // - Otherwise when the active object is bound to a rig: show that bound rig's bones.
   const boneList = React.useMemo(() => {
-    if (!activeArmature) return [];
-    const byParent = new Map<string | null, typeof activeArmature.bones>();
-    const validIds = new Set(activeArmature.bones.map((b) => b.id));
-    for (const b of activeArmature.bones) {
+    if (!displayArmature) return [];
+    if (!selectedBone && !isActiveBound && rigSelection?.kind !== 'ikTarget' && rigSelection?.kind !== 'ikPole') {
+      return [];
+    }
+    const byParent = new Map<string | null, typeof displayArmature.bones>();
+    const validIds = new Set(displayArmature.bones.map((b) => b.id));
+    for (const b of displayArmature.bones) {
       const pid = b.parentId && validIds.has(b.parentId) ? b.parentId : null;
       if (!byParent.has(pid)) byParent.set(pid, []);
       byParent.get(pid)!.push(b);
     }
-    const out: { bone: (typeof activeArmature.bones)[number]; depth: number }[] = [];
-    const walk = (pid: string | null, depth: number) => {
-      for (const b of byParent.get(pid) ?? []) {
-        out.push({ bone: b, depth });
-        walk(b.id, Math.min(depth + 1, 5));
+    const out: { bone: (typeof displayArmature.bones)[number]; depth: number }[] = [];
+    const walkBone = (bone: (typeof displayArmature.bones)[number], depth: number) => {
+      out.push({ bone, depth });
+      for (const child of byParent.get(bone.id) ?? []) {
+        walkBone(child, Math.min(depth + 1, 5));
       }
     };
-    walk(null, 0);
+    if (selectedBone) {
+      walkBone(selectedBone, 0);
+    } else {
+      for (const root of byParent.get(null) ?? []) {
+        walkBone(root, 0);
+      }
+    }
     return out;
-  }, [activeArmature]);
+  }, [displayArmature, selectedBone, isActiveBound, rigSelection]);
+
+  const filteredIkConstraints = React.useMemo(() => {
+    if (!displayArmature) return [];
+    return constraints.filter((c) => {
+      if (c.kind !== 'ik' || c.ownerKind !== 'bone' || !c.ik) return false;
+      if (c.ownerId !== displayArmature.id) return false;
+      if (selectedBone) return c.ownerBoneId === selectedBone.id;
+      if (rigSelection?.kind === 'ikTarget' || rigSelection?.kind === 'ikPole') {
+        return c.id === rigSelection.ikId;
+      }
+      if (isActiveBound) return true;
+      return false;
+    });
+  }, [constraints, displayArmature, selectedBone, rigSelection, isActiveBound]);
 
   const deg = (rad: number) => Math.round((rad * 180) / Math.PI);
   const rad = (d: number) => (d * Math.PI) / 180;
@@ -154,50 +211,57 @@ export const RigPanel: React.FC<RigPanelProps> = ({
         </button>
       </div>
 
-      {armatures.length === 0 || !activeArmature ? (
-        <div className="py-5 px-4 rounded-xl bg-[#111318] border border-white/10 text-center text-xs text-slate-400 space-y-1">
-          <div className="text-slate-200 font-semibold">Belum ada Armature / Rig di scene.</div>
+      {armatures.length === 0 || !displayArmature ? (
+        <div className="py-5 px-4 rounded-xl bg-[#111318] border border-white/10 text-center text-xs text-slate-400 space-y-1.5">
+          <div className="text-slate-200 font-semibold">
+            {armatures.length === 0
+              ? 'Belum ada Armature / Rig di scene.'
+              : 'Tidak ada bone terpilih atau objek yang terikat rig.'}
+          </div>
           <div>
-            Ketuk <strong className="text-amber-300">Mannequin + Rig (T-Pose)</strong> untuk mesh uji dengan IK, atau{' '}
-            <strong className="text-sky-300">Bind Humanoid ke Objek</strong> untuk memasang rig ke objek aktif.
+            {armatures.length === 0 ? (
+              <>
+                Ketuk <strong className="text-amber-300">Mannequin + Rig (T-Pose)</strong> untuk mesh uji dengan IK, atau{' '}
+                <strong className="text-sky-300">Bind Humanoid ke Objek</strong> untuk memasang rig ke objek aktif.
+              </>
+            ) : (
+              <>
+                Pilih salah satu <strong className="text-amber-300">bone di viewport</strong> atau pilih objek yang sudah terikat (bind) ke armature.
+              </>
+            )}
           </div>
         </div>
       ) : (
         <>
-          {/* Armature Switcher & Quick Controls */}
+          {/* Armature Header & Quick Controls */}
           <div className="p-2.5 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
-                {armatures.map((arm) => (
-                  <button
-                    key={arm.id}
-                    type="button"
-                    onClick={() => onSelectArmature(arm.id)}
-                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
-                      arm.id === activeArmature.id
-                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                        : 'bg-[#181c24] border-white/10 text-slate-300'
-                    }`}
-                  >
-                    {arm.name}
-                  </button>
-                ))}
+                <span className="min-h-[34px] px-3 rounded-lg text-xs font-semibold border bg-amber-500/20 border-amber-400 text-amber-200 flex items-center gap-1.5">
+                  <Bone className="w-3.5 h-3.5" />
+                  <span>{selectedBone ? selectedBone.name : displayArmature.name}</span>
+                </span>
+                {isActiveBound && activeObject && (
+                  <span className="text-[11px] px-2 py-1 rounded-md bg-sky-500/15 border border-sky-400/30 text-sky-200">
+                    Bind: {activeObject.name}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   title="Tampilkan / sembunyikan tulang"
                   onClick={() =>
-                    onUpdateArmature({ ...activeArmature, visible: !activeArmature.visible }, true)
+                    onUpdateArmature({ ...displayArmature, visible: !displayArmature.visible }, true)
                   }
                   className="min-w-[34px] min-h-[34px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center"
                 >
-                  {activeArmature.visible ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4 text-slate-500" />}
+                  {displayArmature.visible ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4 text-slate-500" />}
                 </button>
                 <button
                   type="button"
                   title="Hapus Armature"
-                  onClick={() => onDeleteArmature(activeArmature.id)}
+                  onClick={() => onDeleteArmature(displayArmature.id)}
                   className="min-w-[34px] min-h-[34px] rounded-lg bg-red-500/15 text-red-300 flex items-center justify-center"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -209,49 +273,49 @@ export const RigPanel: React.FC<RigPanelProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onUpdateArmature({ ...activeArmature, poseMode: !activeArmature.poseMode }, true)
+                  onUpdateArmature({ ...displayArmature, poseMode: !displayArmature.poseMode }, true)
                 }
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${
-                  activeArmature.poseMode
+                  displayArmature.poseMode
                     ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
                     : 'bg-[#181c24] border-white/10 text-slate-300'
                 }`}
               >
-                Pose Mode: {activeArmature.poseMode ? 'ON' : 'OFF'}
+                Pose Mode: {displayArmature.poseMode ? 'ON' : 'OFF'}
               </button>
               <button
                 type="button"
                 onClick={() =>
-                  onUpdateArmature({ ...activeArmature, xRay: !activeArmature.xRay }, true)
+                  onUpdateArmature({ ...displayArmature, xRay: !displayArmature.xRay }, true)
                 }
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${
-                  activeArmature.xRay
+                  displayArmature.xRay
                     ? 'bg-sky-500/20 border-sky-400 text-sky-200'
                     : 'bg-[#181c24] border-white/10 text-slate-300'
                 }`}
               >
-                X-Ray: {activeArmature.xRay ? 'ON' : 'OFF'}
+                X-Ray: {displayArmature.xRay ? 'ON' : 'OFF'}
               </button>
               <button
                 type="button"
                 onClick={() =>
                   onUpdateArmature(
-                    { ...activeArmature, showWeights: !activeArmature.showWeights },
+                    { ...displayArmature, showWeights: !displayArmature.showWeights },
                     true
                   )
                 }
                 className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold border ${
-                  activeArmature.showWeights
+                  displayArmature.showWeights
                     ? 'bg-violet-500/25 border-violet-400 text-violet-200'
                     : 'bg-[#181c24] border-white/10 text-slate-300'
                 }`}
               >
-                Weight Map: {activeArmature.showWeights ? 'ON' : 'OFF'}
+                Weight Map: {displayArmature.showWeights ? 'ON' : 'OFF'}
               </button>
               {activeObject && (
                 <button
                   type="button"
-                  onClick={() => onBindArmatureToActive(activeArmature.id)}
+                  onClick={() => onBindArmatureToActive(displayArmature.id)}
                   className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
                     isActiveBound
                       ? 'bg-amber-500/20 border-amber-400 text-amber-200'
@@ -266,9 +330,19 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                 type="button"
                 onClick={onResetPose}
                 className="min-h-[36px] px-2.5 rounded-lg bg-[#181c24] border border-white/10 text-xs text-slate-200 flex items-center gap-1"
+                title="Kembalikan tulang ke Rest Pose"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>T-Pose</span>
+                <span>Rest Pose</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSetRestPose}
+                className="min-h-[36px] px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-xs font-semibold text-emerald-200 flex items-center gap-1"
+                title="Jadikan pose saat ini sebagai Rest Pose baru"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Set Rest Pose</span>
               </button>
               <button
                 type="button"
@@ -290,9 +364,9 @@ export const RigPanel: React.FC<RigPanelProps> = ({
             fullWidth
             surfaceClassName="bg-[#111318]"
             items={[
-              { id: 'bones', label: 'Bones', badge: activeArmature.bones.length, icon: <Bone className="w-3.5 h-3.5" /> },
-              { id: 'ik', label: 'IK', badge: activeArmature.ikChains.filter((c) => c.enabled).length, icon: <Crosshair className="w-3.5 h-3.5" /> },
-              { id: 'anim', label: 'Anim', badge: activeArmature.animations.length, icon: <Activity className="w-3.5 h-3.5" /> },
+              { id: 'bones', label: 'Bones', badge: boneList.length, icon: <Bone className="w-3.5 h-3.5" /> },
+              { id: 'ik', label: 'IK', badge: filteredIkConstraints.filter((c) => c.enabled).length, icon: <Crosshair className="w-3.5 h-3.5" /> },
+              { id: 'anim', label: 'Anim', badge: displayArmature.animations.length, icon: <Activity className="w-3.5 h-3.5" /> },
             ]}
           >
 
@@ -300,49 +374,73 @@ export const RigPanel: React.FC<RigPanelProps> = ({
           {subTab === 'bones' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <div className="p-2 rounded-xl bg-[#111318] border border-white/10 max-h-[190px] overflow-y-auto space-y-1">
-                {boneList.map(({ bone, depth }) => {
-                  const isSel =
-                    rigSelection?.kind === 'bone' &&
-                    rigSelection.armatureId === activeArmature.id &&
-                    rigSelection.boneId === bone.id;
-                  return (
-                    <button
-                      key={bone.id}
-                      type="button"
-                      onClick={() =>
-                        onSelectRig({
-                          kind: 'bone',
-                          armatureId: activeArmature.id,
-                          boneId: bone.id,
-                        })
-                      }
-                      style={{ paddingLeft: `${10 + depth * 12}px` }}
-                      className={`w-full min-h-[34px] pr-2.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors ${
-                        isSel
-                          ? 'bg-amber-500/20 text-amber-200 font-semibold border border-amber-400/50'
-                          : 'text-slate-300 hover:bg-white/5'
-                      }`}
-                    >
-                      <span className="truncate">{bone.name}</span>
-                      {bone.side && bone.side !== 'center' && (
-                        <span className="text-[10px] opacity-60 uppercase">{bone.side[0]}</span>
-                      )}
-                    </button>
-                  );
-                })}
+                {boneList.length === 0 ? (
+                  <p className="text-xs text-slate-400 p-2">
+                    Pilih bone di viewport atau bind objek ke rig untuk melihat hierarki bone.
+                  </p>
+                ) : (
+                  boneList.map(({ bone, depth }) => {
+                    const isSel =
+                      rigSelection?.kind === 'bone' &&
+                      rigSelection.armatureId === displayArmature.id &&
+                      rigSelection.boneId === bone.id;
+                    return (
+                      <button
+                        key={bone.id}
+                        type="button"
+                        onClick={() =>
+                          onSelectRig({
+                            kind: 'bone',
+                            armatureId: displayArmature.id,
+                            boneId: bone.id,
+                          })
+                        }
+                        style={{ paddingLeft: `${10 + depth * 12}px` }}
+                        className={`w-full min-h-[34px] pr-2.5 rounded-lg text-left text-xs flex items-center justify-between transition-colors ${
+                          isSel
+                            ? 'bg-amber-500/20 text-amber-200 font-semibold border border-amber-400/50'
+                            : 'text-slate-300 hover:bg-white/5'
+                        }`}
+                      >
+                        <span className="truncate">{bone.name}</span>
+                        {bone.side && bone.side !== 'center' && (
+                          <span className="text-[10px] opacity-60 uppercase">{bone.side[0]}</span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
 
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 {!selectedBone ? (
                   <p className="text-xs text-slate-400">
-                    Ketuk salah satu tulang di daftar atau langsung di viewport 3D untuk memutar dengan gizmo atau slider.
+                    Ketuk salah satu tulang di daftar atau langsung di viewport 3D untuk mengedit bentuk atau memutar bone.
                   </p>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-amber-200 truncate">
-                        {selectedBone.name}
-                      </span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold text-amber-200 truncate">
+                          {selectedBone.name}
+                        </span>
+                        {parentBone && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectRig({
+                                kind: 'bone',
+                                armatureId: displayArmature.id,
+                                boneId: parentBone.id,
+                              })
+                            }
+                            className="min-h-[24px] px-1.5 rounded bg-[#181c24] border border-white/10 text-[10px] text-slate-300 hover:text-amber-200"
+                            title={`Pilih parent: ${parentBone.name}`}
+                          >
+                            ↑ {parentBone.name}
+                          </button>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
@@ -357,8 +455,8 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                           onClick={() => {
                             onUpdateArmature(
                               {
-                                ...activeArmature,
-                                bones: activeArmature.bones.map((b) =>
+                                ...displayArmature,
+                                bones: displayArmature.bones.map((b) =>
                                   b.id === selectedBone.id
                                     ? { ...b, poseRotation: [0, 0, 0], posePosition: [0, 0, 0] }
                                     : b
@@ -392,15 +490,15 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                               nextRot[idx] = rad(parseFloat(e.target.value));
                               onUpdateArmature(
                                 {
-                                  ...activeArmature,
-                                  bones: activeArmature.bones.map((b) =>
+                                  ...displayArmature,
+                                  bones: displayArmature.bones.map((b) =>
                                     b.id === selectedBone.id ? { ...b, poseRotation: nextRot } : b
                                   ),
                                 },
                                 false
                               );
                             }}
-                            onPointerUp={() => onUpdateArmature(activeArmature, true)}
+                            onPointerUp={() => onUpdateArmature(displayArmature, true)}
                             className="touch-slider flex-1"
                           />
                           <span className="w-10 text-right font-mono-num">{valDeg}°</span>
@@ -431,23 +529,16 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                 )}
               </div>
               {(() => {
-                const ikConstraints = constraints.filter(
-                  (c) =>
-                    c.kind === 'ik' &&
-                    c.ownerKind === 'bone' &&
-                    c.ownerId === activeArmature.id &&
-                    c.ik
-                );
-                if (ikConstraints.length > 0 && onUpdateConstraint) {
-                  return ikConstraints.map((c) => {
+                if (filteredIkConstraints.length > 0 && onUpdateConstraint) {
+                  return filteredIkConstraints.map((c) => {
                     const ik = c.ik!;
                     const targetSel =
                       rigSelection?.kind === 'ikTarget' &&
-                      rigSelection.armatureId === activeArmature.id &&
+                      rigSelection.armatureId === displayArmature.id &&
                       rigSelection.ikId === c.id;
                     const poleSel =
                       rigSelection?.kind === 'ikPole' &&
-                      rigSelection.armatureId === activeArmature.id &&
+                      rigSelection.armatureId === displayArmature.id &&
                       rigSelection.ikId === c.id;
                     return (
                       <div
@@ -459,38 +550,48 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() =>
-                                onSelectRig({
-                                  kind: 'ikTarget',
-                                  armatureId: activeArmature.id,
-                                  ikId: c.id,
-                                })
-                              }
+                              onClick={() => {
+                                const emptyId = ik.targetObjectId ?? c.targetObjectId;
+                                if (emptyId && onSelectObject) {
+                                  onSelectObject(emptyId);
+                                } else {
+                                  onSelectRig({
+                                    kind: 'ikTarget',
+                                    armatureId: displayArmature.id,
+                                    ikId: c.id,
+                                  });
+                                }
+                              }}
                               className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
                                 targetSel
                                   ? 'bg-amber-500 text-slate-950 border-amber-400'
                                   : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200'
                               }`}
                             >
-                              Target
+                              {ik.targetObjectId ? 'Target Empty' : 'Target'}
                             </button>
                             {ik.polePos && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onSelectRig({
-                                    kind: 'ikPole',
-                                    armatureId: activeArmature.id,
-                                    ikId: c.id,
-                                  })
-                                }
+                                onClick={() => {
+                                  const poleEmptyId = ik.poleObjectId;
+                                  if (poleEmptyId && onSelectObject) {
+                                    onSelectObject(poleEmptyId);
+                                  } else {
+                                    onSelectRig({
+                                      kind: 'ikPole',
+                                      armatureId: displayArmature.id,
+                                      ikId: c.id,
+                                    });
+                                  }
+                                }}
                                 className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
                                   poleSel
                                     ? 'bg-amber-500 text-slate-950 border-amber-400'
                                     : 'bg-pink-500/15 border-pink-400/40 text-pink-200'
                                 }`}
                               >
-                                Pole
+                                {ik.poleObjectId ? 'Pole Empty' : 'Pole'}
                               </button>
                             )}
                             <button
@@ -579,7 +680,7 @@ export const RigPanel: React.FC<RigPanelProps> = ({
               </div>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {activeArmature.animations.map((clip) => (
+                  {displayArmature.animations.map((clip) => (
                     <button
                       key={clip.id}
                       type="button"
@@ -681,8 +782,8 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                         onClick={() =>
                           onUpdateArmature(
                             {
-                              ...activeArmature,
-                              animations: activeArmature.animations.map((c) =>
+                              ...displayArmature,
+                              animations: displayArmature.animations.map((c) =>
                                 c.id === activeClip.id ? { ...c, loop: !c.loop } : c
                               ),
                             },
@@ -702,8 +803,8 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                         onClick={() =>
                           onUpdateArmature(
                             {
-                              ...activeArmature,
-                              animations: activeArmature.animations.map((c) =>
+                              ...displayArmature,
+                              animations: displayArmature.animations.map((c) =>
                                 c.id === activeClip.id
                                   ? {
                                       ...c,

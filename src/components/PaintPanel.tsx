@@ -3,15 +3,18 @@ import { ColorPicker } from './ColorPicker';
 import {
   Brush,
   Download,
+  Droplet,
   Copy,
   Clipboard,
   Eraser,
+  Fingerprint,
   Grid,
   ImagePlus,
   Info,
   Layers,
   Lasso,
   Plus,
+  Redo2,
   Trash2,
   Eye,
   EyeOff,
@@ -22,6 +25,7 @@ import {
   Pipette,
   RotateCcw,
   Sparkles,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -37,6 +41,8 @@ interface PaintPanelProps {
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
   onAutoUnwrap: () => void;
   onCommitTexture: (objectId: string, dataUrl: string, imageBlockId?: string) => void;
+  onSyncImageBlockData?: (imageBlockId: string, dataUrl: string) => void;
+  onCreateImageDatablockForObject?: (objectId: string, block: { id: string; name: string; dataUrl: string }) => void;
   onResetTexture: (objectId: string) => void;
   onDownloadTexture: () => void;
 }
@@ -85,16 +91,36 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onUpdatePaintSettings,
   onAutoUnwrap,
   onCommitTexture,
+  onSyncImageBlockData,
+  onCreateImageDatablockForObject,
   onResetTexture,
   onDownloadTexture,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
+  const [openTabs, setOpenTabs] = useState<Array<{
+    id: string;
+    name: string;
+    layers: { id: string; name: string; dataUrl: string; visible: boolean; opacity: number }[];
+    selectedLayerId: string;
+  }>>([]);
   const [paintSwatches, setPaintSwatches] = useState<string[]>(PAINT_SWATCHES);
+  const [selectedSwatchIndex, setSelectedSwatchIndex] = useState<number>(() => {
+    const idx = PAINT_SWATCHES.findIndex(hex => hex.toLowerCase() === paintSettings.color.toLowerCase());
+    return idx >= 0 ? idx : 0;
+  });
+  const [pickerPreview, setPickerPreview] = useState<{ color: string; x: number; y: number } | null>(null);
+  const pickerDragRef = useRef<{ pointerId: number; color: string | null } | null>(null);
+  const pickerSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [toolSettingsOpen, setToolSettingsOpen] = useState(false);
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move'>('brush');
+  const [smearGroupTool, setSmearGroupTool] = useState<'smear' | 'blur'>('smear');
+  const [smearPickerOpen, setSmearPickerOpen] = useState(false);
+  const [smearStrength, setSmearStrength] = useState(72);
+  const [blurStrength, setBlurStrength] = useState(65);
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   const [brushHardness, setBrushHardness] = useState(85);
   const [brushFlow, setBrushFlow] = useState(100);
   const [brushSpacing, setBrushSpacing] = useState(18);
@@ -120,15 +146,72 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   // Touch drawing is delayed briefly so a second finger can claim the gesture
   // for viewport navigation before the brush has a chance to mark the texture.
   const touchGestureLockedRef = useRef(false);
-  const pendingTouchRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const pendingTouchRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    started: boolean;
+    queued: Array<{ x: number; y: number }>;
+  } | null>(null);
   const touchDrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const strokeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localStorageSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveSeqRef = useRef(0);
+  const isLayerDirtyRef = useRef(false);
+  const lastCommittedDataUrlRef = useRef<string | null>(null);
+  const layerRevMapRef = useRef<Map<string, number>>(new Map());
+  const dataUrlRevCacheRef = useRef<Map<string, { url: string; rev: number }>>(new Map());
+  const saveActiveLayerRef = useRef<(immediate?: boolean) => void>(() => {});
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
   });
   const paintCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokePreviewRef = useRef<HTMLCanvasElement | null>(null);
+  const paintCtxRef = useRef<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>({ canvas: null, ctx: null });
+  const previewCtxRef = useRef<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>({ canvas: null, ctx: null });
+  const eraserBackupRef = useRef<HTMLCanvasElement | null>(null);
+  const eraserBackupDirtyRef = useRef(true);
+  // In-memory-only paint undo/redo stack (cleared automatically on program restart)
+  const paintHistoryRef = useRef<Array<{ layerId: string; x: number; y: number; w: number; h: number; before: ImageData; after: ImageData }>>([]);
+  const paintHistoryIndexRef = useRef(-1);
+  const undoSnapshotRef = useRef<HTMLCanvasElement | null>(null);
+  const undoSnapshotDirtyRef = useRef(true);
+  const pendingHistoryPatchRef = useRef<{ entry: { layerId: string; x: number; y: number; w: number; h: number; before: ImageData; after: ImageData }; mode: 'undo' | 'redo' } | null>(null);
+  const undoRedoActionRef = useRef<{ undo: () => void; redo: () => void }>({ undo: () => {}, redo: () => {} });
+  // Reusable offscreen buffers for smear & blur brushes
+  const effectMaskRef = useRef<{ dim: number; canvas: HTMLCanvasElement } | null>(null);
+  const effectPatchRef = useRef<HTMLCanvasElement | null>(null);
+  const smearCarryRef = useRef<HTMLCanvasElement | null>(null);
+  const blurTempRef = useRef<HTMLCanvasElement | null>(null);
+  const brushStampRef = useRef<{ key: string; canvas: HTMLCanvasElement; half: number } | null>(null);
+  const canvasRectRef = useRef<{ left: number; top: number; width: number; height: number; canvasW: number; canvasH: number } | null>(null);
+  const strokeDirtyRef = useRef<{ active: boolean; minX: number; minY: number; maxX: number; maxY: number }>({
+    active: false, minX: 0, minY: 0, maxX: 0, maxY: 0,
+  });
+  const strokeModeRef = useRef<{
+    target: 'direct' | 'buffered' | 'eraser' | 'smear' | 'blur';
+    blend: GlobalCompositeOperation;
+    opacity: number;
+    flowAlpha: number;
+    radius: number;
+    spacing: number;
+    distRemainder: number;
+    hasClip: boolean;
+    ctxSaved: boolean;
+  }>({
+    target: 'buffered',
+    blend: 'source-over',
+    opacity: 1,
+    flowAlpha: 1,
+    radius: 10,
+    spacing: 2,
+    distRemainder: 0,
+    hasClip: false,
+    ctxSaved: false,
+  });
   const canvasReadyRef = useRef(false);
   const canvasRenderVersionRef = useRef(0);
   const layersBelowRef = useRef<HTMLCanvasElement | null>(null);
@@ -143,7 +226,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const uvReady = activeObject ? hasValidUVs(activeObject.mesh) : false;
 
   useEffect(() => {
-    const existing = objects.filter(object => !!object.textureDataUrl);
+    canvasRectRef.current = null;
+  }, [view, editorOpen]);
+
+  useEffect(() => {
+    const existing = objects.filter(object => {
+      if (!object.textureDataUrl) return false;
+      if (editorOpen && object.id === activeObject?.id && object.textureDataUrl === lastCommittedDataUrlRef.current) return false;
+      return true;
+    });
     if (!existing.length) return;
     setImageBlocks(current => {
       let changed = false;
@@ -163,18 +254,33 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       });
       return changed ? next : current;
     });
-  }, [objects]);
+  }, [objects, editorOpen, activeObject?.id]);
 
   useEffect(() => {
     if (!editorOpen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'Space' && !(event.target instanceof HTMLInputElement)) {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.code === 'Space') {
         spacePressedRef.current = true;
         event.preventDefault();
       }
-      if (event.key === 'Escape') setEditorOpen(false);
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) undoRedoActionRef.current.redo();
+        else undoRedoActionRef.current.undo();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        undoRedoActionRef.current.redo();
+        return;
+      }
+      if (event.key === 'Escape') {
+        if (isLayerDirtyRef.current) saveActiveLayerRef.current(true);
+        setEditorOpen(false);
+      }
     };
     const handleKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space') spacePressedRef.current = false;
@@ -191,57 +297,145 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     };
   }, [editorOpen]);
 
-  useEffect(() => {
-    if (!activeObject) return;
-    const linkedImage = getSurfaceColorImageNode(activeObject);
-    const initial = linkedImage?.imageDataUrl || '';
+  const loadLayersFromStorage = (storageKey: string, fallbackUrl: string, legacyKey?: string) => {
     let stored: typeof layers = [];
     try {
-      const raw = localStorage.getItem('uv-editor-layers-' + activeObject.id);
+      const raw = localStorage.getItem('uv-editor-layers-' + storageKey) ||
+        (legacyKey ? localStorage.getItem('uv-editor-layers-' + legacyKey) : null);
       if (raw) stored = JSON.parse(raw);
     } catch { stored = []; }
     const valid = stored.length > 0 && stored.every(item => typeof item.id === 'string' && typeof item.dataUrl === 'string');
-    const initialLayers = initial
-      ? (valid ? stored : [{ id: 'base', name: 'Base', dataUrl: initial, visible: true, opacity: 1 }])
-      : [];
-    setLayers(initialLayers); setLayersObjectId(activeObject.id);
-    setSelectedLayerId(initialLayers[0]?.id ?? ''); setSelectedImageBlockId(
-      imageBlocks.find(block => block.dataUrl === initial)?.id ?? null
-    ); setSelection([]);
+    return fallbackUrl
+      ? (valid ? stored : [{ id: 'base', name: 'Base', dataUrl: fallbackUrl, visible: true, opacity: 1 }])
+      : (valid ? stored : []);
+  };
+
+  const getLinkedBlockInfo = (obj: SceneObject | undefined) => {
+    if (!obj) return { blockId: null as string | null, dataUrl: '', name: '' };
+    const linkedNode = getSurfaceColorImageNode(obj);
+    const dataUrl = linkedNode?.imageDataUrl || '';
+    if (!dataUrl && !linkedNode?.imageBlockId) {
+      return { blockId: null as string | null, dataUrl: '', name: '' };
+    }
+    const blockId = linkedNode?.imageBlockId ||
+      imageBlocks.find(b => b.dataUrl === dataUrl)?.id ||
+      ('image-' + obj.id);
+    const name = linkedNode?.imageName ||
+      imageBlocks.find(b => b.id === blockId)?.name ||
+      (obj.name + ' Image');
+    const resolvedUrl = dataUrl || imageBlocks.find(b => b.id === blockId)?.dataUrl || '';
+    return { blockId, dataUrl: resolvedUrl, name };
+  };
+
+  const isBlockLinkedToActiveObject = (blockId: string | null) => {
+    if (!blockId || !activeObject) return false;
+    const info = getLinkedBlockInfo(activeObject);
+    if (info.blockId === blockId) return true;
+    return (activeObject.materialNodes ?? []).some(
+      node => node.type === 'imageTexture' && node.imageBlockId === blockId
+    );
+  };
+
+  const lastInitLinkedRef = useRef<{ objectId: string | null; blockId: string | null }>({ objectId: null, blockId: null });
+
+  useEffect(() => {
+    if (!activeObject) return;
+    const info = getLinkedBlockInfo(activeObject);
+    if (info.blockId && info.dataUrl) {
+      const initialLayers = loadLayersFromStorage(info.blockId, info.dataUrl, activeObject.id);
+      const initialSelected = initialLayers[0]?.id ?? '';
+      setOpenTabs(current => {
+        const existing = current.find(tab => tab.id === info.blockId);
+        if (existing) return current;
+        return [...current, { id: info.blockId!, name: info.name, layers: initialLayers, selectedLayerId: initialSelected }];
+      });
+      setLayers(initialLayers);
+      setLayersObjectId(info.blockId);
+      setSelectedLayerId(initialSelected);
+      setSelectedImageBlockId(info.blockId);
+      lastInitLinkedRef.current = { objectId: activeObject.id, blockId: info.blockId };
+    } else {
+      // Keep any other datablock tabs the user explicitly opened; otherwise clear workspace.
+      lastInitLinkedRef.current = { objectId: activeObject.id, blockId: null };
+      setOpenTabs(current => {
+        if (current.length > 0) return current;
+        setLayers([]);
+        setLayersObjectId(null);
+        setSelectedLayerId('');
+        setSelectedImageBlockId(null);
+        return current;
+      });
+    }
+    setSelection([]);
     setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
   }, [activeObject?.id, editorOpen]);
 
   useEffect(() => {
-    if (!activeObject || layersObjectId !== activeObject.id || layers.length === 0) return;
-    try { localStorage.setItem('uv-editor-layers-' + activeObject.id, JSON.stringify(layers)); } catch { /* storage quota */ }
-  }, [layers, layersObjectId, activeObject?.id]);
+    const activeTabKey = selectedImageBlockId || layersObjectId;
+    if (!activeTabKey || layersObjectId !== activeTabKey || layers.length === 0) return;
+    const key = 'uv-editor-layers-' + activeTabKey;
+    const snapshot = layers;
+    setOpenTabs(current => {
+      const idx = current.findIndex(tab => tab.id === activeTabKey);
+      if (idx < 0) return current;
+      if (current[idx].layers === snapshot && current[idx].selectedLayerId === selectedLayerId) return current;
+      return current.map((tab, i) => i === idx ? { ...tab, layers: snapshot, selectedLayerId } : tab);
+    });
+    if (localStorageSaveTimerRef.current) clearTimeout(localStorageSaveTimerRef.current);
+    localStorageSaveTimerRef.current = setTimeout(() => {
+      localStorageSaveTimerRef.current = null;
+      if (drawingRef.current.active) return;
+      try { localStorage.setItem(key, JSON.stringify(snapshot)); } catch { /* storage quota */ }
+    }, 1000);
+    return () => {
+      if (localStorageSaveTimerRef.current) {
+        clearTimeout(localStorageSaveTimerRef.current);
+        localStorageSaveTimerRef.current = null;
+      }
+    };
+  }, [layers, layersObjectId, selectedImageBlockId, selectedLayerId]);
 
   const selectedLayer = layers.find(item => item.id === selectedLayerId);
   // A brush stroke is already drawn directly onto the active canvas. Skip the
   // image reload caused by persisting that stroke, otherwise the canvas flashes
   // while the data URL is decoded again.
-  const skipNextActiveCanvasRenderRef = useRef(false);
+  const skipNextActiveCanvasRenderRef = useRef<string | null>(null);
   useEffect(() => {
-    const linkedNode = getSurfaceColorImageNode(activeObject);
-    if (!linkedNode?.imageBlockId || !imageBlocks.some(block => block.id === linkedNode.imageBlockId)) return;
-    if (!linkedNode?.imageBlockId || linkedNode.imageBlockId === selectedImageBlockId) return;
-    const block = imageBlocks.find(item => item.id === linkedNode.imageBlockId);
+    const info = getLinkedBlockInfo(activeObject);
+    if (!activeObject || !info.blockId) return;
+    // Only auto-open/switch when the active object's linked image block genuinely
+    // changed externally — never hijack back when user picks another datablock tab.
+    if (
+      lastInitLinkedRef.current.objectId === activeObject.id &&
+      lastInitLinkedRef.current.blockId === info.blockId
+    ) return;
+    const block = imageBlocks.find(item => item.id === info.blockId);
     if (!block) return;
+    lastInitLinkedRef.current = { objectId: activeObject.id, blockId: block.id };
+    const existingLayers = loadLayersFromStorage(block.id, block.dataUrl, activeObject.id);
+    const firstLayerId = existingLayers[0]?.id ?? 'base';
+    setOpenTabs(current => current.some(t => t.id === block.id)
+      ? current
+      : [...current, { id: block.id, name: block.name, layers: existingLayers, selectedLayerId: firstLayerId }]);
     setSelectedImageBlockId(block.id);
-    setLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }]);
-    setLayersObjectId(activeObject?.id ?? null);
-    setSelectedLayerId('base');
-  }, [activeObject?.id, activeObject?.materialNodes, imageBlocks, selectedImageBlockId]);
+    setLayers(existingLayers);
+    setLayersObjectId(block.id);
+    setSelectedLayerId(firstLayerId);
+  }, [activeObject?.id, activeObject?.materialNodes, imageBlocks]);
   useEffect(() => {
-    if (skipNextActiveCanvasRenderRef.current) {
-      skipNextActiveCanvasRenderRef.current = false;
+    if (skipNextActiveCanvasRenderRef.current && skipNextActiveCanvasRenderRef.current === selectedLayerId) {
+      skipNextActiveCanvasRenderRef.current = null;
       return;
     }
+    skipNextActiveCanvasRenderRef.current = null;
     const canvas = paintCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
     const renderVersion = ++canvasRenderVersionRef.current;
     canvasReadyRef.current = false;
+    eraserBackupDirtyRef.current = true;
+    undoSnapshotDirtyRef.current = true;
+    isLayerDirtyRef.current = false;
     ctx.clearRect(0, 0, 1024, 1024);
     if (!selectedLayer || !selectedLayer.visible) {
       canvasReadyRef.current = true;
@@ -252,6 +446,16 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       if (renderVersion !== canvasRenderVersionRef.current) return;
       ctx.clearRect(0, 0, 1024, 1024);
       ctx.drawImage(img, 0, 0, 1024, 1024);
+      const pending = pendingHistoryPatchRef.current;
+      if (pending && pending.entry.layerId === selectedLayerId) {
+        const patch = pending.mode === 'undo' ? pending.entry.before : pending.entry.after;
+        ctx.putImageData(patch, pending.entry.x, pending.entry.y);
+        pendingHistoryPatchRef.current = null;
+        isLayerDirtyRef.current = true;
+        scheduleActiveLayerSave();
+      }
+      eraserBackupDirtyRef.current = true;
+      undoSnapshotDirtyRef.current = true;
       canvasReadyRef.current = true;
     };
     img.onerror = () => {
@@ -262,10 +466,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const layerStackRenderVersionRef = useRef({ below: 0, above: 0 });
   const selectedLayerIndex = layers.findIndex(item => item.id === selectedLayerId);
-  const surroundingLayerSignature = JSON.stringify(
-    layers.filter((_, index) => index !== selectedLayerIndex)
-      .map(layer => [layer.id, layer.dataUrl, layer.visible, layer.opacity])
-  );
+  const getDataUrlRev = (layerId: string, url: string) => {
+    const cached = dataUrlRevCacheRef.current.get(layerId);
+    if (cached && cached.url === url) return cached.rev;
+    const nextRev = (layerRevMapRef.current.get(layerId) ?? 0) + 1;
+    layerRevMapRef.current.set(layerId, nextRev);
+    dataUrlRevCacheRef.current.set(layerId, { url, rev: nextRev });
+    return nextRev;
+  };
+  let surroundingLayerSignature = '';
+  for (let i = 0; i < layers.length; i++) {
+    if (i === selectedLayerIndex) continue;
+    const layer = layers[i];
+    surroundingLayerSignature += `${layer.id}:${getDataUrlRev(layer.id, layer.dataUrl)}:${layer.visible ? 1 : 0}:${layer.opacity}|`;
+  }
   useEffect(() => {
     const below = layersBelowRef.current, above = layersAboveRef.current;
     if (!below || !above) return;
@@ -298,10 +512,91 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     drawStack(above, index < 0 ? [] : layers.slice(index + 1), 'above');
   }, [surroundingLayerSignature, selectedLayerIndex, selectedLayerId, editorOpen]);
 
-  const commitLayers = (next: typeof layers, imageBlockId?: string) => {
+  const switchToTab = (tabId: string, newTab?: { id: string; name: string; layers: typeof layers; selectedLayerId: string }) => {
+    if (isLayerDirtyRef.current) saveActiveLayer(true);
+    const outgoingId = selectedImageBlockId;
+    if (outgoingId && outgoingId !== tabId) {
+      setOpenTabs(current => current.map(tab => tab.id === outgoingId ? { ...tab, layers, selectedLayerId } : tab));
+    }
+    const target = newTab || openTabs.find(tab => tab.id === tabId);
+    if (!target) return;
+    if (newTab) {
+      setOpenTabs(current => current.some(tab => tab.id === newTab.id)
+        ? current.map(tab => tab.id === newTab.id ? newTab : tab)
+        : [...current, newTab]);
+    }
+    cancelPendingSave();
+    isLayerDirtyRef.current = false;
+    eraserBackupDirtyRef.current = true;
+    undoSnapshotDirtyRef.current = true;
+    setSelectedImageBlockId(target.id);
+    setLayers(target.layers);
+    setLayersObjectId(target.id);
+    setSelectedLayerId(target.selectedLayerId || target.layers[0]?.id || 'base');
+    setSelection([]);
+    setWarpPoints(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
+  };
+
+  const closeTab = (tabId: string) => {
+    if (tabId === selectedImageBlockId && isLayerDirtyRef.current) {
+      saveActiveLayer(true);
+    }
+    const remaining = openTabs.filter(tab => tab.id !== tabId);
+    setOpenTabs(remaining);
+    if (selectedImageBlockId !== tabId) return;
+    if (remaining.length > 0) {
+      const nextTab = remaining[remaining.length - 1];
+      cancelPendingSave();
+      isLayerDirtyRef.current = false;
+      eraserBackupDirtyRef.current = true;
+      undoSnapshotDirtyRef.current = true;
+      setSelectedImageBlockId(nextTab.id);
+      setLayers(nextTab.layers);
+      setLayersObjectId(nextTab.id);
+      setSelectedLayerId(nextTab.selectedLayerId || nextTab.layers[0]?.id || 'base');
+      setSelection([]);
+    } else {
+      setSelectedImageBlockId(null);
+      setLayers([]);
+      setLayersObjectId(null);
+      setSelectedLayerId('');
+      setSelection([]);
+    }
+  };
+
+  const createNewImageDatablock = (customDataUrl?: string, customName?: string) => {
     if (!activeObject) return;
+    if (isLayerDirtyRef.current) saveActiveLayer(true);
+    let dataUrl = customDataUrl;
+    if (!dataUrl) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1024;
+      dataUrl = canvas.toDataURL('image/png');
+    }
+    const id = 'image-' + Date.now();
+    const baseName = customName || (activeObject.name + ' Image');
+    const name = imageBlocks.some(b => b.name === baseName)
+      ? `${baseName} ${imageBlocks.filter(b => b.name.startsWith(baseName)).length + 1}`
+      : baseName;
+    const block = { id, name, dataUrl, width: 1024, height: 1024 };
+    setImageBlocks(current => [...current, block]);
+    const initialLayers = [{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }];
+    lastInitLinkedRef.current = { objectId: activeObject.id, blockId: id };
+    lastCommittedDataUrlRef.current = dataUrl;
+    resetPaintHistory();
+    switchToTab(id, { id, name, layers: initialLayers, selectedLayerId: 'base' });
+    setActiveTool('brush');
+    // Wire new Image Texture node -> Principled BSDF [baseColor] and run Auto Unwrap.
+    onCreateImageDatablockForObject?.(activeObject.id, { id, name, dataUrl });
+  };
+
+  const commitLayers = (next: typeof layers, imageBlockId?: string) => {
+    const blockId = imageBlockId || selectedImageBlockId || (activeObject ? 'image-' + activeObject.id : null);
+    if (!blockId) return;
     setLayers(next);
-    const blockId = imageBlockId || selectedImageBlockId || 'image-' + activeObject.id;
+    setLayersObjectId(blockId);
+    setOpenTabs(current => current.map(tab => tab.id === blockId ? { ...tab, layers: next } : tab));
     const output = document.createElement('canvas');
     output.width = 1024;
     output.height = 1024;
@@ -313,13 +608,18 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const layer = visible[index++];
       if (!layer) {
         const dataUrl = output.toDataURL('image/png');
+        lastCommittedDataUrlRef.current = dataUrl;
         setImageBlocks(current => {
           const existing = current.find(item => item.id === blockId);
-          const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
+          const record = { id: blockId, name: existing?.name || ((activeObject?.name || 'Image') + ' Image'), dataUrl, width: 1024, height: 1024 };
           return existing ? current.map(item => item.id === blockId ? record : item) : [...current, record];
         });
         setSelectedImageBlockId(blockId);
-        onCommitTexture(activeObject.id, dataUrl, blockId);
+        if (activeObject && isBlockLinkedToActiveObject(blockId)) {
+          onCommitTexture(activeObject.id, dataUrl, blockId);
+        } else {
+          onSyncImageBlockData?.(blockId, dataUrl);
+        }
         return;
       }
       const img = new Image();
@@ -334,6 +634,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     };
     draw();
   };
+
   const importImageFile = (file?: File) => {
     if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
@@ -346,48 +647,103 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const width = img.width * scale, height = img.height * scale;
         ctx.drawImage(img, (1024 - width) / 2, (1024 - height) / 2, width, height);
         const dataUrl = canvas.toDataURL('image/png');
-        const id = 'image-' + Date.now();
         const name = file.name.replace(/\.[^.]+$/, '') || 'Imported Image';
-        setImageBlocks(current => [...current, { id, name, dataUrl, width: 1024, height: 1024 }]);
-        setSelectedImageBlockId(id);
-        commitLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }], id);
-        setSelectedLayerId('base'); setActiveTool('brush');
+        createNewImageDatablock(dataUrl, name);
       };
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
   };
+
   const openImageBlock = (block: {id:string;name:string;dataUrl:string;width:number;height:number}) => {
-    setSelectedImageBlockId(block.id);
-    commitLayers([{ id: 'base', name: 'Base', dataUrl: block.dataUrl, visible: true, opacity: 1 }], block.id);
-    setSelectedLayerId('base');
+    if (openTabs.some(tab => tab.id === block.id)) {
+      switchToTab(block.id);
+      setActiveTool('brush');
+      return;
+    }
+    const blockLayers = loadLayersFromStorage(block.id, block.dataUrl);
+    const firstLayerId = blockLayers[0]?.id ?? 'base';
+    resetPaintHistory();
+    switchToTab(block.id, { id: block.id, name: block.name, layers: blockLayers, selectedLayerId: firstLayerId });
     setActiveTool('brush');
   };
 
-  const saveActiveLayer = () => {
+  const applySavedDataUrl = (objectId: string, layerId: string, blockId: string, dataUrl: string, objectName: string) => {
+    lastCommittedDataUrlRef.current = dataUrl;
+    skipNextActiveCanvasRenderRef.current = layerId;
+    setLayers(current => {
+      const next = current.map(item => item.id === layerId ? { ...item, dataUrl } : item);
+      setOpenTabs(tabs => tabs.map(tab => tab.id === blockId ? { ...tab, layers: next, selectedLayerId: layerId } : tab));
+      return next;
+    });
+    setImageBlocks(current => {
+      const existing = current.find(block => block.id === blockId);
+      const record = { id: blockId, name: existing?.name || objectName + ' Image', dataUrl, width: 1024, height: 1024 };
+      return existing
+        ? current.map(block => block.id === blockId ? record : block)
+        : [...current, record];
+    });
+    setSelectedImageBlockId(blockId);
+    if (isBlockLinkedToActiveObject(blockId)) {
+      onCommitTexture(objectId, dataUrl, blockId);
+    } else {
+      onSyncImageBlockData?.(blockId, dataUrl);
+    }
+  };
+
+  const saveActiveLayer = (immediate = false) => {
     if (strokeSaveTimerRef.current) {
       clearTimeout(strokeSaveTimerRef.current);
       strokeSaveTimerRef.current = null;
     }
     const canvas = paintCanvasRef.current;
     if (!canvas || !selectedLayerId || !activeObject) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    skipNextActiveCanvasRenderRef.current = true;
-    setLayers(current => {
-      const next = current.map(item => item.id === selectedLayerId ? { ...item, dataUrl } : item);
-      return next;
-    });
-    const blockId = selectedImageBlockId || 'image-' + activeObject.id;
-    setImageBlocks(current => {
-      const existing = current.find(block => block.id === blockId);
-      const record = { id: blockId, name: existing?.name || activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
-      return existing
-        ? current.map(block => block.id === blockId ? record : block)
-        : [...current, record];
-    });
-    setSelectedImageBlockId(blockId);
-    onCommitTexture(activeObject.id, dataUrl, blockId);
+    if (!immediate && !isLayerDirtyRef.current) return;
+    const seq = ++saveSeqRef.current;
+    const objectId = activeObject.id;
+    const objectName = activeObject.name;
+    const layerId = selectedLayerId;
+    const blockId = selectedImageBlockId || 'image-' + objectId;
+    if (immediate || typeof canvas.toBlob !== 'function') {
+      isLayerDirtyRef.current = false;
+      const dataUrl = canvas.toDataURL('image/png');
+      applySavedDataUrl(objectId, layerId, blockId, dataUrl, objectName);
+      return;
+    }
+    if (drawingRef.current.active) return;
+    isLayerDirtyRef.current = false;
+    canvas.toBlob((blob) => {
+      if (!blob || seq !== saveSeqRef.current || drawingRef.current.active) {
+        if (seq === saveSeqRef.current) isLayerDirtyRef.current = true;
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (seq !== saveSeqRef.current || drawingRef.current.active) {
+          if (seq === saveSeqRef.current) isLayerDirtyRef.current = true;
+          return;
+        }
+        if (typeof reader.result === 'string') {
+          applySavedDataUrl(objectId, layerId, blockId, reader.result, objectName);
+        }
+      };
+      reader.readAsDataURL(blob);
+    }, 'image/png');
   };
+  saveActiveLayerRef.current = saveActiveLayer;
+
+  useEffect(() => {
+    if (!editorOpen && isLayerDirtyRef.current) {
+      saveActiveLayerRef.current(true);
+    }
+  }, [editorOpen]);
+
+  useEffect(() => () => {
+    if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+    if (strokeSaveTimerRef.current) clearTimeout(strokeSaveTimerRef.current);
+    if (localStorageSaveTimerRef.current) clearTimeout(localStorageSaveTimerRef.current);
+    if (isLayerDirtyRef.current) saveActiveLayerRef.current(true);
+  }, []);
 
   // Draw UV wireframe overlay on separate non-exported canvas
   useEffect(() => {
@@ -424,84 +780,692 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     return <p className="text-xs text-slate-400">Pilih objek terlebih dahulu.</p>;
   }
 
-  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = paintCanvasRef.current!;
-    const rect = canvas.getBoundingClientRect();
+  const getCachedCtx = (
+    canvas: HTMLCanvasElement | null,
+    slot: React.MutableRefObject<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>
+  ): CanvasRenderingContext2D | null => {
+    if (!canvas) return null;
+    if (slot.current.canvas === canvas && slot.current.ctx) return slot.current.ctx;
+    const ctx = canvas.getContext('2d');
+    slot.current = { canvas, ctx };
+    return ctx;
+  };
+
+  const getPaintRect = () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return null;
+    const cached = canvasRectRef.current;
+    if (cached && cached.canvasW === canvas.width && cached.canvasH === canvas.height && cached.width > 0 && cached.height > 0) {
+      return cached;
+    }
+    const r = canvas.getBoundingClientRect();
+    const next = { left: r.left, top: r.top, width: r.width || 1, height: r.height || 1, canvasW: canvas.width, canvasH: canvas.height };
+    canvasRectRef.current = next;
+    return next;
+  };
+
+  const clientToCanvas = (clientX: number, clientY: number) => {
+    const rect = getPaintRect();
+    if (!rect) return { x: 0, y: 0 };
     return {
-      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+      x: ((clientX - rect.left) / rect.width) * rect.canvasW,
+      y: ((clientY - rect.top) / rect.height) * rect.canvasH,
     };
   };
 
-  const draw2DSegment = (x0: number, y0: number, x1: number, y1: number, target: HTMLCanvasElement | null = paintCanvasRef.current) => {
-    const canvas = target;
-    if (!canvas) return;
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement> | PointerEvent) => {
+    return clientToCanvas(e.clientX, e.clientY);
+  };
+
+  const getEffectiveHardness = () => (
+    brushPreset === 'hard'
+      ? Math.max(brushHardness, 92)
+      : brushPreset === 'soft'
+        ? Math.min(brushHardness, 45)
+        : brushPreset === 'airbrush'
+          ? Math.min(brushHardness, 12)
+          : 100
+  );
+
+  const getBrushStamp = (size: number, hardness: number, color: string, isEraser: boolean) => {
+    const stampColor = isEraser ? '#000000' : color;
+    const key = `${size}|${hardness}|${brushPreset}|${stampColor}`;
+    const cached = brushStampRef.current;
+    if (cached && cached.key === key) return cached;
+    const radius = Math.max(0.5, size * 0.5);
+    const pad = 2;
+    const dim = Math.max(2, Math.ceil((radius + pad) * 2));
+    const half = dim * 0.5;
+    const stampCanvas = cached?.canvas ?? document.createElement('canvas');
+    if (stampCanvas.width !== dim || stampCanvas.height !== dim) {
+      stampCanvas.width = dim;
+      stampCanvas.height = dim;
+    }
+    const sctx = stampCanvas.getContext('2d');
+    if (sctx) {
+      sctx.clearRect(0, 0, dim, dim);
+      sctx.beginPath();
+      sctx.arc(half, half, radius, 0, Math.PI * 2);
+      if (hardness >= 99 || brushPreset === 'pencil') {
+        sctx.fillStyle = stampColor;
+      } else {
+        const gradient = sctx.createRadialGradient(half, half, radius * hardness / 100, half, half, radius);
+        gradient.addColorStop(0, stampColor);
+        gradient.addColorStop(1, 'rgba(0,0,0,0)');
+        sctx.fillStyle = gradient;
+      }
+      sctx.fill();
+    }
+    const next = { key, canvas: stampCanvas, half };
+    brushStampRef.current = next;
+    return next;
+  };
+
+  const expandDirtyRect = (x: number, y: number, radius: number) => {
+    const pad = Math.ceil(radius) + 3;
+    const x0 = Math.max(0, Math.floor(x - pad));
+    const y0 = Math.max(0, Math.floor(y - pad));
+    const x1 = Math.min(1024, Math.ceil(x + pad));
+    const y1 = Math.min(1024, Math.ceil(y + pad));
+    const dirty = strokeDirtyRef.current;
+    if (!dirty.active) {
+      dirty.active = true;
+      dirty.minX = x0;
+      dirty.minY = y0;
+      dirty.maxX = x1;
+      dirty.maxY = y1;
+    } else {
+      if (x0 < dirty.minX) dirty.minX = x0;
+      if (y0 < dirty.minY) dirty.minY = y0;
+      if (x1 > dirty.maxX) dirty.maxX = x1;
+      if (y1 > dirty.maxY) dirty.maxY = y1;
+    }
+    return { x0, y0, x1, y1 };
+  };
+
+  const ensureEraserBackup = () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return null;
+    let backup = eraserBackupRef.current;
+    if (!backup) {
+      backup = document.createElement('canvas');
+      backup.width = canvas.width;
+      backup.height = canvas.height;
+      eraserBackupRef.current = backup;
+      eraserBackupDirtyRef.current = true;
+    }
+    if (eraserBackupDirtyRef.current) {
+      const bctx = backup.getContext('2d');
+      if (bctx) {
+        bctx.clearRect(0, 0, backup.width, backup.height);
+        bctx.drawImage(canvas, 0, 0);
+      }
+      eraserBackupDirtyRef.current = false;
+    }
+    return backup;
+  };
+
+  const cancelPendingSave = () => {
+    if (strokeSaveTimerRef.current) {
+      clearTimeout(strokeSaveTimerRef.current);
+      strokeSaveTimerRef.current = null;
+    }
+    if (localStorageSaveTimerRef.current) {
+      clearTimeout(localStorageSaveTimerRef.current);
+      localStorageSaveTimerRef.current = null;
+    }
+    saveSeqRef.current++;
+  };
+
+  const applySelectionClip = (ctx: CanvasRenderingContext2D) => {
+    ctx.beginPath();
+    for (let i = 0; i < selection.length; i++) {
+      const p = selection[i];
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+    ctx.clip();
+  };
+
+  const MAX_PAINT_HISTORY = 40;
+
+  const syncHistoryButtons = () => {
+    setHistoryState({
+      canUndo: paintHistoryIndexRef.current >= 0,
+      canRedo: paintHistoryIndexRef.current < paintHistoryRef.current.length - 1,
+    });
+  };
+
+  const resetPaintHistory = () => {
+    paintHistoryRef.current = [];
+    paintHistoryIndexRef.current = -1;
+    pendingHistoryPatchRef.current = null;
+    undoSnapshotDirtyRef.current = true;
+    syncHistoryButtons();
+  };
+
+  const ensureUndoSnapshot = () => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return null;
+    let snap = undoSnapshotRef.current;
+    if (!snap) {
+      snap = document.createElement('canvas');
+      snap.width = canvas.width;
+      snap.height = canvas.height;
+      undoSnapshotRef.current = snap;
+      undoSnapshotDirtyRef.current = true;
+    }
+    if (undoSnapshotDirtyRef.current) {
+      const sctx = snap.getContext('2d');
+      if (sctx) {
+        sctx.clearRect(0, 0, snap.width, snap.height);
+        sctx.drawImage(canvas, 0, 0);
+      }
+      undoSnapshotDirtyRef.current = false;
+    }
+    return snap;
+  };
+
+  const pushPaintHistoryRect = (layerId: string, minX: number, minY: number, maxX: number, maxY: number) => {
+    if (!layerId) return;
+    const canvas = paintCanvasRef.current;
+    const pCtx = getCachedCtx(canvas, paintCtxRef);
+    const snap = undoSnapshotRef.current;
+    const sCtx = snap?.getContext('2d');
+    if (!canvas || !pCtx || !snap || !sCtx || undoSnapshotDirtyRef.current) return;
+    const x = Math.max(0, Math.floor(minX));
+    const y = Math.max(0, Math.floor(minY));
+    const x1 = Math.min(canvas.width, Math.ceil(maxX));
+    const y1 = Math.min(canvas.height, Math.ceil(maxY));
+    const w = x1 - x;
+    const h = y1 - y;
+    if (w <= 0 || h <= 0) return;
+    try {
+      const before = sCtx.getImageData(x, y, w, h);
+      const after = pCtx.getImageData(x, y, w, h);
+      sCtx.putImageData(after, x, y);
+      const stack = paintHistoryRef.current;
+      if (paintHistoryIndexRef.current < stack.length - 1) {
+        stack.length = paintHistoryIndexRef.current + 1;
+      }
+      stack.push({ layerId, x, y, w, h, before, after });
+      if (stack.length > MAX_PAINT_HISTORY) {
+        stack.shift();
+      }
+      paintHistoryIndexRef.current = stack.length - 1;
+      syncHistoryButtons();
+    } catch { /* Canvas unavailable */ }
+  };
+
+  const applyPaintHistory = (mode: 'undo' | 'redo') => {
+    cancelBufferedStroke();
+    cancelPendingSave();
+    const stack = paintHistoryRef.current;
+    if (mode === 'undo') {
+      if (paintHistoryIndexRef.current < 0) return;
+      const entry = stack[paintHistoryIndexRef.current];
+      paintHistoryIndexRef.current -= 1;
+      syncHistoryButtons();
+      if (!entry) return;
+      if (entry.layerId === selectedLayerId) {
+        const pCtx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+        if (pCtx) pCtx.putImageData(entry.before, entry.x, entry.y);
+        const sCtx = undoSnapshotRef.current?.getContext('2d');
+        if (sCtx && !undoSnapshotDirtyRef.current) sCtx.putImageData(entry.before, entry.x, entry.y);
+        eraserBackupDirtyRef.current = true;
+        isLayerDirtyRef.current = true;
+        scheduleActiveLayerSave();
+      } else if (layers.some(l => l.id === entry.layerId)) {
+        if (isLayerDirtyRef.current) saveActiveLayer(true);
+        pendingHistoryPatchRef.current = { entry, mode: 'undo' };
+        setSelectedLayerId(entry.layerId);
+      }
+    } else {
+      if (paintHistoryIndexRef.current >= stack.length - 1) return;
+      paintHistoryIndexRef.current += 1;
+      const entry = stack[paintHistoryIndexRef.current];
+      syncHistoryButtons();
+      if (!entry) return;
+      if (entry.layerId === selectedLayerId) {
+        const pCtx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+        if (pCtx) pCtx.putImageData(entry.after, entry.x, entry.y);
+        const sCtx = undoSnapshotRef.current?.getContext('2d');
+        if (sCtx && !undoSnapshotDirtyRef.current) sCtx.putImageData(entry.after, entry.x, entry.y);
+        eraserBackupDirtyRef.current = true;
+        isLayerDirtyRef.current = true;
+        scheduleActiveLayerSave();
+      } else if (layers.some(l => l.id === entry.layerId)) {
+        if (isLayerDirtyRef.current) saveActiveLayer(true);
+        pendingHistoryPatchRef.current = { entry, mode: 'redo' };
+        setSelectedLayerId(entry.layerId);
+      }
+    }
+  };
+  undoRedoActionRef.current = {
+    undo: () => applyPaintHistory('undo'),
+    redo: () => applyPaintHistory('redo'),
+  };
+
+  const ensureEffectMask = (dim: number) => {
+    const cached = effectMaskRef.current;
+    if (cached && cached.dim === dim) return cached.canvas;
+    const canvas = cached?.canvas ?? document.createElement('canvas');
+    canvas.width = dim;
+    canvas.height = dim;
     const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = dim * 0.5;
+      const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.55, 'rgba(255,255,255,0.75)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.clearRect(0, 0, dim, dim);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, dim, dim);
+    }
+    effectMaskRef.current = { dim, canvas };
+    return canvas;
+  };
+
+  const ensureWorkCanvas = (slot: React.MutableRefObject<HTMLCanvasElement | null>, width: number, height: number) => {
+    let c = slot.current;
+    if (!c) {
+      c = document.createElement('canvas');
+      slot.current = c;
+    }
+    if (c.width !== width || c.height !== height) {
+      c.width = width;
+      c.height = height;
+    }
+    return c;
+  };
+
+  const initSmearCarry = (x: number, y: number, radius: number) => {
+    const paintCanvas = paintCanvasRef.current;
+    if (!paintCanvas) return;
+    const dim = Math.max(4, Math.ceil(radius * 2));
+    const half = dim * 0.5;
+    const mask = ensureEffectMask(dim);
+    const carry = ensureWorkCanvas(smearCarryRef, dim, dim);
+    const cctx = carry.getContext('2d');
+    if (!cctx) return;
+    cctx.clearRect(0, 0, dim, dim);
+    cctx.globalCompositeOperation = 'source-over';
+    cctx.globalAlpha = 1;
+    cctx.drawImage(paintCanvas, x - half, y - half, dim, dim, 0, 0, dim, dim);
+    cctx.globalCompositeOperation = 'destination-in';
+    cctx.drawImage(mask, 0, 0);
+    cctx.globalCompositeOperation = 'source-over';
+  };
+
+  const applySmearDab = (px: number, py: number, radius: number) => {
+    const paintCanvas = paintCanvasRef.current;
+    const pCtx = getCachedCtx(paintCanvas, paintCtxRef);
+    const carry = smearCarryRef.current;
+    if (!paintCanvas || !pCtx || !carry) return;
+    const dim = carry.width;
+    const half = dim * 0.5;
+    const mask = ensureEffectMask(dim);
+    const patch = ensureWorkCanvas(effectPatchRef, dim, dim);
+    const tCtx = patch.getContext('2d');
+    const cCtx = carry.getContext('2d');
+    if (!tCtx || !cCtx) return;
+
+    // 1. Sample fresh canvas patch under brush
+    tCtx.clearRect(0, 0, dim, dim);
+    tCtx.globalCompositeOperation = 'source-over';
+    tCtx.globalAlpha = 1;
+    tCtx.drawImage(paintCanvas, px - half, py - half, dim, dim, 0, 0, dim, dim);
+    tCtx.globalCompositeOperation = 'destination-in';
+    tCtx.drawImage(mask, 0, 0);
+    tCtx.globalCompositeOperation = 'source-over';
+
+    // 2. Deposit carried color onto canvas (blend via soft radial mask)
+    pCtx.drawImage(carry, px - half, py - half);
+
+    // 3. Mix a fraction of the fresh canvas into the carry buffer
+    const pickRatio = Math.max(0.05, Math.min(0.95, 1 - smearStrength / 100));
+    cCtx.save();
+    cCtx.globalCompositeOperation = 'source-atop';
+    cCtx.globalAlpha = pickRatio;
+    cCtx.drawImage(patch, 0, 0);
+    cCtx.restore();
+    expandDirtyRect(px, py, radius);
+  };
+
+  const applyBlurDab = (px: number, py: number, radius: number) => {
+    const paintCanvas = paintCanvasRef.current;
+    const pCtx = getCachedCtx(paintCanvas, paintCtxRef);
+    if (!paintCanvas || !pCtx) return;
+    const dim = Math.max(4, Math.ceil(radius * 2));
+    const half = dim * 0.5;
+    const blurPx = Math.max(1.5, Math.min(8, radius * 0.25));
+    const pad = Math.ceil(blurPx * 2);
+    const padDim = dim + pad * 2;
+    const mask = ensureEffectMask(dim);
+    const temp = ensureWorkCanvas(blurTempRef, padDim, padDim);
+    const patch = ensureWorkCanvas(effectPatchRef, dim, dim);
+    const tempCtx = temp.getContext('2d');
+    const patchCtx = patch.getContext('2d');
+    if (!tempCtx || !patchCtx) return;
+
+    tempCtx.clearRect(0, 0, padDim, padDim);
+    tempCtx.drawImage(paintCanvas, px - half - pad, py - half - pad, padDim, padDim, 0, 0, padDim, padDim);
+
+    patchCtx.save();
+    patchCtx.clearRect(0, 0, dim, dim);
+    const supportsFilter = typeof patchCtx.filter === 'string';
+    if (supportsFilter) {
+      patchCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
+      patchCtx.drawImage(temp, pad, pad, dim, dim, 0, 0, dim, dim);
+      patchCtx.filter = 'none';
+    } else {
+      // Fast fallback downscale/upscale blur when Canvas2D filter is unavailable.
+      const small = Math.max(2, Math.round(dim * 0.25));
+      patchCtx.imageSmoothingEnabled = true;
+      patchCtx.drawImage(temp, pad, pad, dim, dim, 0, 0, small, small);
+      patchCtx.drawImage(patch, 0, 0, small, small, 0, 0, dim, dim);
+    }
+    patchCtx.globalCompositeOperation = 'destination-in';
+    patchCtx.drawImage(mask, 0, 0);
+    patchCtx.restore();
+
+    pCtx.save();
+    pCtx.globalAlpha = Math.max(0.08, Math.min(1, blurStrength / 100));
+    pCtx.drawImage(patch, px - half, py - half);
+    pCtx.restore();
+    expandDirtyRect(px, py, radius);
+  };
+
+  const stampSegment = (x0: number, y0: number, x1: number, y1: number, includeStart: boolean) => {
+    const mode = strokeModeRef.current;
+    const isSmear = mode.target === 'smear';
+    const isBlur = mode.target === 'blur';
+    const spacing = mode.spacing;
+    const radius = mode.radius;
+
+    if (isSmear || isBlur) {
+      if (includeStart) {
+        if (isSmear) applySmearDab(x0, y0, radius);
+        else applyBlurDab(x0, y0, radius);
+        mode.distRemainder = 0;
+      }
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.001) {
+        const stepStart = includeStart ? spacing : Math.max(0.001, spacing - mode.distRemainder);
+        let d = stepStart;
+        if (d <= dist) {
+          const inv = 1 / dist;
+          const ux = dx * inv;
+          const uy = dy * inv;
+          while (d <= dist) {
+            const px = x0 + ux * d;
+            const py = y0 + uy * d;
+            if (isSmear) applySmearDab(px, py, radius);
+            else applyBlurDab(px, py, radius);
+            d += spacing;
+          }
+          mode.distRemainder = dist - (d - spacing);
+        } else {
+          mode.distRemainder += dist;
+        }
+      }
+      return;
+    }
+
+    const isEraser = mode.target === 'eraser';
+    const isDirect = mode.target === 'direct';
+    const targetCanvas = isDirect ? paintCanvasRef.current : strokePreviewRef.current;
+    const ctx = isDirect
+      ? getCachedCtx(targetCanvas, paintCtxRef)
+      : getCachedCtx(targetCanvas, previewCtxRef);
     if (!ctx) return;
 
-    const dist = Math.hypot(x1 - x0, y1 - y0);
-    const spacing = Math.max(1, paintSettings.size * brushSpacing / 100);
-    const steps = Math.max(1, Math.ceil(dist / spacing));
-    const radius = Math.max(0.5, paintSettings.size * 0.5);
-    const hardness = brushPreset === 'hard' ? Math.max(brushHardness, 92) : brushPreset === 'soft' ? Math.min(brushHardness, 45) : brushPreset === 'airbrush' ? Math.min(brushHardness, 12) : 100;
+    const stamp = brushStampRef.current;
+    if (!stamp) return;
+    const stampCanvas = stamp.canvas;
+    const half = stamp.half;
 
-    ctx.save();
-    ctx.globalAlpha = paintSettings.opacity * brushFlow / 100;
-    ctx.globalCompositeOperation = activeTool === 'eraser' ? 'destination-out' : brushBlend;
-    if (selection.length >= 3) { ctx.beginPath(); selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y)); ctx.closePath(); ctx.clip(); }
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      const px = x0 + (x1 - x0) * t;
-      const py = y0 + (y1 - y0) * t;
-      ctx.beginPath();
-      ctx.arc(px, py, radius, 0, Math.PI * 2);
-      if (hardness >= 99 || brushPreset === 'pencil') {
-        ctx.fillStyle = paintSettings.color;
-      } else {
-        const gradient = ctx.createRadialGradient(px, py, radius * hardness / 100, px, py, radius);
-        gradient.addColorStop(0, paintSettings.color);
-        gradient.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = gradient;
-      }
-      ctx.fill();
+    let minX = x0;
+    let maxX = x0;
+    let minY = y0;
+    let maxY = y0;
+    if (x1 < minX) minX = x1;
+    if (x1 > maxX) maxX = x1;
+    if (y1 < minY) minY = y1;
+    if (y1 > maxY) maxY = y1;
+
+    if (includeStart) {
+      ctx.drawImage(stampCanvas, x0 - half, y0 - half);
+      mode.distRemainder = 0;
     }
-    ctx.restore();
+
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 0.001) {
+      const stepStart = includeStart ? spacing : Math.max(0.001, spacing - mode.distRemainder);
+      let d = stepStart;
+      if (d <= dist) {
+        const inv = 1 / dist;
+        const ux = dx * inv;
+        const uy = dy * inv;
+        while (d <= dist) {
+          ctx.drawImage(stampCanvas, x0 + ux * d - half, y0 + uy * d - half);
+          d += spacing;
+        }
+        mode.distRemainder = dist - (d - spacing);
+      } else {
+        mode.distRemainder += dist;
+      }
+    }
+
+    expandDirtyRect(minX, minY, radius);
+    expandDirtyRect(maxX, maxY, radius);
+
+    if (isEraser) {
+      const pad = Math.ceil(radius) + 3;
+      const rx0 = Math.max(0, Math.floor(minX - pad));
+      const ry0 = Math.max(0, Math.floor(minY - pad));
+      const rw = Math.min(1024, Math.ceil(maxX + pad)) - rx0;
+      const rh = Math.min(1024, Math.ceil(maxY + pad)) - ry0;
+      const backup = eraserBackupRef.current;
+      const pCtx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+      const preview = strokePreviewRef.current;
+      if (rw > 0 && rh > 0 && backup && pCtx && preview) {
+        pCtx.save();
+        pCtx.clearRect(rx0, ry0, rw, rh);
+        pCtx.drawImage(backup, rx0, ry0, rw, rh, rx0, ry0, rw, rh);
+        pCtx.globalCompositeOperation = 'destination-out';
+        pCtx.drawImage(preview, rx0, ry0, rw, rh, rx0, ry0, rw, rh);
+        pCtx.restore();
+      }
+    }
   };
 
   const beginBufferedStroke = (x: number, y: number) => {
-    const preview = strokePreviewRef.current;
-    if (!preview) return;
-    const previewContext = preview.getContext('2d');
-    if (!previewContext) return;
-    previewContext.clearRect(0, 0, preview.width, preview.height);
-    // Erasing needs a copy of the current layer so destination-out affects
-    // the existing pixels, not just an empty transparent preview.
-    if (activeTool === 'eraser' && paintCanvasRef.current) {
-      previewContext.drawImage(paintCanvasRef.current, 0, 0);
+    cancelPendingSave();
+    ensureUndoSnapshot();
+    const isEraser = activeTool === 'eraser';
+    const isSmear = activeTool === 'smear';
+    const isBlur = activeTool === 'blur';
+    const hasClip = selection.length >= 3;
+    const opacity = paintSettings.opacity;
+    const flowAlpha = brushFlow / 100;
+    const radius = Math.max(isSmear || isBlur ? 3 : 0.5, paintSettings.size * 0.5);
+    const spacing = isSmear
+      ? Math.max(2, paintSettings.size * 0.16)
+      : isBlur
+        ? Math.max(2, paintSettings.size * 0.2)
+        : Math.max(1, paintSettings.size * brushSpacing / 100);
+    const hardness = getEffectiveHardness();
+
+    strokeDirtyRef.current.active = false;
+
+    if (isSmear || isBlur) {
+      const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+      if (ctx) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        if (hasClip) applySelectionClip(ctx);
+      }
+      if (isSmear) initSmearCarry(x, y, radius);
+      strokeModeRef.current = {
+        target: isSmear ? 'smear' : 'blur',
+        blend: 'source-over',
+        opacity: 1,
+        flowAlpha: 1,
+        radius,
+        spacing,
+        distRemainder: 0,
+        hasClip,
+        ctxSaved: !!ctx,
+      };
+      drawingRef.current = { active: true, lastX: x, lastY: y };
+      stampSegment(x, y, x, y, true);
+      return;
     }
+
+    // Fast path: opaque source-over brush with no lasso clip draws directly
+    // onto paintCanvas with zero preview blit or clear on pointerup.
+    const canDrawDirect = !isEraser && !hasClip && brushBlend === 'source-over' && opacity >= 0.999 && flowAlpha >= 0.999;
+    const target: 'direct' | 'buffered' | 'eraser' = isEraser ? 'eraser' : canDrawDirect ? 'direct' : 'buffered';
+
+    getBrushStamp(paintSettings.size, hardness, paintSettings.color, isEraser);
+
+    const layerOpacity = selectedLayer?.opacity ?? 1;
+    const preview = strokePreviewRef.current;
+    if (isEraser) {
+      ensureEraserBackup();
+      if (preview) preview.style.opacity = '0';
+      const pCtx = getCachedCtx(preview, previewCtxRef);
+      if (pCtx) {
+        pCtx.save();
+        pCtx.globalCompositeOperation = 'source-over';
+        pCtx.globalAlpha = opacity * flowAlpha;
+        if (hasClip) applySelectionClip(pCtx);
+      }
+      strokeModeRef.current = { target, blend: 'destination-out', opacity, flowAlpha, radius, spacing, distRemainder: 0, hasClip, ctxSaved: !!pCtx };
+    } else if (canDrawDirect) {
+      const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+      if (ctx) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+      }
+      strokeModeRef.current = { target, blend: 'source-over', opacity: 1, flowAlpha: 1, radius, spacing, distRemainder: 0, hasClip: false, ctxSaved: !!ctx };
+    } else {
+      const pCtx = getCachedCtx(preview, previewCtxRef);
+      if (preview) {
+        preview.style.opacity = String(brushBlend === 'source-over' ? layerOpacity * opacity : layerOpacity);
+      }
+      if (pCtx) {
+        pCtx.save();
+        pCtx.globalCompositeOperation = 'source-over';
+        pCtx.globalAlpha = brushBlend === 'source-over' ? flowAlpha : opacity * flowAlpha;
+        if (hasClip) applySelectionClip(pCtx);
+      }
+      strokeModeRef.current = { target, blend: brushBlend, opacity, flowAlpha, radius, spacing, distRemainder: 0, hasClip, ctxSaved: !!pCtx };
+    }
+
     drawingRef.current = { active: true, lastX: x, lastY: y };
-    draw2DSegment(x, y, x, y, preview);
+    stampSegment(x, y, x, y, true);
+  };
+
+  const restoreStrokeCtx = () => {
+    const mode = strokeModeRef.current;
+    if (!mode.ctxSaved) return;
+    mode.ctxSaved = false;
+    const isDirectPaintTarget = mode.target === 'direct' || mode.target === 'smear' || mode.target === 'blur';
+    const ctx = isDirectPaintTarget
+      ? getCachedCtx(paintCanvasRef.current, paintCtxRef)
+      : getCachedCtx(strokePreviewRef.current, previewCtxRef);
+    ctx?.restore();
+  };
+
+  const clearDirtyPreview = () => {
+    const dirty = strokeDirtyRef.current;
+    const pCtx = getCachedCtx(strokePreviewRef.current, previewCtxRef);
+    if (dirty.active && pCtx) {
+      const w = dirty.maxX - dirty.minX;
+      const h = dirty.maxY - dirty.minY;
+      if (w > 0 && h > 0) pCtx.clearRect(dirty.minX, dirty.minY, w, h);
+    }
+    dirty.active = false;
+    if (strokePreviewRef.current) {
+      strokePreviewRef.current.style.opacity = String(selectedLayer?.opacity ?? 1);
+    }
   };
 
   const cancelBufferedStroke = () => {
+    if (!drawingRef.current.active) return;
     drawingRef.current.active = false;
-    const preview = strokePreviewRef.current;
-    preview?.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+    const mode = strokeModeRef.current;
+    const dirty = strokeDirtyRef.current;
+    restoreStrokeCtx();
+    const restoreSource = (mode.target === 'eraser' ? eraserBackupRef.current : undoSnapshotRef.current);
+    if ((mode.target === 'eraser' || mode.target === 'smear' || mode.target === 'blur' || mode.target === 'direct') && dirty.active && restoreSource) {
+      const pCtx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+      const w = dirty.maxX - dirty.minX;
+      const h = dirty.maxY - dirty.minY;
+      if (pCtx && w > 0 && h > 0) {
+        pCtx.clearRect(dirty.minX, dirty.minY, w, h);
+        pCtx.drawImage(restoreSource, dirty.minX, dirty.minY, w, h, dirty.minX, dirty.minY, w, h);
+      }
+    }
+    clearDirtyPreview();
   };
 
   const finishBufferedStroke = () => {
     if (!drawingRef.current.active) return;
     drawingRef.current.active = false;
-    const canvas = paintCanvasRef.current;
+    const mode = strokeModeRef.current;
+    const dirty = strokeDirtyRef.current;
+    restoreStrokeCtx();
+
+    const w = dirty.active ? dirty.maxX - dirty.minX : 0;
+    const h = dirty.active ? dirty.maxY - dirty.minY : 0;
+    const minX = dirty.minX;
+    const minY = dirty.minY;
+    const maxX = dirty.maxX;
+    const maxY = dirty.maxY;
+    const paintCanvas = paintCanvasRef.current;
+    const pCtx = getCachedCtx(paintCanvas, paintCtxRef);
     const preview = strokePreviewRef.current;
-    if (canvas && preview) {
-      const context = canvas.getContext('2d');
-      if (context) {
-        if (activeTool === 'eraser') context.clearRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(preview, 0, 0);
+
+    if (mode.target === 'buffered' && pCtx && preview && w > 0 && h > 0) {
+      pCtx.save();
+      pCtx.globalCompositeOperation = mode.blend;
+      pCtx.globalAlpha = mode.blend === 'source-over' ? mode.opacity : 1;
+      pCtx.drawImage(preview, minX, minY, w, h, minX, minY, w, h);
+      pCtx.restore();
+      eraserBackupDirtyRef.current = true;
+      clearDirtyPreview();
+    } else if (mode.target === 'eraser' && w > 0 && h > 0) {
+      // Patch only the touched region into eraserBackup so consecutive eraser strokes stay instant.
+      const backup = eraserBackupRef.current;
+      if (backup && paintCanvas && !eraserBackupDirtyRef.current) {
+        const bctx = backup.getContext('2d');
+        if (bctx) {
+          bctx.clearRect(minX, minY, w, h);
+          bctx.drawImage(paintCanvas, minX, minY, w, h, minX, minY, w, h);
+        }
       }
-      preview.getContext('2d')?.clearRect(0, 0, preview.width, preview.height);
+      clearDirtyPreview();
+    } else if (mode.target === 'direct' || mode.target === 'smear' || mode.target === 'blur') {
+      eraserBackupDirtyRef.current = true;
+      dirty.active = false;
     }
+
+    if (w > 0 && h > 0 && selectedLayerId) {
+      pushPaintHistoryRect(selectedLayerId, minX, minY, maxX, maxY);
+    }
+
+    isLayerDirtyRef.current = true;
     scheduleActiveLayerSave();
   };
 
@@ -509,42 +1473,81 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (strokeSaveTimerRef.current) clearTimeout(strokeSaveTimerRef.current);
     strokeSaveTimerRef.current = setTimeout(() => {
       strokeSaveTimerRef.current = null;
-      saveActiveLayer();
-    }, 350);
+      if (drawingRef.current.active) return;
+      saveActiveLayerRef.current(false);
+    }, 700);
   };
 
+  const sampleCanvasColor = (pt: { x: number; y: number }): string | null => {
+    const sx = Math.max(0, Math.min(1023, Math.floor(pt.x)));
+    const sy = Math.max(0, Math.min(1023, Math.floor(pt.y)));
+    let sampler = pickerSampleCanvasRef.current;
+    if (!sampler) {
+      sampler = document.createElement('canvas');
+      sampler.width = 1;
+      sampler.height = 1;
+      pickerSampleCanvasRef.current = sampler;
+    }
+    const sctx = sampler.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return null;
+    try {
+      sctx.clearRect(0, 0, 1, 1);
+      if (layersBelowRef.current) {
+        sctx.globalAlpha = 1;
+        sctx.drawImage(layersBelowRef.current, sx, sy, 1, 1, 0, 0, 1, 1);
+      }
+      if (paintCanvasRef.current && selectedLayer?.visible) {
+        sctx.globalAlpha = selectedLayer.opacity ?? 1;
+        sctx.drawImage(paintCanvasRef.current, sx, sy, 1, 1, 0, 0, 1, 1);
+      }
+      if (layersAboveRef.current) {
+        sctx.globalAlpha = 1;
+        sctx.drawImage(layersAboveRef.current, sx, sy, 1, 1, 0, 0, 1, 1);
+      }
+      sctx.globalAlpha = 1;
+      const pixel = sctx.getImageData(0, 0, 1, 1).data;
+      if (pixel[3] === 0) return null;
+      return '#' + [pixel[0], pixel[1], pixel[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return null;
+    }
+  };
+
+  const isStrokeTool = (tool: typeof activeTool) =>
+    tool === 'brush' || tool === 'eraser' || tool === 'smear' || tool === 'blur';
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) {
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
     e.stopPropagation();
+    if (smearPickerOpen) {
+      setSmearPickerOpen(false);
+    }
     if (toolSettingsOpen) {
       setToolSettingsOpen(false);
       drawingRef.current.active = false;
       selectionDraftRef.current = [];
       warpDragRef.current = null;
+      pickerDragRef.current = null;
+      setPickerPreview(null);
       return;
     }
+    canvasRectRef.current = null;
     if (activeTool === 'picker') {
       const pt = getCanvasPoint(e);
-      const ctx = paintCanvasRef.current?.getContext('2d', { willReadFrequently: true });
-      if (ctx) {
-        try {
-          const pixel = ctx.getImageData(Math.max(0, Math.min(1023, Math.floor(pt.x))), Math.max(0, Math.min(1023, Math.floor(pt.y))), 1, 1).data;
-          if (pixel[3] > 0) {
-            const hex = '#' + Array.from(pixel.slice(0, 3)).map(value => value.toString(16).padStart(2, '0')).join('');
-            onUpdatePaintSettings({ color: hex });
-          }
-        } catch { /* Canvas may be unavailable or tainted. */ }
-      }
+      const color = sampleCanvasColor(pt);
+      pickerDragRef.current = { pointerId: e.pointerId, color };
+      setPickerPreview({ color: color ?? paintSettings.color, x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
     if (activeTool === 'move') {
       const pt = getCanvasPoint(e);
       const canvas = paintCanvasRef.current;
-      const ctx = canvas?.getContext('2d');
+      const ctx = getCachedCtx(canvas, paintCtxRef);
       if (!canvas || !ctx || !canvasReadyRef.current) return;
       const source = document.createElement('canvas');
       source.width = source.height = 1024;
@@ -557,10 +1560,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const hasSelection = selection.length >= 3;
       if (hasSelection) {
         cutoutCtx.save();
-        cutoutCtx.beginPath();
-        selection.forEach((point, index) => index === 0 ? cutoutCtx.moveTo(point.x, point.y) : cutoutCtx.lineTo(point.x, point.y));
-        cutoutCtx.closePath();
-        cutoutCtx.clip();
+        applySelectionClip(cutoutCtx);
         cutoutCtx.drawImage(source, 0, 0);
         cutoutCtx.restore();
       } else {
@@ -581,14 +1581,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     // Painting never changes mesh UVs implicitly.
     const pt = getCanvasPoint(e);
     if (activeTool === 'fill') {
-      const ctx = canvas.getContext('2d');
+      const ctx = getCachedCtx(canvas, paintCtxRef);
       if (ctx) {
+        ensureUndoSnapshot();
         ctx.save();
-        ctx.save();
-        if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();}
-        ctx.globalAlpha = paintSettings.opacity; ctx.fillStyle = paintSettings.color; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.restore();
+        if (selection.length >= 3) applySelectionClip(ctx);
+        ctx.globalAlpha = paintSettings.opacity;
+        ctx.fillStyle = paintSettings.color;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.restore();
-        saveActiveLayer();
+        if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, canvas.width, canvas.height);
+        eraserBackupDirtyRef.current = true;
+        isLayerDirtyRef.current = true;
+        saveActiveLayer(true);
       }
       return;
     }
@@ -598,23 +1603,26 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) return;
+    if (activeTool === 'picker' && pickerDragRef.current?.pointerId === e.pointerId) {
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      const color = sampleCanvasColor(pt);
+      if (color) pickerDragRef.current.color = color;
+      setPickerPreview({ color: pickerDragRef.current.color ?? paintSettings.color, x: e.clientX, y: e.clientY });
+      return;
+    }
     if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
       const drag = moveDragRef.current;
       const pt = getCanvasPoint(e);
       drag.dx = pt.x - drag.startX;
       drag.dy = pt.y - drag.startY;
-      const canvas = paintCanvasRef.current;
-      const ctx = canvas?.getContext('2d');
+      const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
       if (!ctx) return;
       ctx.clearRect(0, 0, 1024, 1024);
       if (drag.hasSelection) {
         ctx.drawImage(drag.source, 0, 0);
         ctx.save();
-        ctx.beginPath();
-        selection.forEach((point, index) => index === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y));
-        ctx.closePath();
-        ctx.clip();
+        applySelectionClip(ctx);
         ctx.clearRect(0, 0, 1024, 1024);
         ctx.restore();
       }
@@ -624,18 +1632,50 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if(activeTool==='select' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
-    const pt = getCanvasPoint(e);
-    draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, strokePreviewRef.current);
-    drawingRef.current.lastX = pt.x;
-    drawingRef.current.lastY = pt.y;
+    const coalesced = typeof e.nativeEvent.getCoalescedEvents === 'function'
+      ? e.nativeEvent.getCoalescedEvents()
+      : null;
+    if (coalesced && coalesced.length > 0) {
+      let lx = drawingRef.current.lastX;
+      let ly = drawingRef.current.lastY;
+      for (let i = 0; i < coalesced.length; i++) {
+        const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+        stampSegment(lx, ly, pt.x, pt.y, false);
+        lx = pt.x;
+        ly = pt.y;
+      }
+      drawingRef.current.lastX = lx;
+      drawingRef.current.lastY = ly;
+    } else {
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      stampSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, false);
+      drawingRef.current.lastX = pt.x;
+      drawingRef.current.lastY = pt.y;
+    }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
+    if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) return;
+    if (activeTool === 'picker' && pickerDragRef.current?.pointerId === e.pointerId) {
+      const picked = e.type === 'pointercancel' ? null : pickerDragRef.current.color;
+      pickerDragRef.current = null;
+      setPickerPreview(null);
+      if (picked) {
+        const targetIndex = Math.max(0, Math.min(paintSwatches.length - 1, selectedSwatchIndex));
+        setPaintSwatches(current => current.map((swatch, idx) => idx === targetIndex ? picked : swatch));
+        onUpdatePaintSettings({ color: picked });
+      }
+      return;
+    }
     if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
       const drag = moveDragRef.current;
       moveDragRef.current = null;
-      if (Math.abs(drag.dx) > 0.01 || Math.abs(drag.dy) > 0.01) saveActiveLayer();
+      if (Math.abs(drag.dx) > 0.01 || Math.abs(drag.dy) > 0.01) {
+        if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, 1024, 1024);
+        eraserBackupDirtyRef.current = true;
+        isLayerDirtyRef.current = true;
+        saveActiveLayer(true);
+      }
       return;
     }
     if(activeTool==='select' && selectionDraftRef.current.length){selectionDraftRef.current=[];return;}
@@ -716,9 +1756,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const applyWarp = () => {
     const canvas=paintCanvasRef.current, preview=warpPreviewRef.current; if(!canvas || !preview) return;
-    const ctx=canvas.getContext('2d'); if(!ctx) return;
+    const ctx=getCachedCtx(canvas, paintCtxRef); if(!ctx) return;
+    ensureUndoSnapshot();
     ctx.clearRect(0,0,1024,1024); ctx.drawImage(preview,0,0);
-    saveActiveLayer();
+    if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, 1024, 1024);
+    eraserBackupDirtyRef.current = true;
+    isLayerDirtyRef.current = true;
+    saveActiveLayer(true);
     setWarpSourceUrl(null);
   };
 
@@ -731,6 +1775,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     pendingTouchRef.current = null;
     if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
     touchDrawTimerRef.current = null;
+    canvasRectRef.current = null;
     const rect = e.currentTarget.getBoundingClientRect();
     const cursorX = e.clientX - rect.left - rect.width / 2;
     const cursorY = e.clientY - rect.top - rect.height / 2;
@@ -758,6 +1803,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         cancelBufferedStroke();
         selectionDraftRef.current = [];
         warpDragRef.current = null;
+        pickerDragRef.current = null;
+        setPickerPreview(null);
+        canvasRectRef.current = null;
         const points = [...touchPointsRef.current.values()].slice(0, 2);
         const centerX = (points[0].x + points[1].x) / 2;
         const centerY = (points[0].y + points[1].y) / 2;
@@ -775,32 +1823,55 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       if (activeTool === 'pan') {
         e.preventDefault();
         e.stopPropagation();
+        canvasRectRef.current = null;
         panRef.current = { active: true, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
-      if (activeTool === 'brush' || activeTool === 'eraser') {
-        // Do not forward the first touch to the paint canvas yet. A pinch may
-        // begin a few milliseconds later, and must never leave an accidental dot.
+      if (isStrokeTool(activeTool)) {
+        // Cancel any pending background encode immediately so rapid back-to-back
+        // strokes never stall on PNG compression or React state commits.
+        cancelPendingSave();
+        // Refresh cached rect once per touch down; move events never trigger layout reflow.
+        canvasRectRef.current = null;
+        getPaintRect();
         touchGestureLockedRef.current = false;
-        pendingTouchRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+        pendingTouchRef.current = {
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          lastClientX: e.clientX,
+          lastClientY: e.clientY,
+          started: false,
+          queued: [],
+        };
         e.currentTarget.setPointerCapture(e.pointerId);
         e.preventDefault();
         e.stopPropagation();
         if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
         touchDrawTimerRef.current = setTimeout(() => {
+          touchDrawTimerRef.current = null;
           const pending = pendingTouchRef.current;
-          if (!pending || pending.pointerId !== e.pointerId ||
+          if (!pending || pending.pointerId !== e.pointerId || pending.started ||
               touchGestureLockedRef.current || touchPointsRef.current.size !== 1) return;
           const canvas = paintCanvasRef.current;
           const layer = layers.find(item => item.id === selectedLayerId);
           if (!canvas || !canvasReadyRef.current || !layer?.visible) return;
-          const rect = canvas.getBoundingClientRect();
-          const x = ((pending.x - rect.left) / rect.width) * canvas.width;
-          const y = ((pending.y - rect.top) / rect.height) * canvas.height;
+          pending.started = true;
+          const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
+          beginBufferedStroke(startPt.x, startPt.y);
+          let lx = startPt.x;
+          let ly = startPt.y;
+          for (let i = 0; i < pending.queued.length; i++) {
+            const q = pending.queued[i];
+            stampSegment(lx, ly, q.x, q.y, false);
+            lx = q.x;
+            ly = q.y;
+          }
+          drawingRef.current.lastX = lx;
+          drawingRef.current.lastY = ly;
           pendingTouchRef.current = null;
-          beginBufferedStroke(x, y);
-        }, 120);
+        }, 65);
         return;
       }
     }
@@ -808,14 +1879,61 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (!shouldPan) return;
     e.preventDefault();
     e.stopPropagation();
+    canvasRectRef.current = null;
     panRef.current = { active: true, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType === 'touch' && pendingTouchRef.current?.pointerId === e.pointerId) {
-      pendingTouchRef.current.x = e.clientX;
-      pendingTouchRef.current.y = e.clientY;
+      const pending = pendingTouchRef.current;
+      pending.lastClientX = e.clientX;
+      pending.lastClientY = e.clientY;
+      const moveDx = e.clientX - pending.startClientX;
+      const moveDy = e.clientY - pending.startClientY;
+      if (!pending.started && touchPointsRef.current.size === 1 && !touchGestureLockedRef.current) {
+        if (moveDx * moveDx + moveDy * moveDy >= 9) {
+          // Finger clearly moved into a stroke: start drawing IMMEDIATELY with zero delay!
+          if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
+          touchDrawTimerRef.current = null;
+          const canvas = paintCanvasRef.current;
+          const layer = layers.find(item => item.id === selectedLayerId);
+          if (canvas && canvasReadyRef.current && layer?.visible) {
+            pending.started = true;
+            const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
+            beginBufferedStroke(startPt.x, startPt.y);
+            let lx = startPt.x;
+            let ly = startPt.y;
+            for (let i = 0; i < pending.queued.length; i++) {
+              const q = pending.queued[i];
+              stampSegment(lx, ly, q.x, q.y, false);
+              lx = q.x;
+              ly = q.y;
+            }
+            const coalesced = typeof e.nativeEvent.getCoalescedEvents === 'function'
+              ? e.nativeEvent.getCoalescedEvents()
+              : null;
+            if (coalesced && coalesced.length > 0) {
+              for (let i = 0; i < coalesced.length; i++) {
+                const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+                stampSegment(lx, ly, pt.x, pt.y, false);
+                lx = pt.x;
+                ly = pt.y;
+              }
+            } else {
+              const pt = clientToCanvas(e.clientX, e.clientY);
+              stampSegment(lx, ly, pt.x, pt.y, false);
+              lx = pt.x;
+              ly = pt.y;
+            }
+            drawingRef.current.lastX = lx;
+            drawingRef.current.lastY = ly;
+          }
+          pendingTouchRef.current = null;
+        } else {
+          pending.queued.push(clientToCanvas(e.clientX, e.clientY));
+        }
+      }
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -836,6 +1954,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         pinchRef.current.lastCenterX = centerX;
         pinchRef.current.lastCenterY = centerY;
         const scale = Math.min(8, Math.max(0.2, pinchRef.current.scale * distance / pinchRef.current.distance));
+        canvasRectRef.current = null;
         setView((current) => {
           const ratio = scale / current.scale;
           return { scale, x: anchorX - (anchorX - current.x) * ratio + deltaX,
@@ -849,14 +1968,26 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       return;
     }
     if (e.pointerType === 'touch' && drawingRef.current.active) {
-      const canvas = paintCanvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
-      const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-      draw2DSegment(drawingRef.current.lastX, drawingRef.current.lastY, x, y, strokePreviewRef.current);
-      drawingRef.current.lastX = x;
-      drawingRef.current.lastY = y;
+      const coalesced = typeof e.nativeEvent.getCoalescedEvents === 'function'
+        ? e.nativeEvent.getCoalescedEvents()
+        : null;
+      if (coalesced && coalesced.length > 0) {
+        let lx = drawingRef.current.lastX;
+        let ly = drawingRef.current.lastY;
+        for (let i = 0; i < coalesced.length; i++) {
+          const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+          stampSegment(lx, ly, pt.x, pt.y, false);
+          lx = pt.x;
+          ly = pt.y;
+        }
+        drawingRef.current.lastX = lx;
+        drawingRef.current.lastY = ly;
+      } else {
+        const pt = clientToCanvas(e.clientX, e.clientY);
+        stampSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, false);
+        drawingRef.current.lastX = pt.x;
+        drawingRef.current.lastY = pt.y;
+      }
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -866,6 +1997,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const dy = e.clientY - panRef.current.lastY;
       panRef.current.lastX = e.clientX;
       panRef.current.lastY = e.clientY;
+      canvasRectRef.current = null;
       setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
       e.preventDefault();
       return;
@@ -875,6 +2007,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const dy = e.clientY - panRef.current.lastY;
     panRef.current.lastX = e.clientX;
     panRef.current.lastY = e.clientY;
+    canvasRectRef.current = null;
     setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
   };
 
@@ -885,15 +2018,25 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
         touchDrawTimerRef.current = null;
         pendingTouchRef.current = null;
-        // Preserve a deliberate tap as a single brush dab.
+        // Preserve a deliberate tap or ultra-short flick that lifted before 65ms.
         if (!touchGestureLockedRef.current && touchPointsRef.current.size === 1) {
           const canvas = paintCanvasRef.current;
           const layer = layers.find(item => item.id === selectedLayerId);
           if (canvas && canvasReadyRef.current && layer?.visible) {
-            const rect = canvas.getBoundingClientRect();
-            const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
-            const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-            beginBufferedStroke(x, y);
+            const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
+            beginBufferedStroke(startPt.x, startPt.y);
+            let lx = startPt.x;
+            let ly = startPt.y;
+            for (let i = 0; i < pending.queued.length; i++) {
+              const q = pending.queued[i];
+              stampSegment(lx, ly, q.x, q.y, false);
+              lx = q.x;
+              ly = q.y;
+            }
+            const endPt = clientToCanvas(e.clientX, e.clientY);
+            if (Math.hypot(endPt.x - lx, endPt.y - ly) > 0.2) {
+              stampSegment(lx, ly, endPt.x, endPt.y, false);
+            }
             finishBufferedStroke();
           }
         }
@@ -940,21 +2083,95 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => applyPaintHistory('undo')} disabled={!historyState.canUndo}
+                  title="Undo Paint (Ctrl+Z)" aria-label="Undo Paint"
+                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed">
+                  <Undo2 className="w-4 h-4" />
+                </button>
+                <button type="button" onClick={() => applyPaintHistory('redo')} disabled={!historyState.canRedo}
+                  title="Redo Paint (Ctrl+Y)" aria-label="Redo Paint"
+                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed">
+                  <Redo2 className="w-4 h-4" />
+                </button>
+              </div>
               <button type="button" onClick={() => onUpdatePaintSettings({ showUvOverlay: !paintSettings.showUvOverlay })}
                 title="Tampilkan UV wireframe" aria-pressed={paintSettings.showUvOverlay}
                 className={`h-9 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 ${paintSettings.showUvOverlay ? 'bg-sky-500/15 border-sky-400/50 text-sky-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
                 <Grid className="w-4 h-4" /><span className="hidden sm:inline">UV Lines</span>
               </button>
-              <button type="button" onClick={onDownloadTexture} title="Download texture PNG"
+              <button type="button" onClick={() => {
+                  if (isLayerDirtyRef.current) saveActiveLayer(true);
+                  const activeBlock = selectedImageBlockId ? imageBlocks.find(b => b.id === selectedImageBlockId) : undefined;
+                  if (activeBlock && !isBlockLinkedToActiveObject(activeBlock.id)) {
+                    const a = document.createElement('a');
+                    a.href = paintCanvasRef.current?.toDataURL('image/png') || activeBlock.dataUrl;
+                    a.download = `${activeBlock.name.replace(/\s+/g, '_')}.png`;
+                    a.click();
+                    return;
+                  }
+                  onDownloadTexture();
+                }} title="Download texture PNG"
                 className="h-9 px-2.5 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 flex items-center gap-1.5">
                 <Download className="w-4 h-4 text-emerald-400" /><span className="hidden sm:inline">Export PNG</span>
               </button>
-              <button type="button" onClick={() => setEditorOpen(false)} aria-label="Tutup UV Editor"
+              <button type="button" onClick={() => {
+                  if (isLayerDirtyRef.current) saveActiveLayer(true);
+                  setEditorOpen(false);
+                }} aria-label="Tutup UV Editor"
                 className="w-9 h-9 rounded-lg bg-white/5 hover:bg-red-500/20 border border-white/10 text-slate-300 flex items-center justify-center">
                 <X className="w-4 h-4" />
               </button>
             </div>
           </header>
+
+          {openTabs.length > 0 && (
+            <div className="h-9 shrink-0 px-2 sm:px-3 bg-[#0d1118] border-b border-white/10 flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {openTabs.map(tab => {
+                const isActive = tab.id === selectedImageBlockId;
+                const block = imageBlocks.find(b => b.id === tab.id);
+                const thumb = tab.layers[0]?.dataUrl || block?.dataUrl;
+                const linked = isBlockLinkedToActiveObject(tab.id);
+                return (
+                  <div
+                    key={tab.id}
+                    className={`h-7 shrink-0 pl-2 pr-1 rounded-md border flex items-center gap-1.5 text-[11px] transition-colors ${
+                      isActive
+                        ? 'bg-[#1a2230] border-sky-400/60 text-slate-100 font-semibold'
+                        : 'bg-white/[0.03] border-white/10 text-slate-400 hover:bg-white/[0.07] hover:text-slate-200'
+                    }`}>
+                    <button
+                      type="button"
+                      onClick={() => switchToTab(tab.id)}
+                      className="flex items-center gap-1.5 min-w-0">
+                      {thumb ? (
+                        <img src={thumb} alt="" className="w-4 h-4 rounded-[3px] object-cover bg-black/40 border border-white/15 shrink-0" />
+                      ) : (
+                        <Grid className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      )}
+                      <span className="truncate max-w-[130px]">{block?.name || tab.name}</span>
+                      {linked && (
+                        <span
+                          title="Terhubung ke objek aktif"
+                          className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Tutup tab ${block?.name || tab.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }}
+                      className="w-5 h-5 rounded hover:bg-white/10 flex items-center justify-center text-slate-400 hover:text-slate-100 shrink-0">
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <main
             className={`flex-1 min-h-0 relative overflow-hidden ${activeTool === 'pan' || panRef.current.active ? 'cursor-grab' : 'cursor-crosshair'}`}
@@ -993,16 +2210,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <ImagePlus className="w-10 h-10 text-slate-500" />
                 <p className="text-sm font-semibold text-slate-200">No image in this UV workspace</p>
                 <p className="text-xs text-slate-500 max-w-xs">Create an image data block or select an existing Image Texture block to start painting.</p>
-                <button type="button" onClick={() => {
-                  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1024;
-                  const dataUrl = canvas.toDataURL('image/png');
-                  const id = 'image-' + Date.now();
-                  const block = { id, name: activeObject.name + ' Image', dataUrl, width: 1024, height: 1024 };
-                  setImageBlocks(current => [...current, block]);
-                  setSelectedImageBlockId(id);
-                  setLayers([{ id: 'base', name: 'Base', dataUrl, visible: true, opacity: 1 }]);
-                  setSelectedLayerId('base'); setActiveTool('brush');
-                }} className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
+                <button type="button" onClick={() => createNewImageDatablock()}
+                  className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
               </div>}
             </div>
             {selectedLayer && <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>}
@@ -1014,28 +2223,51 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             <div className="absolute left-3 bottom-3 sm:left-5 sm:bottom-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">
               Scroll: Zoom · 2 jari: Zoom + Pan · Tool Pan: Geser
             </div>
+            {pickerPreview && (
+              <div
+                className="fixed z-[120] pointer-events-none -translate-x-1/2 flex flex-col items-center gap-1"
+                style={{
+                  left: Math.max(48, Math.min(window.innerWidth - 48, pickerPreview.x)),
+                  top: Math.max(72, pickerPreview.y - 84),
+                }}>
+                <div
+                  className="w-14 h-14 rounded-full border-[3px] border-white shadow-[0_6px_24px_rgba(0,0,0,0.65)] ring-2 ring-black/60"
+                  style={{ backgroundColor: pickerPreview.color }}
+                />
+                <span className="px-2 py-0.5 rounded bg-[#0c1017]/95 border border-white/20 text-[10px] font-mono uppercase text-slate-100 shadow-lg">
+                  {pickerPreview.color}
+                </span>
+              </div>
+            )}
           </main>
 
           <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10 px-2 py-1.5">
             <div className="grid w-full grid-cols-[repeat(auto-fill,34px)] justify-between gap-x-1 gap-y-1.5">
-              {paintSwatches.map((hex, index) => (
-                <ColorPicker
-                  key={index}
-                  value={hex}
-                  onChange={(color) => {
-                    setPaintSwatches(current => current.map((swatch, swatchIndex) => swatchIndex === index ? color : swatch));
-                    onUpdatePaintSettings({ color });
-                  }}
-                  onSwatchClick={() => onUpdatePaintSettings({ color: hex })}
-                  holdToOpen
-                  ariaLabel={`Swatch warna ${index + 1}`}
-                  title={`Pilih warna ${hex}; tahan untuk mengedit swatch ini`}
-                  swatchClassName="!w-[34px] !h-6 !rounded-sm !border-0"
-                  borderClassName={paintSettings.color.toLowerCase() === hex.toLowerCase() ? "ring-inset ring-2 ring-white" : "border-0"}
-                  className="!w-[34px] !h-6 !rounded-sm !border !border-white/10"
-                  presets={paintSwatches}
-                />
-              ))}
+              {paintSwatches.map((hex, index) => {
+                const isSelected = index === selectedSwatchIndex;
+                return (
+                  <ColorPicker
+                    key={index}
+                    value={hex}
+                    onChange={(color) => {
+                      setSelectedSwatchIndex(index);
+                      setPaintSwatches(current => current.map((swatch, swatchIndex) => swatchIndex === index ? color : swatch));
+                      onUpdatePaintSettings({ color });
+                    }}
+                    onSwatchClick={() => {
+                      setSelectedSwatchIndex(index);
+                      onUpdatePaintSettings({ color: hex });
+                    }}
+                    holdToOpen
+                    ariaLabel={`Swatch warna ${index + 1}`}
+                    title={`Pilih warna ${hex}; tahan untuk mengedit swatch ini`}
+                    swatchClassName="!w-[34px] !h-6 !rounded-sm"
+                    borderClassName={isSelected ? "!border-2 !border-white !ring-2 !ring-amber-400 !ring-offset-1 !ring-offset-[#0c1017] relative z-10" : "!border !border-white/15"}
+                    className="!w-[34px] !h-6 !rounded-sm"
+                    presets={paintSwatches}
+                  />
+                );
+              })}
             </div>
           </div>
 
@@ -1092,11 +2324,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                             <span>Fill seluruh texture dengan warna terpilih.</span>
                             <button type="button" onClick={() => {
                               const canvas = paintCanvasRef.current;
-                              const ctx = canvas?.getContext('2d');
+                              const ctx = getCachedCtx(canvas, paintCtxRef);
                               if (!canvas || !ctx) return;
-                              ctx.save(); if(selection.length>=3){ctx.beginPath();selection.forEach((p,i)=>i===0?ctx.moveTo(p.x,p.y):ctx.lineTo(p.x,p.y));ctx.closePath();ctx.clip();} ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
+                              ensureUndoSnapshot();
+                              ctx.save(); if(selection.length>=3){applySelectionClip(ctx);} ctx.globalAlpha = paintSettings.opacity; ctx.globalCompositeOperation = 'source-over';
                               ctx.fillStyle = paintSettings.color; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
-                              saveActiveLayer();
+                              if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, canvas.width, canvas.height);
+                              eraserBackupDirtyRef.current = true;
+                              isLayerDirtyRef.current = true;
+                              saveActiveLayer(true);
                             }} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Fill</button>
                             <ColorPicker
                               value={paintSettings.color}
@@ -1110,23 +2346,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           {activeTool === 'move' && <p className="text-xs text-slate-300">Seret untuk memindahkan area seleksi. Tanpa seleksi, seluruh isi layer aktif akan dipindahkan.</p>}
                           {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
                           {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
-                          {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{saveActiveLayer();const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:c.toDataURL('image/png'),visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>setSelectedLayerId(layer.id)} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>commitLayers(layers)} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
+                          {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;const blankUrl=c.toDataURL('image/png');eraserBackupDirtyRef.current=true;isLayerDirtyRef.current=false;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:blankUrl,visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>{if(layer.id!==selectedLayerId&&isLayerDirtyRef.current)saveActiveLayer(true);setSelectedLayerId(layer.id);}} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);commitLayers(layers);}} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
                           {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
                           {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                             <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
                             <button type="button" onClick={() => importInputRef.current?.click()} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Import Image</button>
                             <input ref={importInputRef} type="file" accept="image/*" className="hidden" onChange={e => { importImageFile(e.target.files?.[0]); e.currentTarget.value=''; }} />
                             <button type="button" onClick={() => {
-                              if (!window.confirm('Buat gambar kosong baru? Texture saat ini pada objek aktif akan diganti.')) return;
-                              const canvas = document.createElement('canvas');
-                              canvas.width = 1024; canvas.height = 1024;
-                              const blank = canvas.toDataURL('image/png');
-                              const id = 'image-' + Date.now();
-                              setImageBlocks(current => [...current, { id, name: activeObject.name + ' Image', dataUrl: blank, width: 1024, height: 1024 }]);
-                              setSelectedImageBlockId(id);
-                              commitLayers([{ id: 'base', name: 'Base', dataUrl: blank, visible: true, opacity: 1 }], id);
-                              setSelectedLayerId('base'); setSelection([]);
-                              setActiveTool('brush');
+                              if (!window.confirm('Buat gambar kosong baru dan hubungkan ke Principled BSDF objek aktif (dengan Auto Unwrap)?')) return;
+                              createNewImageDatablock();
                             }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold">Create Image</button>
                           </div>}
                           {activeTool === 'edit' && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
@@ -1149,11 +2377,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                             <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
                             <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
                             <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
-                              {imageBlocks.map(block => <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
-                                <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
-                                <span className="min-w-0 flex-1"><span className="block truncate text-slate-100">{block.name}</span><span className="text-[10px] text-slate-500">{block.width} × {block.height}</span></span>
-                                <span role="button" aria-label={'Hapus ' + block.name} title="Hapus datablock" onClick={event => { event.stopPropagation(); if (!window.confirm('Hapus image datablock ini?')) return; setImageBlocks(current => current.filter(item => item.id !== block.id)); if (selectedImageBlockId === block.id) setSelectedImageBlockId(null); }} className="p-2 rounded-md text-red-300 hover:bg-red-500/15"><Trash2 className="w-4 h-4"/></span>
-                              </button>)}
+                              {imageBlocks.map(block => {
+                                const isOpened = openTabs.some(t => t.id === block.id);
+                                return <button key={block.id} type="button" onClick={() => openImageBlock(block)} className={'flex items-center gap-2 rounded-lg border p-2 text-left '+(selectedImageBlockId===block.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}>
+                                  <img src={block.dataUrl} alt="" className="w-10 h-10 rounded object-contain bg-black/30"/>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="flex items-center gap-1.5">
+                                      <span className="truncate text-slate-100">{block.name}</span>
+                                      {isOpened && <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 shrink-0">Tab</span>}
+                                    </span>
+                                    <span className="text-[10px] text-slate-500">{block.width} × {block.height}</span>
+                                  </span>
+                                  <span role="button" aria-label={'Hapus ' + block.name} title="Hapus datablock" onClick={event => { event.stopPropagation(); if (!window.confirm('Hapus image datablock ini?')) return; setImageBlocks(current => current.filter(item => item.id !== block.id)); closeTab(block.id); }} className="p-2 rounded-md text-red-300 hover:bg-red-500/15"><Trash2 className="w-4 h-4"/></span>
+                                </button>;
+                              })}
                               {!imageBlocks.length && <p className="text-slate-500">Belum ada image data block.</p>}
                             </div>
                             {(() => {
@@ -1175,12 +2412,81 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
                         </div>
           </div>}
+          {smearPickerOpen && (
+            <div className="absolute left-3 right-3 sm:left-5 sm:right-auto sm:min-w-[320px] bottom-[72px] z-40 rounded-xl border border-white/15 bg-[#0f141d]/[0.98] p-3 shadow-[0_-12px_32px_rgba(0,0,0,0.55)] space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSmearGroupTool('smear');
+                    setActiveTool('smear');
+                    setSmearPickerOpen(false);
+                    setToolSettingsOpen(false);
+                  }}
+                  aria-pressed={activeTool === 'smear'}
+                  className={`h-11 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 ${
+                    activeTool === 'smear'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
+                  }`}>
+                  <Fingerprint className="w-4 h-4" />
+                  <span>Smear Tool</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSmearGroupTool('blur');
+                    setActiveTool('blur');
+                    setSmearPickerOpen(false);
+                    setToolSettingsOpen(false);
+                  }}
+                  aria-pressed={activeTool === 'blur'}
+                  className={`h-11 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 ${
+                    activeTool === 'blur'
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
+                  }`}>
+                  <Droplet className="w-4 h-4" />
+                  <span>Blur Tool</span>
+                </button>
+              </div>
+              <div className="space-y-2 border-t border-white/10 pt-2">
+                <label className="flex items-center gap-3 text-xs text-slate-300">
+                  <span className="w-16 shrink-0">Size</span>
+                  <input type="range" min={6} max={64} step={2} value={paintSettings.size}
+                    onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
+                  <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
+                </label>
+                {smearGroupTool === 'smear' ? (
+                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                    <span className="w-16 shrink-0">Strength</span>
+                    <input type="range" min={10} max={95} step={1} value={smearStrength}
+                      onChange={(e) => setSmearStrength(parseInt(e.target.value, 10))} className="touch-slider flex-1 min-w-0" />
+                    <span className="w-10 text-right font-mono-num">{smearStrength}%</span>
+                  </label>
+                ) : (
+                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                    <span className="w-16 shrink-0">Strength</span>
+                    <input type="range" min={10} max={100} step={1} value={blurStrength}
+                      onChange={(e) => setBlurStrength(parseInt(e.target.value, 10))} className="touch-slider flex-1 min-w-0" />
+                    <span className="w-10 text-right font-mono-num">{blurStrength}%</span>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
             <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
               {([
                 { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
                 { id: 'picker', label: 'Picker', icon: <Pipette className="w-4 h-4" /> },
                 { id: 'move', label: 'Move', icon: <Move className="w-4 h-4" /> },
+                {
+                  id: smearGroupTool,
+                  label: smearGroupTool === 'blur' ? 'Blur' : 'Smear',
+                  icon: smearGroupTool === 'blur' ? <Droplet className="w-4 h-4" /> : <Fingerprint className="w-4 h-4" />,
+                  isSmearGroup: true,
+                },
                 { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
                 { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
                 { id: 'pan', label: 'Pan', icon: <Move className="w-4 h-4" /> },
@@ -1192,16 +2498,27 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 { id: 'info', label: 'Info', icon: <Info className="w-4 h-4" /> },
                 { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
                 { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
-              ] as { id: typeof activeTool; label: string; icon: React.ReactNode }[]).map((tool) => (
-                <button key={tool.id} type="button"
+              ] as { id: typeof activeTool; label: string; icon: React.ReactNode; isSmearGroup?: boolean }[]).map((tool) => {
+                const isActive = tool.isSmearGroup
+                  ? activeTool === 'smear' || activeTool === 'blur'
+                  : activeTool === tool.id;
+                return (
+                <button key={tool.isSmearGroup ? 'smear-group' : tool.id} type="button"
+                  title={tool.isSmearGroup ? 'Tap untuk memakai, tahan untuk memilih Smear / Blur' : undefined}
                   onPointerDown={() => {
                     toolHoldTriggeredRef.current = false;
                     if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
                     toolHoldTimerRef.current = setTimeout(() => {
                       toolHoldTriggeredRef.current = true;
-                      setActiveTool(tool.id);
-                      setToolSettingsOpen(true);
-                    }, 450);
+                      if (tool.isSmearGroup) {
+                        setToolSettingsOpen(false);
+                        setSmearPickerOpen(true);
+                      } else {
+                        setSmearPickerOpen(false);
+                        setActiveTool(tool.id);
+                        setToolSettingsOpen(true);
+                      }
+                    }, 400);
                   }}
                   onPointerUp={() => {
                     if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
@@ -1217,6 +2534,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                       toolHoldTriggeredRef.current = false;
                       return;
                     }
+                    setSmearPickerOpen(false);
                     setToolSettingsOpen(false);
                     setActiveTool(tool.id);
                     if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
@@ -1224,11 +2542,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                     if (tool.id === 'warp') startWarp();
                     if (tool.id === 'reset' && window.confirm('Reset texture objek ini?')) onResetTexture(activeObject.id);
                   }}
-                  aria-pressed={activeTool === tool.id}
-                  className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${activeTool === tool.id ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
+                  aria-pressed={isActive}
+                  className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${isActive ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
                   {tool.icon}<span>{tool.label}</span>
                 </button>
-              ))}
+                );
+              })}
             </div>
 
           </footer>

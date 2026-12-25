@@ -1,4 +1,4 @@
-import { SceneCollection, SceneObject } from './types';
+import { ObjectGroup, SceneCollection, SceneObject } from './types';
 
 /** Returns all descendant object IDs under rootId (cycle-safe, excludes rootId). */
 export function getDescendantObjectIds(
@@ -113,13 +113,18 @@ function isCollectionChainVisible(
   return true;
 }
 
-/** Checks object visibility including parent object chain and owning collection chain(s). */
+/** Checks object visibility including parent object chain, owning ObjectGroup, and collection chain(s). */
 export function isObjectEffectivelyVisible(
   obj: SceneObject,
   objectsById: Map<string, SceneObject>,
-  collectionsById?: Map<string, SceneCollection>
+  collectionsById?: Map<string, SceneCollection>,
+  objectGroupsById?: Map<string, ObjectGroup>
 ): boolean {
   if (!obj.visible) return false;
+  if (obj.groupId && objectGroupsById) {
+    const grp = objectGroupsById.get(obj.groupId);
+    if (grp && !grp.visible) return false;
+  }
   // Walk collection chain(s): if linked to multiple collections, visible when at least one valid collection is visible.
   if (collectionsById) {
     const colIds = getObjectCollectionIds(obj).filter((id) => collectionsById.has(id));

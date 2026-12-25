@@ -66,8 +66,11 @@ import {
   computeAutoSkinWeights,
   createHumanoidArmature,
   createHumanoidMannequinMesh,
+  createSingleBoneArmature,
+  deleteBoneFromArmature,
   fitArmatureToMesh,
   getArmatureModifierConfig,
+  applyPoseAsRestPose,
   resetArmaturePose,
   sampleArmatureAnimation,
   snapIKTargetsToCurrentPose,
@@ -116,6 +119,7 @@ import {
   LoopCutSettings,
   MeshData,
   MirrorConfig,
+  ObjectGroup,
   PaintSettings,
   ProportionalEditingSettings,
   PrimitiveType,
@@ -174,7 +178,10 @@ import {
   cloneSceneObject,
   cloneSceneObjects,
   createDefaultMirrorConfig,
+  createEmptyObject,
   createUniqueId,
+  ensureIKControllerEmpties,
+  isEmptyObject,
 } from './engine/objectCore';
 import {
   assignNewVerticesToGroups,
@@ -474,6 +481,19 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as { collections?: SceneCollection[] };
         if (Array.isArray(parsed.collections)) return parsed.collections;
+      }
+    } catch {
+      // Ignore invalid saved state
+    }
+    return [];
+  });
+
+  const [objectGroups, setObjectGroups] = useState<ObjectGroup[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { objectGroups?: ObjectGroup[] };
+        if (Array.isArray(parsed.objectGroups)) return parsed.objectGroups;
       }
     } catch {
       // Ignore invalid saved state
@@ -887,10 +907,22 @@ export default function App() {
       setLoopCutSession(state.loopCutSession || null);
       setEditMirrorPlane(Boolean(state.editMirrorPlane));
       const loadedArms = Array.isArray(state.armatures) ? (state.armatures as ArmatureData[]) : [];
+      const loadedGroups = Array.isArray(state.objectGroups) ? (state.objectGroups as ObjectGroup[]) : [];
+      if (Array.isArray(state.objectGroups)) {
+        setObjectGroups(loadedGroups);
+      }
       if (Array.isArray(state.armatures)) {
-        setArmatures(loadedArms);
+        const loadedObjs = Array.isArray(state.objects) ? (state.objects as SceneObject[]) : [];
+        const synced = ensureIKControllerEmpties(loadedArms, loadedObjs, loadedGroups, {
+          createGroupIfMissing: false,
+        });
+        setArmatures(synced.armatures);
+        if (synced.changed && loadedObjs.length > 0) {
+          setObjects(synced.objects);
+          setObjectGroups(synced.groups);
+        }
         setActiveArmatureId(
-          state.activeArmatureId ?? (loadedArms.length > 0 ? loadedArms[0].id : null)
+          state.activeArmatureId ?? (synced.armatures.length > 0 ? synced.armatures[0].id : null)
         );
       }
       if (Array.isArray(state.constraints) || loadedArms.length > 0) {
@@ -949,7 +981,7 @@ export default function App() {
           drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-          armatures, activeArmatureId, constraints, sceneAnimation, addonsState,
+          armatures, activeArmatureId, objectGroups, constraints, sceneAnimation, addonsState,
           history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
         },
       };
@@ -988,14 +1020,41 @@ export default function App() {
       try {
         localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ objects, collections, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties })
+          JSON.stringify({ objects, collections, objectGroups, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties })
         );
       } catch {
         // Ignore quota exceeded
       }
     }, 450);
     return () => window.clearTimeout(t);
-  }, [objects, collections, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties]);
+  }, [objects, collections, objectGroups, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties]);
+
+  // Auto-promote any legacy armature IK target/pole handles into real Empty objects
+  useEffect(() => {
+    if (!autoSaveReady || armatures.length === 0) return;
+    const needsSync = armatures.some((arm) =>
+      arm.ikChains.some(
+        (ik) =>
+          !ik.targetObjectId ||
+          !objects.some((o) => o.id === ik.targetObjectId && isEmptyObject(o)) ||
+          (Boolean(ik.polePos) &&
+            (!ik.poleObjectId ||
+              !objects.some((o) => o.id === ik.poleObjectId && isEmptyObject(o))))
+      )
+    );
+    if (!needsSync) return;
+    const synced = ensureIKControllerEmpties(armatures, objects, objectGroups, {
+      createGroupIfMissing: true,
+    });
+    if (synced.changed) {
+      setObjects(synced.objects);
+      setArmatures(synced.armatures);
+      setObjectGroups(synced.groups);
+      setConstraints((prev) =>
+        synced.armatures.reduce((acc, arm) => upsertIKConstraintsForArmature(acc, arm), prev)
+      );
+    }
+  }, [autoSaveReady, armatures, objects, objectGroups]);
 
   useEffect(() => {
     try {
@@ -1418,6 +1477,31 @@ export default function App() {
       setLoopCutPickMode(false);
       setEditMirrorPlane(false);
       setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+      if (
+        activeObject &&
+        isEmptyObject(activeObject) &&
+        (mode === 'vertex' || mode === 'edge' || mode === 'face')
+      ) {
+        return;
+      }
+      if (mode === 'bone') {
+        setTransformMode((current) => (current === 'smear' ? 'translate' : current));
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+        setSelectionMode('bone');
+        return;
+      }
+      if (selectionMode === 'bone' && mode === 'object') {
+        setTransformMode((current) =>
+          current === 'extrude' || current === 'smear' ? 'translate' : current
+        );
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+        setSelectionMode('object');
+        return;
+      }
       if (mode === 'object') {
         setTransformMode((current) =>
           current === 'extrude' || current === 'smear' ? 'translate' : current
@@ -1425,7 +1509,7 @@ export default function App() {
       }
       // Convert the current component selection into the destination mode instead
       // of clearing it. This mirrors Blender's selection-mode conversion behavior.
-      if (mode === 'object' || selectionMode === 'object') {
+      if (mode === 'object' || selectionMode === 'object' || selectionMode === 'bone') {
         setSelectedVerts([]);
         setSelectedEdges([]);
         setSelectedFaces([]);
@@ -1514,9 +1598,14 @@ export default function App() {
       if (!opts?.keepCombo && (mode === 'select' || mode === 'extrude' || mode === 'smear' || mode === 'translate' || mode === 'rotate' || mode === 'scale')) {
         setComboTransformModes([]);
       }
+      if (selectionMode === 'bone' && mode === 'smear') {
+        return;
+      }
       const hasCurrentSelection =
         selectionMode === 'object'
           ? Boolean(activeObjectId)
+          : selectionMode === 'bone'
+          ? rigSelection?.kind === 'bone'
           : selectionMode === 'vertex'
           ? selectedVerts.length > 0
           : selectionMode === 'edge'
@@ -1556,7 +1645,9 @@ export default function App() {
       setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
       setTransformMode(mode);
       if (mode === 'extrude') {
-        if (selectionMode === 'object' || selectionMode === 'vertex') {
+        if (selectionMode === 'bone') {
+          showToast('Seret gizmo di ujung bone untuk extrude child bone');
+        } else if (selectionMode === 'object' || selectionMode === 'vertex') {
           setSelectionMode('face');
           setSelectedVerts([]);
           setSelectedEdges([]);
@@ -1581,6 +1672,7 @@ export default function App() {
     [
       activeObjectId,
       selectionMode,
+      rigSelection,
       selectionToolMode,
       selectedVerts.length,
       selectedEdges.length,
@@ -1620,7 +1712,8 @@ export default function App() {
       newMesh: MeshData,
       newOrigin?: Vec3,
       childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
-      nextMirror?: MirrorConfig
+      nextMirror?: MirrorConfig,
+      emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
     ) => {
       const childMap = childUpdates?.length
         ? new Map(childUpdates.map((u) => [u.id, u]))
@@ -1628,6 +1721,18 @@ export default function App() {
       setObjects((prev) =>
         prev.map((o) => {
           if (o.id === objectId) {
+            if (isEmptyObject(o)) {
+              return {
+                ...o,
+                origin: newOrigin ? ([...newOrigin] as Vec3) : o.origin,
+                ...(emptyTransform?.rotation
+                  ? { emptyRotation: [...emptyTransform.rotation] as Vec3 }
+                  : {}),
+                ...(emptyTransform?.scale
+                  ? { emptyScale: [...emptyTransform.scale] as Vec3 }
+                  : {}),
+              };
+            }
             const lockedVertexIds = getLockedVertexIds(
               o.mesh,
               o.vertexGroups,
@@ -1741,14 +1846,37 @@ export default function App() {
       _beforeOrigin?: Vec3,
       afterOrigin?: Vec3,
       childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
-      nextMirror?: MirrorConfig
+      nextMirror?: MirrorConfig,
+      emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
     ) => {
       if (bridgeSession) setBridgeSession(null);
       const childMap = childUpdates?.length
         ? new Map(childUpdates.map((u) => [u.id, u]))
         : null;
+      const movedIKLinks: { armatureId: string; ikId: string; role: 'target' | 'pole'; pos: Vec3 }[] = [];
       const next = objects.map((o) => {
         if (o.id === objectId) {
+          if (isEmptyObject(o)) {
+            const nextOrig = afterOrigin ? ([...afterOrigin] as Vec3) : o.origin;
+            if (o.ikLink && nextOrig) {
+              movedIKLinks.push({
+                armatureId: o.ikLink.armatureId,
+                ikId: o.ikLink.ikId,
+                role: o.ikLink.role,
+                pos: [...nextOrig] as Vec3,
+              });
+            }
+            return {
+              ...o,
+              origin: nextOrig,
+              ...(emptyTransform?.rotation
+                ? { emptyRotation: [...emptyTransform.rotation] as Vec3 }
+                : {}),
+              ...(emptyTransform?.scale
+                ? { emptyScale: [...emptyTransform.scale] as Vec3 }
+                : {}),
+            };
+          }
           const lockedVertexIds = getLockedVertexIds(
             o.mesh,
             o.vertexGroups,
@@ -1808,6 +1936,14 @@ export default function App() {
         }
         const cu = childMap?.get(o.id);
         if (cu) {
+          if (isEmptyObject(o) && o.ikLink) {
+            movedIKLinks.push({
+              armatureId: o.ikLink.armatureId,
+              ikId: o.ikLink.ikId,
+              role: o.ikLink.role,
+              pos: [...cu.origin] as Vec3,
+            });
+          }
           return {
             ...o,
             mesh: cloneMeshData(cu.mesh),
@@ -1828,6 +1964,29 @@ export default function App() {
         return o;
       });
       pushHistory(next);
+      if (movedIKLinks.length > 0) {
+        const nextArms = armaturesRef.current.map((arm) => {
+          const hits = movedIKLinks.filter((h) => h.armatureId === arm.id);
+          if (hits.length === 0) return arm;
+          return {
+            ...arm,
+            ikChains: arm.ikChains.map((ik) => {
+              const tHit = hits.find((h) => h.ikId === ik.id && h.role === 'target');
+              const pHit = hits.find((h) => h.ikId === ik.id && h.role === 'pole');
+              if (!tHit && !pHit) return ik;
+              return {
+                ...ik,
+                ...(tHit ? { targetPos: tHit.pos } : {}),
+                ...(pHit ? { polePos: pHit.pos } : {}),
+              };
+            }),
+          };
+        });
+        setArmatures(nextArms);
+        setConstraints((prev) =>
+          nextArms.reduce((acc, arm) => upsertIKConstraintsForArmature(acc, arm), prev)
+        );
+      }
     },
     [objects, pushHistory, bridgeSession, selectionMode]
   );
@@ -2546,12 +2705,71 @@ export default function App() {
   }, [showToast, restoreSelectionToolModeAfterDeleteBrush]);
 
   const handleBrushDelete = useCallback((verts: number[], edges: EdgeKey[], faces: number[]) => {
-    if (!activeObject || !deleteBrushMode) return;
+    if (!activeObject || !deleteBrushMode || selectionMode === 'bone') return;
     const nextMesh = deleteSelectionFromMesh(activeObject.mesh, selectionMode, verts, edges, faces);
     applyMeshDeletion(nextMesh, 'Elemen pada sapuan brush dihapus');
   }, [activeObject, deleteBrushMode, selectionMode, applyMeshDeletion]);
 
   const handleDeleteSelected = useCallback(() => {
+    if (selectionMode === 'bone') {
+      if (rigSelection?.kind !== 'bone') return;
+      const targetArm = armatures.find((a) => a.id === rigSelection.armatureId);
+      if (!targetArm) return;
+      const deletedBone = targetArm.bones.find((b) => b.id === rigSelection.boneId);
+      const nextArm = deleteBoneFromArmature(targetArm, rigSelection.boneId);
+      if (!nextArm) {
+        const armId = targetArm.id;
+        setSceneAnimPlaying(false);
+        setArmatures((prev) => {
+          const next = prev.filter((a) => a.id !== armId);
+          if (activeArmatureId === armId) {
+            setActiveArmatureId(next[0]?.id ?? null);
+          }
+          return next;
+        });
+        setSceneAnimation((prev) => ({
+          ...prev,
+          tracks: prev.tracks.filter((tr) => !(tr.kind === 'armature' && tr.targetId === armId)),
+        }));
+        setConstraints((prev) => prev.filter((c) => !(c.ownerKind === 'bone' && c.ownerId === armId)));
+        const touchesObject = objects.some((o) => o.armature?.armatureId === armId);
+        if (touchesObject) {
+          pushHistory(
+            objects.map((o) =>
+              o.armature?.armatureId === armId
+                ? { ...o, armature: { ...o.armature, enabled: false, armatureId: null } }
+                : o
+            )
+          );
+        }
+        setRigSelection(null);
+        setSelectionMode('object');
+        showToast('Bone dihapus');
+        return;
+      }
+      setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+      setConstraints((prev) =>
+        prev.filter(
+          (c) =>
+            !(
+              c.ownerKind === 'bone' &&
+              c.ownerId === targetArm.id &&
+              c.ownerBoneId === rigSelection.boneId
+            )
+        )
+      );
+      if (deletedBone?.parentId) {
+        setRigSelection({
+          kind: 'bone',
+          armatureId: nextArm.id,
+          boneId: deletedBone.parentId,
+        });
+      } else {
+        setRigSelection(null);
+      }
+      showToast('Bone dihapus');
+      return;
+    }
     if (!activeObject) return;
     const hasDeletableSelection = selectionMode === 'vertex'
       ? selectedVerts.length > 0
@@ -2578,6 +2796,9 @@ export default function App() {
     showToast('Elemen dihapus');
   }, [
     activeObject,
+    activeArmatureId,
+    armatures,
+    rigSelection,
     selectionMode,
     selectedVerts,
     selectedEdges,
@@ -3181,8 +3402,30 @@ export default function App() {
   // Scene & Export
   const handleUpdateObject = useCallback(
     (id: string, patch: Partial<SceneObject>) => {
+      const target = objects.find((o) => o.id === id);
       const next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
       pushHistory(next);
+      if (target && isEmptyObject(target) && target.ikLink && patch.origin) {
+        const { armatureId, ikId, role } = target.ikLink;
+        const pos = [...patch.origin] as Vec3;
+        const nextArms = armaturesRef.current.map((arm) =>
+          arm.id !== armatureId
+            ? arm
+            : {
+                ...arm,
+                ikChains: arm.ikChains.map((ik) =>
+                  ik.id !== ikId
+                    ? ik
+                    : role === 'target'
+                    ? { ...ik, targetPos: pos }
+                    : { ...ik, polePos: pos }
+                ),
+              }
+        );
+        setArmatures(nextArms);
+        const touched = nextArms.find((a) => a.id === armatureId);
+        if (touched) setConstraints((prev) => upsertIKConstraintsForArmature(prev, touched));
+      }
     },
     [objects, pushHistory]
   );
@@ -3211,6 +3454,25 @@ export default function App() {
           return updated;
         });
       pushHistory(next);
+      if (target && isEmptyObject(target) && target.ikLink) {
+        const { armatureId, ikId, role } = target.ikLink;
+        setArmatures((prev) =>
+          prev.map((arm) =>
+            arm.id !== armatureId
+              ? arm
+              : {
+                  ...arm,
+                  ikChains: arm.ikChains.map((ik) =>
+                    ik.id !== ikId
+                      ? ik
+                      : role === 'target'
+                      ? { ...ik, targetObjectId: null }
+                      : { ...ik, poleObjectId: null, polePos: null }
+                  ),
+                }
+          )
+        );
+      }
       setConstraints((prev) =>
         prev
           .filter((c) => !(c.ownerKind === 'object' && c.ownerId === id))
@@ -3474,6 +3736,95 @@ export default function App() {
     [collections, showToast]
   );
 
+  const handleCreateObjectGroup = useCallback(
+    (name: string) => {
+      const grp: ObjectGroup = {
+        id: `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name,
+        visible: true,
+        collapsed: false,
+        color: '#10b981',
+      };
+      setObjectGroups((prev) => [...prev, grp]);
+      showToast(`Objek Group "${name}" dibuat`);
+    },
+    [showToast]
+  );
+
+  const handleToggleObjectGroupVisibility = useCallback((groupId: string) => {
+    setObjectGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, visible: !g.visible } : g))
+    );
+  }, []);
+
+  const handleToggleObjectGroupCollapsed = useCallback((groupId: string) => {
+    setObjectGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
+    );
+  }, []);
+
+  const handleDeleteObjectGroup = useCallback(
+    (groupId: string) => {
+      const target = objectGroups.find((g) => g.id === groupId);
+      setObjectGroups((prev) => prev.filter((g) => g.id !== groupId));
+      setObjects((prev) =>
+        prev.map((o) => (o.groupId === groupId ? { ...o, groupId: undefined } : o))
+      );
+      setArmatures((prev) =>
+        prev.map((a) => (a.groupId === groupId ? { ...a, groupId: undefined } : a))
+      );
+      if (target) showToast(`Objek Group "${target.name}" dihapus (objek tetap aman)`);
+    },
+    [objectGroups, showToast]
+  );
+
+  const handleAssignObjectToGroup = useCallback(
+    (objectId: string, groupId: string | undefined) => {
+      setObjects((prev) =>
+        prev.map((o) => (o.id === objectId ? { ...o, groupId: groupId || undefined } : o))
+      );
+    },
+    []
+  );
+
+  const handleAssignArmatureToGroup = useCallback(
+    (armatureId: string, groupId: string | undefined) => {
+      setArmatures((prev) =>
+        prev.map((a) => (a.id === armatureId ? { ...a, groupId: groupId || undefined } : a))
+      );
+    },
+    []
+  );
+
+  const handleToggleArmatureVisibility = useCallback((armatureId: string) => {
+    setArmatures((prev) =>
+      prev.map((a) => (a.id === armatureId ? { ...a, visible: !a.visible } : a))
+    );
+  }, []);
+
+  const handleAddEmpty = useCallback(() => {
+    const emptyCount = objects.filter((o) => isEmptyObject(o)).length;
+    const emptyObj = createEmptyObject({
+      name: emptyCount === 0 ? 'Empty' : `Empty ${emptyCount + 1}`,
+      origin: [0, 0.5, 0],
+      emptyDisplay: 'axes',
+      emptySize: 0.35,
+      color: '#f59e0b',
+    });
+    pushHistory([...objects, emptyObj]);
+    setActiveObjectId(emptyObj.id);
+    setRigSelection(null);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('object');
+    setTransformMode('translate');
+    setPendingTransformMode(null);
+    setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+    setActiveDrawer(null);
+    showToast(`"${emptyObj.name}" ditambahkan`);
+  }, [objects, pushHistory, showToast]);
+
   const handleAutoUnwrap = useCallback(() => {
     if (!activeObject) return;
     const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh);
@@ -3518,6 +3869,112 @@ export default function App() {
       );
     },
     []
+  );
+
+  const handleSyncImageBlockData = useCallback((imageBlockId: string, dataUrl: string) => {
+    setObjects((current) => {
+      let changed = false;
+      const next = current.map((object) => {
+        const nodes = object.materialNodes;
+        if (!nodes || !nodes.some((n) => n.type === 'imageTexture' && n.imageBlockId === imageBlockId)) {
+          return object;
+        }
+        changed = true;
+        const materialNodes = nodes.map((node) =>
+          node.type === 'imageTexture' && node.imageBlockId === imageBlockId
+            ? { ...node, imageDataUrl: dataUrl }
+            : node
+        );
+        return { ...object, materialNodes };
+      });
+      return changed ? next : current;
+    });
+  }, []);
+
+  const handleCreateImageDatablockForObject = useCallback(
+    (objectId: string, block: { id: string; name: string; dataUrl: string }) => {
+      const next = objects.map((o) => {
+        if (o.id !== objectId) return o;
+        const { mesh: unwrapped } = autoUnwrapMesh(o.mesh);
+        const baseGraph =
+          o.materialNodes && o.materialNodes.length > 0
+            ? {
+                materialNodes: [...o.materialNodes],
+                materialLinks: [...(o.materialLinks ?? [])],
+              }
+            : createDefaultMaterialGraph(o.color);
+        let nodes = baseGraph.materialNodes;
+        let links = baseGraph.materialLinks;
+        let outputNode = nodes.find((n) => n.type === 'output');
+        if (!outputNode) {
+          outputNode = { id: 'material-output', type: 'output', name: 'Material Output' };
+          nodes = [...nodes, outputNode];
+        }
+        let principledNode = nodes.find((n) => n.type === 'principled');
+        if (!principledNode) {
+          principledNode = {
+            id: 'material-principled',
+            type: 'principled',
+            name: 'Principled BSDF',
+            roughness: 0.5,
+            metallic: 0,
+            specular: 0.5,
+          };
+          nodes = [...nodes, principledNode];
+        }
+        const hasSurfaceLink = links.some(
+          (l) =>
+            l.fromNodeId === principledNode!.id &&
+            l.toNodeId === outputNode!.id &&
+            l.toSocket === 'surface'
+        );
+        if (!hasSurfaceLink) {
+          links = [
+            ...links.filter((l) => !(l.toNodeId === outputNode!.id && l.toSocket === 'surface')),
+            {
+              id: `link-bsdf-out-${Date.now()}`,
+              fromNodeId: principledNode.id,
+              fromSocket: 'bsdf',
+              toNodeId: outputNode.id,
+              toSocket: 'surface',
+            },
+          ];
+        }
+        const stamp = Date.now();
+        const imgNodeId = `material-image-${stamp}`;
+        const imgNode: NonNullable<SceneObject['materialNodes']>[number] = {
+          id: imgNodeId,
+          type: 'imageTexture',
+          name: block.name || 'Image Texture',
+          imageBlockId: block.id,
+          imageName: block.name,
+          imageDataUrl: block.dataUrl,
+        };
+        nodes = [...nodes, imgNode];
+        links = [
+          ...links.filter(
+            (l) => !(l.toNodeId === principledNode!.id && l.toSocket === 'baseColor')
+          ),
+          {
+            id: `link-img-bsdf-${stamp}`,
+            fromNodeId: imgNodeId,
+            fromSocket: 'color',
+            toNodeId: principledNode.id,
+            toSocket: 'baseColor',
+          },
+        ];
+        return {
+          ...o,
+          mesh: unwrapped,
+          textureDataUrl: block.dataUrl,
+          materialNodes: nodes,
+          materialLinks: links,
+        };
+      });
+      pushHistory(next);
+      showToast(`Image "${block.name}" terhubung ke Principled BSDF & Auto Unwrap selesai`);
+    },
+    [objects, pushHistory, showToast]
   );
 
   const handleResetTexture = useCallback(
@@ -3658,30 +4115,48 @@ export default function App() {
           autoWeightFalloff: 2.2,
           weights,
         };
-        setArmatures((prev) => [...prev, newArm]);
-        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, [newArm]));
-        setActiveArmatureId(newArm.id);
-        setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: 'hips' });
-        pushHistory(
-          objects.map((o) => (o.id === activeObject.id ? { ...o, armature: nextCfg } : o))
+        const boundObjects = objects.map((o) =>
+          o.id === activeObject.id ? { ...o, armature: nextCfg } : o
         );
+        const synced = ensureIKControllerEmpties(
+          [newArm],
+          boundObjects,
+          objectGroups,
+          {
+            createGroupIfMissing: true,
+            preferGroupNameByArmId: { [newArm.id]: `${activeObject.name} Rig` },
+            bindObjectIdByArmId: { [newArm.id]: activeObject.id },
+          }
+        );
+        setArmatures((prev) => [...prev, ...synced.armatures]);
+        setObjectGroups(synced.groups);
+        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
+        setActiveArmatureId(newArm.id);
+        setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: 'hips' });
+        pushHistory(synced.objects);
         setActiveDrawer('rig');
         setEditMirrorPlane(false);
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
-        showToast(`Humanoid Rig dibuat & di-bind ke "${activeObject.name}"`);
+        showToast(`Humanoid Rig + IK Empty dibuat & digrup ke "${activeObject.name}"`);
       } else {
-        setArmatures((prev) => [...prev, newArm]);
-        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, [newArm]));
+        const synced = ensureIKControllerEmpties([newArm], objects, objectGroups, {
+          createGroupIfMissing: true,
+          preferGroupNameByArmId: { [newArm.id]: `${newArm.name} Group` },
+        });
+        setArmatures((prev) => [...prev, ...synced.armatures]);
+        setObjectGroups(synced.groups);
+        if (synced.changed) pushHistory(synced.objects);
+        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
         setActiveArmatureId(newArm.id);
         setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: 'hips' });
         setActiveDrawer('rig');
         setEditMirrorPlane(false);
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
-        showToast('Preset Humanoid Skeleton ditambahkan');
+        showToast('Preset Humanoid Skeleton + IK Empty ditambahkan');
       }
       setSceneAnimTime(0);
     },
-    [armatures.length, activeObject, objects, pushHistory, showToast]
+    [armatures.length, activeObject, objects, objectGroups, pushHistory, showToast]
   );
 
   const handleSpawnRiggedMannequin = useCallback(() => {
@@ -3723,12 +4198,23 @@ export default function App() {
       origin: computeMeshOrigin(mesh),
       mesh,
     };
-    setArmatures((prev) => [...prev, arm]);
-    setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, [arm]));
+    const synced = ensureIKControllerEmpties(
+      [arm],
+      [...objects, newObj],
+      objectGroups,
+      {
+        createGroupIfMissing: true,
+        preferGroupNameByArmId: { [arm.id]: newObj.name },
+        bindObjectIdByArmId: { [arm.id]: id },
+      }
+    );
+    setArmatures((prev) => [...prev, ...synced.armatures]);
+    setObjectGroups(synced.groups);
+    setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
     setActiveArmatureId(arm.id);
-    setRigSelection({ kind: 'ikTarget', armatureId: arm.id, ikId: 'arm_ik_R' });
+    setRigSelection({ kind: 'bone', armatureId: arm.id, boneId: 'hips' });
     setSceneAnimTime(0);
-    pushHistory([...objects, newObj]);
+    pushHistory(synced.objects);
     setActiveObjectId(id);
     setSelectionMode('object');
     setSelectedVerts([]);
@@ -3738,8 +4224,8 @@ export default function App() {
     setEditMirrorPlane(false);
     setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
     window.setTimeout(() => viewportRef.current?.focusActiveObject(), 80);
-    showToast('Mannequin Humanoid + Rig IK siap digunakan!');
-  }, [armatures.length, objects, pushHistory, showToast]);
+    showToast('Mannequin + Bone + IK Empty siap dalam 1 Objek Group!');
+  }, [armatures.length, objects, objectGroups, pushHistory, showToast]);
 
   const handleDeleteArmature = useCallback(
     (id: string) => {
@@ -3757,14 +4243,20 @@ export default function App() {
         tracks: prev.tracks.filter((tr) => !(tr.kind === 'armature' && tr.targetId === id)),
       }));
       setConstraints((prev) => prev.filter((c) => !(c.ownerKind === 'bone' && c.ownerId === id)));
-      const touchesObject = objects.some((o) => o.armature?.armatureId === id);
+      const touchesObject = objects.some(
+        (o) =>
+          o.armature?.armatureId === id ||
+          (isEmptyObject(o) && o.ikLink?.armatureId === id)
+      );
       if (touchesObject) {
         pushHistory(
-          objects.map((o) =>
-            o.armature?.armatureId === id
-              ? { ...o, armature: { ...o.armature, enabled: false, armatureId: null } }
-              : o
-          )
+          objects
+            .filter((o) => !(isEmptyObject(o) && o.ikLink?.armatureId === id))
+            .map((o) =>
+              o.armature?.armatureId === id
+                ? { ...o, armature: { ...o.armature, enabled: false, armatureId: null } }
+                : o
+            )
         );
       }
       showToast('Armature dihapus');
@@ -3832,15 +4324,55 @@ export default function App() {
     setSceneAnimPlaying(false);
     const reset = resetArmaturePose(activeArmature);
     setArmatures((prev) => prev.map((a) => (a.id === reset.id ? reset : a)));
-    showToast('Pose di-reset ke T-Pose');
+    showToast('Pose di-reset ke Rest Pose');
   }, [activeArmature, showToast]);
+
+  const handleSetRestPose = useCallback(() => {
+    if (!activeArmature) return;
+    setSceneAnimPlaying(false);
+    const nextArm = applyPoseAsRestPose(activeArmature, constraints);
+    const boundObjects = objects.filter((o) => {
+      const cfg = getArmatureModifierConfig(o);
+      return cfg.enabled && cfg.armatureId === activeArmature.id;
+    });
+    if (boundObjects.length > 0) {
+      pushHistory(
+        objects.map((o) => {
+          const cfg = getArmatureModifierConfig(o);
+          if (!cfg.enabled || cfg.armatureId !== activeArmature.id) return o;
+          return {
+            ...o,
+            mesh: applyArmatureModifier(o.mesh, activeArmature, cfg),
+          };
+        })
+      );
+    }
+    setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+    setConstraints((prev) => upsertIKConstraintsForArmature(prev, nextArm));
+    showToast(
+      boundObjects.length > 0
+        ? `Rest Pose baru disimpan (${boundObjects.length} mesh ikut disesuaikan)`
+        : 'Rest Pose baru disimpan'
+    );
+  }, [activeArmature, constraints, objects, pushHistory, showToast]);
 
   const handleSnapIKToPose = useCallback(() => {
     if (!activeArmature) return;
     const snapped = snapIKTargetsToCurrentPose(activeArmature);
     setArmatures((prev) => prev.map((a) => (a.id === snapped.id ? snapped : a)));
     setConstraints((prev) => upsertIKConstraintsForArmature(prev, snapped));
-    showToast('Target IK diselaraskan ke pose saat ini');
+    // Keep linked IK Empty objects synchronized with the snapped target/pole positions
+    setObjects((prev) =>
+      prev.map((o) => {
+        if (!isEmptyObject(o) || o.ikLink?.armatureId !== snapped.id) return o;
+        const ik = snapped.ikChains.find((c) => c.id === o.ikLink!.ikId);
+        if (!ik) return o;
+        if (o.ikLink.role === 'target') return { ...o, origin: [...ik.targetPos] as Vec3 };
+        if (ik.polePos) return { ...o, origin: [...ik.polePos] as Vec3 };
+        return o;
+      })
+    );
+    showToast('Target IK & Empty diselaraskan ke pose saat ini');
   }, [activeArmature, showToast]);
 
   // Unified Constraint Engine handlers (shared by Object constraints & Rigging IK constraints)
@@ -3869,6 +4401,21 @@ export default function App() {
             ? objects.find((o) => o.id !== ownerId)?.id ?? null
             : null,
       });
+      if (ownerKind === 'bone' && kind === 'ik' && created.ik) {
+        const emptyTarget = createEmptyObject({
+          id: `empty-ik-t-${ownerId}-${created.id}`,
+          name: `IK Target · ${created.name}`,
+          origin: [...created.ik.targetPos] as Vec3,
+          emptyDisplay: 'diamond',
+          emptySize: 0.085,
+          color: '#22d3ee',
+          groupId: targetArm?.groupId,
+          ikLink: { armatureId: ownerId, ikId: created.id, role: 'target' },
+        });
+        created.targetObjectId = emptyTarget.id;
+        created.ik.targetObjectId = emptyTarget.id;
+        pushHistory([...objects, emptyTarget]);
+      }
       setConstraints((prev) => {
         const next = [...prev, created];
         if (ownerKind === 'bone' && kind === 'ik') {
@@ -3877,13 +4424,18 @@ export default function App() {
               a.id === ownerId ? syncArmatureIKChainsFromConstraints(a, next) : a
             )
           );
-          setRigSelection({ kind: 'ikTarget', armatureId: ownerId, ikId: created.id });
+          if (created.ik?.targetObjectId) {
+            setActiveObjectId(created.ik.targetObjectId);
+            setSelectionMode('object');
+          } else {
+            setRigSelection({ kind: 'ikTarget', armatureId: ownerId, ikId: created.id });
+          }
         }
         return next;
       });
       showToast(`Constraint "${created.name}" ditambahkan`);
     },
-    [objects, showToast]
+    [objects, pushHistory, showToast]
   );
 
   const handleUpdateConstraint = useCallback(
@@ -3897,6 +4449,21 @@ export default function App() {
               a.id === updated.ownerId ? syncArmatureIKChainsFromConstraints(a, next) : a
             )
           );
+          if (updated.ik) {
+            const targetEmptyId = updated.ik.targetObjectId ?? updated.targetObjectId;
+            const poleEmptyId = updated.ik.poleObjectId;
+            setObjects((objs) =>
+              objs.map((o) => {
+                if (targetEmptyId && o.id === targetEmptyId) {
+                  return { ...o, origin: [...updated.ik!.targetPos] as Vec3 };
+                }
+                if (poleEmptyId && updated.ik!.polePos && o.id === poleEmptyId) {
+                  return { ...o, origin: [...updated.ik!.polePos] as Vec3 };
+                }
+                return o;
+              })
+            );
+          }
         }
         return next;
       });
@@ -3962,10 +4529,43 @@ export default function App() {
     []
   );
 
+  const handleSelectRig = useCallback((sel: RigSelection) => {
+    setRigSelection(sel);
+    if (sel) {
+      setActiveArmatureId(sel.armatureId);
+    }
+  }, []);
+
+  const handleAddBone = useCallback(() => {
+    setSceneAnimPlaying(false);
+    const index = armatures.length + 1;
+    const newArm = createSingleBoneArmature(
+      `rig-bone-${Date.now()}`,
+      index === 1 ? 'Bone' : `Bone ${index}`
+    );
+    const rootBone = newArm.bones[0];
+    setArmatures((prev) => [...prev, newArm]);
+    setActiveArmatureId(newArm.id);
+    setRigSelection({ kind: 'bone', armatureId: newArm.id, boneId: rootBone.id });
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('bone');
+    setTransformMode('translate');
+    setPendingTransformMode(null);
+    setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+    setActiveDrawer(null);
+    showToast('Bone baru ditambahkan');
+  }, [armatures.length, showToast]);
+
   const handleAddChildBone = useCallback(
     (parentBoneId: string) => {
-      if (!activeArmature) return;
-      const parent = activeArmature.bones.find((b) => b.id === parentBoneId);
+      const targetArm =
+        (rigSelection?.armatureId
+          ? armatures.find((a) => a.id === rigSelection.armatureId)
+          : null) ?? activeArmature;
+      if (!targetArm) return;
+      const parent = targetArm.bones.find((b) => b.id === parentBoneId);
       if (!parent) return;
       const dx = parent.tail[0] - parent.head[0];
       const dy = parent.tail[1] - parent.head[1];
@@ -3974,7 +4574,7 @@ export default function App() {
       const inv = 1 / Math.max(1e-5, Math.hypot(dx, dy, dz));
       const newBone: BoneData = {
         id: `bone-${Date.now()}`,
-        name: `Bone ${activeArmature.bones.length + 1}`,
+        name: `Bone ${targetArm.bones.length + 1}`,
         parentId: parent.id,
         head: [...parent.tail] as Vec3,
         tail: [
@@ -3988,15 +4588,22 @@ export default function App() {
         poseScale: [1, 1, 1],
       };
       const nextArm: ArmatureData = {
-        ...activeArmature,
-        bones: [...activeArmature.bones, newBone],
+        ...targetArm,
+        bones: [...targetArm.bones, newBone],
       };
       setArmatures((prev) => prev.map((a) => (a.id === nextArm.id ? nextArm : a)));
+      setActiveArmatureId(nextArm.id);
       setRigSelection({ kind: 'bone', armatureId: nextArm.id, boneId: newBone.id });
       showToast(`Bone "${newBone.name}" ditambahkan`);
     },
-    [activeArmature, showToast]
+    [activeArmature, armatures, rigSelection, showToast]
   );
+
+  const handleAddChildBoneFromDock = useCallback(() => {
+    if (rigSelection?.kind === 'bone') {
+      handleAddChildBone(rigSelection.boneId);
+    }
+  }, [rigSelection, handleAddChildBone]);
 
   const handleToggleRigPlay = useCallback(() => {
     if (activeArmature) {
@@ -4715,6 +5322,7 @@ export default function App() {
     setEditMirrorPlane(false);
     setPaintSettings((ps) => ({ ...ps, enabled: false }));
     setCollections([]);
+    setObjectGroups([]);
     pushHistory(init);
     setActiveObjectId(init[0].id);
     setSelectedVerts([]);
@@ -4786,10 +5394,19 @@ export default function App() {
         setLoopCutSession(state.loopCutSession || null); setEditMirrorPlane(Boolean(state.editMirrorPlane));
         setRigSelection(null);
         const loadedArms = Array.isArray(state.armatures) ? (state.armatures as ArmatureData[]) : [];
+        const loadedGroups = Array.isArray(state.objectGroups) ? (state.objectGroups as ObjectGroup[]) : [];
+        setObjectGroups(loadedGroups);
         if (Array.isArray(state.armatures)) {
-          setArmatures(loadedArms);
+          const synced = ensureIKControllerEmpties(loadedArms, loaded, loadedGroups, {
+            createGroupIfMissing: false,
+          });
+          setArmatures(synced.armatures);
+          if (synced.changed) {
+            setObjects(synced.objects);
+            setObjectGroups(synced.groups);
+          }
           setActiveArmatureId(
-            state.activeArmatureId ?? (loadedArms.length > 0 ? loadedArms[0].id : null)
+            state.activeArmatureId ?? (synced.armatures.length > 0 ? synced.armatures[0].id : null)
           );
         } else {
           setArmatures([]);
@@ -4831,7 +5448,7 @@ export default function App() {
         materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-        armatures, activeArmatureId, constraints, sceneAnimation, addonsState,
+        armatures, activeArmatureId, objectGroups, constraints, sceneAnimation, addonsState,
         history, historyIndex, dataBlocks: getDataBlocksSnapshot(),
       },
     };
@@ -5297,21 +5914,31 @@ export default function App() {
   }, [activeObject]);
 
   const hasSelection = useMemo(() => {
+    if (selectionMode === 'bone') return rigSelection?.kind === 'bone';
     if (selectionMode === 'object') return Boolean(selectedObject);
     if (selectionMode === 'vertex') return selectedVerts.length > 0;
     if (selectionMode === 'edge') return selectedEdges.length > 0;
     return selectedFaces.length > 0;
-  }, [selectionMode, selectedObject, selectedVerts, selectedEdges, selectedFaces]);
+  }, [selectionMode, rigSelection, selectedObject, selectedVerts, selectedEdges, selectedFaces]);
 
   const selectionSummary = useMemo(() => {
+    if (selectionMode === 'bone') {
+      if (rigSelection?.kind !== 'bone') return 'Pilih bone';
+      const arm = armatures.find((a) => a.id === rigSelection.armatureId);
+      const bone = arm?.bones.find((b) => b.id === rigSelection.boneId);
+      return bone ? `Bone: ${bone.name}` : 'Bone dipilih';
+    }
     if (!selectedObject) return '';
     if (selectionMode === 'object') {
+      if (isEmptyObject(selectedObject)) {
+        return `${selectedObject.name} · ${selectedObject.ikLink ? 'IK Empty' : 'Empty'}`;
+      }
       return `${selectedObject.name} · ${selectedObject.mesh.vertices.length}v ${selectedObject.mesh.faces.length}f`;
     }
     if (selectionMode === 'vertex') return `${selectedVerts.length} Vert dipilih`;
     if (selectionMode === 'edge') return `${selectedEdges.length} Edge dipilih`;
     return `${selectedFaces.length} Face dipilih`;
-  }, [selectedObject, selectionMode, selectedVerts, selectedEdges, selectedFaces]);
+  }, [selectedObject, selectionMode, rigSelection, armatures, selectedVerts, selectedEdges, selectedFaces]);
 
   const handleCameraPreset = (preset: CameraPreset) => {
     viewportRef.current?.setCameraPreset(preset);
@@ -5421,6 +6048,8 @@ export default function App() {
       <div className="w-full h-full flex flex-col bg-[#111318] text-slate-100 overflow-hidden">
       <TopBar
         selectionMode={selectionMode}
+        boneModeActive={rigSelection?.kind === 'bone' || selectionMode === 'bone'}
+        emptyModeActive={Boolean(selectedObject && isEmptyObject(selectedObject))}
         shadingMode={shadingMode}
         gizmoOrientation={gizmoOrientation}
         onChangeGizmoOrientation={setGizmoOrientation}
@@ -5486,7 +6115,15 @@ export default function App() {
           vertexDisplay={vertexDisplay}
           referenceImages={referenceImages}
           onSelectObject={(id) => {
+            const targetObj = objects.find((o) => o.id === id);
             setActiveObjectId(id);
+            setRigSelection(null);
+            if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
+              setSelectionMode('object');
+              setTransformMode((current) =>
+                current === 'extrude' || current === 'smear' ? 'translate' : current
+              );
+            }
             setSelectedVerts([]);
             setSelectedEdges([]);
             setSelectedFaces([]);
@@ -5497,6 +6134,9 @@ export default function App() {
           }}
           onDeselectObject={() => {
             setActiveObjectId('');
+            if (selectionMode === 'object') {
+              setRigSelection(null);
+            }
             setSelectedVerts([]);
             setSelectedEdges([]);
             setSelectedFaces([]);
@@ -5518,10 +6158,12 @@ export default function App() {
           onCommitTexture={handleCommitTexture}
           onDrawObject={handleDrawObject}
           armatures={armatures}
+          objectGroups={objectGroups}
           activeArmatureId={activeArmatureId}
-          rigMode={activeDrawer === 'rig'}
+          rigMode={armatures.length > 0 && !paintSettings.enabled && !drawMode}
+          rigDrawerOpen={activeDrawer === 'rig'}
           rigSelection={rigSelection}
-          onSelectRig={setRigSelection}
+          onSelectRig={handleSelectRig}
           onLiveArmatureChange={handleLiveArmatureChange}
           onCommitArmatureChange={handleCommitArmatureChange}
         />
@@ -5967,16 +6609,40 @@ export default function App() {
         }}
         objects={objects}
         collections={collections}
+        objectGroups={objectGroups}
+        armatures={armatures}
         activeObjectId={activeObject?.id}
+        activeArmatureId={activeArmatureId}
         addonsState={addonsState}
         onSelectObject={(id) => {
+          const targetObj = objects.find((o) => o.id === id);
           setActiveObjectId(id);
+          setRigSelection(null);
+          if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
+            setSelectionMode('object');
+            setTransformMode((current) =>
+              current === 'extrude' || current === 'smear' ? 'translate' : current
+            );
+          }
           setSelectedVerts([]);
           setSelectedEdges([]);
           setSelectedFaces([]);
         }}
         onUpdateObject={handleUpdateObject}
         onDeleteObjectById={handleDeleteObject}
+        onSelectArmature={(id) => {
+          const arm = armatures.find((a) => a.id === id);
+          setSceneAnimPlaying(false);
+          setActiveArmatureId(id);
+          if (arm?.bones[0]) {
+            setRigSelection({ kind: 'bone', armatureId: id, boneId: arm.bones[0].id });
+            setSelectionMode('bone');
+          } else {
+            setRigSelection(null);
+          }
+        }}
+        onToggleArmatureVisibility={handleToggleArmatureVisibility}
+        onDeleteArmature={handleDeleteArmature}
         onSetObjectParent={handleSetObjectParent}
         onMoveObjectToCollection={handleMoveObjectToCollection}
         onToggleObjectCollection={handleToggleObjectCollection}
@@ -5985,6 +6651,12 @@ export default function App() {
         onToggleCollectionVisibility={handleToggleCollectionVisibility}
         onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
         onDeleteCollection={handleDeleteCollection}
+        onCreateObjectGroup={handleCreateObjectGroup}
+        onToggleObjectGroupVisibility={handleToggleObjectGroupVisibility}
+        onToggleObjectGroupCollapsed={handleToggleObjectGroupCollapsed}
+        onDeleteObjectGroup={handleDeleteObjectGroup}
+        onAssignObjectToGroup={handleAssignObjectToGroup}
+        onAssignArmatureToGroup={handleAssignArmatureToGroup}
         onChangeTransformMode={handleChangeTransformMode}
         onChangeSelectionToolMode={(mode) => {
           const nextMode = mode === selectionToolMode && mode !== 'single' ? 'single' : mode;
@@ -6029,6 +6701,7 @@ export default function App() {
         onStartLoopCut={handleStartLoopCut}
         onSubdivide={handleSubdivide}
         onDeleteSelected={handleDeleteSelected}
+        onAddChildBone={selectionMode === 'bone' ? handleAddChildBoneFromDock : undefined}
         onDissolveVertices={handleDissolveVertices}
         onDissolveEdges={handleDissolveEdges}
         onStartDeleteBrush={handleStartDeleteBrush}
@@ -6063,6 +6736,8 @@ export default function App() {
             editMirrorPlane={editMirrorPlane}
             onToggleAddIntoActiveMesh={() => setAddIntoActiveMesh((v) => !v)}
             onAddPrimitive={handleAddPrimitive}
+            onAddEmpty={handleAddEmpty}
+            onAddBone={handleAddBone}
             drawPrimitiveType={drawPrimitiveType}
             drawOrientation={drawOrientation}
             drawModeType={drawModeType}
@@ -6108,10 +6783,20 @@ export default function App() {
             }
             onAutoUnwrap={handleAutoUnwrap}
             onCommitTexture={handleCommitTexture}
+            onSyncImageBlockData={handleSyncImageBlockData}
+            onCreateImageDatablockForObject={handleCreateImageDatablockForObject}
             onResetTexture={handleResetTexture}
             onDownloadTexture={handleDownloadTexture}
             onSelectObject={(id) => {
+              const targetObj = objects.find((o) => o.id === id);
               setActiveObjectId(id);
+              setRigSelection(null);
+              if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
+                setSelectionMode('object');
+                setTransformMode((current) =>
+                  current === 'extrude' || current === 'smear' ? 'translate' : current
+                );
+              }
               setSelectedVerts([]);
               setSelectedEdges([]);
               setSelectedFaces([]);
@@ -6120,6 +6805,7 @@ export default function App() {
             onDeleteObject={handleDeleteObject}
             onResetScene={handleResetScene}
             collections={collections}
+            objectGroups={objectGroups}
             onSetObjectParent={handleSetObjectParent}
             onMoveObjectToCollection={handleMoveObjectToCollection}
             onToggleObjectCollection={handleToggleObjectCollection}
@@ -6128,6 +6814,13 @@ export default function App() {
             onToggleCollectionVisibility={handleToggleCollectionVisibility}
             onToggleCollectionCollapsed={handleToggleCollectionCollapsed}
             onDeleteCollection={handleDeleteCollection}
+            onCreateObjectGroup={handleCreateObjectGroup}
+            onToggleObjectGroupVisibility={handleToggleObjectGroupVisibility}
+            onToggleObjectGroupCollapsed={handleToggleObjectGroupCollapsed}
+            onDeleteObjectGroup={handleDeleteObjectGroup}
+            onAssignObjectToGroup={handleAssignObjectToGroup}
+            onAssignArmatureToGroup={handleAssignArmatureToGroup}
+            onToggleArmatureVisibility={handleToggleArmatureVisibility}
             vertexDisplay={vertexDisplay}
             onUpdateVertexDisplay={(patch) =>
               setVertexDisplay((prev) => ({ ...prev, ...patch }))
@@ -6140,9 +6833,15 @@ export default function App() {
             onUpdateArmatureMod={handleUpdateArmatureMod}
             onApplyArmatureMod={handleApplyArmatureMod}
             onSelectArmature={(id) => {
+              const arm = armatures.find((a) => a.id === id);
               setSceneAnimPlaying(false);
               setActiveArmatureId(id);
-              setRigSelection(null);
+              if (arm?.bones[0]) {
+                setRigSelection({ kind: 'bone', armatureId: id, boneId: arm.bones[0].id });
+                setSelectionMode('bone');
+              } else {
+                setRigSelection(null);
+              }
             }}
             onCreateHumanoid={handleCreateHumanoid}
             onSpawnRiggedMannequin={handleSpawnRiggedMannequin}
@@ -6150,8 +6849,9 @@ export default function App() {
             onUpdateArmature={handleUpdateArmature}
             onBindArmatureToActive={handleBindArmatureToActive}
             onResetPose={handleResetPose}
+            onSetRestPose={handleSetRestPose}
             onSnapIKToPose={handleSnapIKToPose}
-            onSelectRig={setRigSelection}
+            onSelectRig={handleSelectRig}
             onAddChildBone={handleAddChildBone}
             onToggleRigPlay={handleToggleRigPlay}
             onScrubRigTime={handleScrubRigTime}

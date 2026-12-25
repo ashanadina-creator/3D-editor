@@ -27,12 +27,41 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 const listeners = new Set<Listener>();
 
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPersistSnapshot: DataBlock[] | null = null;
+let pendingPersistResolvers: Array<() => void> = [];
+
 function emit() { listeners.forEach((listener) => listener()); }
-function queuePersist(snapshot: DataBlock[]) {
+function flushPersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const snapshot = pendingPersistSnapshot;
+  const resolvers = pendingPersistResolvers;
+  pendingPersistSnapshot = null;
+  pendingPersistResolvers = [];
+  if (!snapshot) {
+    resolvers.forEach((resolve) => resolve());
+    return writeQueue;
+  }
   writeQueue = writeQueue.then(() => persistAll(snapshot)).catch((error) => {
     console.warn('Data-block save failed:', error);
+  }).finally(() => {
+    resolvers.forEach((resolve) => resolve());
   });
   return writeQueue;
+}
+function queuePersist(snapshot: DataBlock[], immediate = false) {
+  pendingPersistSnapshot = snapshot;
+  if (immediate) return flushPersist();
+  return new Promise<void>((resolve) => {
+    pendingPersistResolvers.push(resolve);
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      void flushPersist();
+    }, 250);
+  });
 }
 function openDatabase(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -173,13 +202,13 @@ export function useDataBlocks() {
 }
 export function useImageDataBlocks(): [ImageDataBlock[], (update: ImageDataBlock[] | ((current: ImageDataBlock[]) => ImageDataBlock[])) => void] {
   const all = useDataBlocks();
-  const images = all.filter((block) => block.type === 'image').map((block) => ({
+  const images = React.useMemo(() => all.filter((block) => block.type === 'image').map((block) => ({
     id: block.id, name: block.name,
     dataUrl: String((block.data as { dataUrl?: string }).dataUrl || ''),
     width: Number((block.data as { width?: number }).width || 1024),
     height: Number((block.data as { height?: number }).height || 1024),
-  }));
-  const setImages = (update: ImageDataBlock[] | ((current: ImageDataBlock[]) => ImageDataBlock[])) => {
+  })), [all]);
+  const setImages = React.useCallback((update: ImageDataBlock[] | ((current: ImageDataBlock[]) => ImageDataBlock[])) => {
     const current = blocks.filter((block) => block.type === 'image').map((block) => ({
       id: block.id, name: block.name,
       dataUrl: String((block.data as { dataUrl?: string }).dataUrl || ''),
@@ -188,6 +217,13 @@ export function useImageDataBlocks(): [ImageDataBlock[], (update: ImageDataBlock
     }));
     const nextImages = typeof update === 'function' ? update(current) : update;
     if (nextImages === current) return;
+    if (nextImages.length === current.length && nextImages.every((item, i) =>
+      item.id === current[i].id &&
+      item.name === current[i].name &&
+      item.dataUrl === current[i].dataUrl &&
+      item.width === current[i].width &&
+      item.height === current[i].height
+    )) return;
     const now = Date.now();
     const retained = blocks.filter((block) => block.type !== 'image');
     const next = nextImages.map((item) => {
@@ -197,7 +233,7 @@ export function useImageDataBlocks(): [ImageDataBlock[], (update: ImageDataBlock
     blocks = [...retained, ...next];
     emit();
     void queuePersist(blocks);
-  };
+  }, []);
   return [images, setImages];
 }
 export function getDataBlock<T = Record<string, unknown>>(id: string): DataBlock<T> | undefined {

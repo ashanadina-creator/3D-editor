@@ -47,12 +47,15 @@ import {
 import { cloneMeshData, makeEdgeKey } from '../engine/primitives';
 import { filterVisibleFacesMesh, getHiddenVertexIds } from '../engine/vertexGroups';
 import {
+  buildRestArmatureSnapshot,
   cloneArmatureData,
   computeAutoSkinWeights,
+  createExtrudedChildBone,
   deformPositionsWithArmature,
   evaluateArmaturePose,
   EvaluatedArmature,
   getArmatureModifierConfig,
+  getBoneDescendantIds,
   weightToHeatColor,
 } from '../engine/rigging';
 import {
@@ -68,6 +71,7 @@ import {
   EdgeKey,
   MeshData,
   MirrorConfig,
+  ObjectGroup,
   CursorSelectionSettings,
   PaintSettings,
   ProportionalEditingSettings,
@@ -88,6 +92,7 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
+import { isEmptyObject } from '../engine/objectCore';
 
 interface SilhouetteEdgeEntry {
   ax: number; ay: number; az: number;
@@ -248,7 +253,8 @@ interface Viewport3DProps {
     newMesh: MeshData,
     newOrigin?: Vec3,
     childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
-    nextMirror?: MirrorConfig
+    nextMirror?: MirrorConfig,
+    emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
   ) => void;
   onCommitMeshTransform: (
     objectId: string,
@@ -257,8 +263,10 @@ interface Viewport3DProps {
     beforeOrigin?: Vec3,
     afterOrigin?: Vec3,
     childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
-    nextMirror?: MirrorConfig
+    nextMirror?: MirrorConfig,
+    emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
   ) => void;
+  objectGroups?: ObjectGroup[];
   onLiveMirrorOffset: (objectId: string, offset: [number, number, number]) => void;
   onCommitMirrorOffset: (
     objectId: string,
@@ -277,6 +285,7 @@ interface Viewport3DProps {
   armatures: ArmatureData[];
   activeArmatureId: string | null;
   rigMode: boolean;
+  rigDrawerOpen?: boolean;
   rigSelection: RigSelection;
   onSelectRig: (sel: RigSelection) => void;
   onLiveArmatureChange: (armature: ArmatureData) => void;
@@ -642,6 +651,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         latestArmature?: ArmatureData | null;
         rigBoneId?: string | null;
         rigIkId?: string | null;
+        rigEditMode?: 'pose' | 'edit';
+        rigTransformMode?: 'translate' | 'rotate' | 'scale' | 'extrude';
+        rigBoneStarts?: { id: string; head: Vec3; tail: Vec3 }[];
+        rigPrimaryStartHead?: Vec3;
+        rigPrimaryStartTail?: Vec3;
+        isEmptyTransform?: boolean;
+        beforeEmptyRotation?: Vec3;
+        latestEmptyRotation?: Vec3;
+        beforeEmptyScale?: Vec3;
+        latestEmptyScale?: Vec3;
         startPrePoseWorldQuatInv?: THREE.Quaternion;
         startBonePosePos?: Vec3;
         startAnchorQuatInv?: THREE.Quaternion;
@@ -1882,20 +1901,20 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       virtualMouseDot.style.cssText = 'position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;border:0;border-radius:9999px;background:radial-gradient(circle,#38bdf8 0 9px,rgba(56,189,248,0.22) 10px 18px,transparent 19px);padding:0;touch-action:none;pointer-events:auto;cursor:grab;transition:transform 0.08s ease-out;';
       virtualMouseRing.append(virtualMouseBadge, virtualMouseDot);
       virtualMouseOverlay.append(virtualMouseRing);
-      // Magnet snap line & orange vertex highlight overlays
+      // Magnet snap line & orange vertex highlight overlays (no drop-shadow or will-change layer explosion)
       const virtualMagnetLine = document.createElement('div');
-      virtualMagnetLine.style.cssText = 'position:absolute;height:0;border-top:2px dashed #fb923c;transform-origin:0 50%;pointer-events:none;z-index:21;display:none;filter:drop-shadow(0 0 3px rgba(249,115,22,0.75));';
+      virtualMagnetLine.style.cssText = 'position:absolute;left:0;top:0;height:0;border-top:2px dashed #fb923c;transform-origin:0 50%;pointer-events:none;z-index:21;display:none;';
       const virtualMagnetRing = document.createElement('div');
-      virtualMagnetRing.style.cssText = 'position:absolute;width:18px;height:18px;transform:translate(-50%,-50%);border-radius:9999px;border:2.5px solid #f97316;background:rgba(249,115,22,0.22);box-shadow:0 0 10px rgba(249,115,22,0.85);box-sizing:border-box;pointer-events:none;z-index:22;display:none;';
+      virtualMagnetRing.style.cssText = 'position:absolute;left:0;top:0;width:18px;height:18px;border-radius:9999px;border:2.5px solid #f97316;background:rgba(249,115,22,0.22);box-sizing:border-box;pointer-events:none;z-index:22;display:none;';
       const virtualMagnetPoolLayer = document.createElement('div');
       virtualMagnetPoolLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:21;overflow:hidden;';
       const MAX_EXTRA_MAGNET_OVERLAYS = 31;
       const magnetPoolItems: Array<{ line: HTMLDivElement; ring: HTMLDivElement }> = [];
       for (let i = 0; i < MAX_EXTRA_MAGNET_OVERLAYS; i++) {
         const line = document.createElement('div');
-        line.style.cssText = 'position:absolute;height:0;border-top:1.5px dashed rgba(251,146,60,0.85);transform-origin:0 50%;pointer-events:none;display:none;filter:drop-shadow(0 0 2px rgba(249,115,22,0.55));';
+        line.style.cssText = 'position:absolute;left:0;top:0;height:0;border-top:1.5px dashed rgba(251,146,60,0.85);transform-origin:0 50%;pointer-events:none;display:none;';
         const ring = document.createElement('div');
-        ring.style.cssText = 'position:absolute;width:16px;height:16px;transform:translate(-50%,-50%);border-radius:9999px;border:2px solid #f97316;background:rgba(249,115,22,0.18);box-shadow:0 0 8px rgba(249,115,22,0.7);box-sizing:border-box;pointer-events:none;display:none;';
+        ring.style.cssText = 'position:absolute;left:0;top:0;width:16px;height:16px;border-radius:9999px;border:2px solid #f97316;background:rgba(249,115,22,0.18);box-sizing:border-box;pointer-events:none;display:none;';
         virtualMagnetPoolLayer.append(line, ring);
         magnetPoolItems.push({ line, ring });
       }
@@ -1936,15 +1955,18 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const _twoFingerRight = new THREE.Vector3();
       const _twoFingerUp = new THREE.Vector3();
       const _twoFingerOffset = new THREE.Vector3();
-      const _magnetWorld = new THREE.Vector3();
-      const _magnetProj = new THREE.Vector3();
       const _magnetNdc = new THREE.Vector2();
+      const _magnetVpSize = new THREE.Vector2();
+      const _magnetVpMat = new THREE.Matrix4();
       const _magnetNormMat = new THREE.Matrix3();
       const _magnetFaceNorm = new THREE.Vector3();
+      const _magnetWorld = new THREE.Vector3();
 
       const hasSelectionNow = (p: Viewport3DProps) =>
         p.selectionMode === 'object'
           ? Boolean(p.activeObjectId)
+          : p.selectionMode === 'bone'
+          ? p.rigSelection?.kind === 'bone'
           : p.selectionMode === 'vertex'
           ? p.selectedVerts.length > 0
           : p.selectionMode === 'edge'
@@ -2028,53 +2050,114 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         | { kind: 'edge'; origEdgeKey: EdgeKey; x: number; y: number; dist: number; objectId: string }
         | { kind: 'face'; origFaceId: number; x: number; y: number; dist: number; objectId: string };
 
+      const magnetVertMapCache = new WeakMap<MeshData, ReturnType<typeof getVertMap>>();
+      const magnetEdgeMapCache = new WeakMap<MeshData, Map<EdgeKey, ReturnType<typeof getEdgeMap> extends Map<EdgeKey, infer T> ? T : never>>();
+      const getVertMapCached = (mesh: MeshData) => {
+        let map = magnetVertMapCache.get(mesh);
+        if (!map) {
+          map = getVertMap(mesh);
+          magnetVertMapCache.set(mesh, map);
+        }
+        return map;
+      };
+      const getEdgeMapCached = (mesh: MeshData) => {
+        let map = magnetEdgeMapCache.get(mesh);
+        if (!map) {
+          map = getEdgeMap(mesh);
+          magnetEdgeMapCache.set(mesh, map);
+        }
+        return map;
+      };
+
+      const magnetLastVp = new Float32Array(16);
+      let magnetLastQuery: {
+        mode: SelectionMode;
+        objectId: string | null;
+        candidateMesh: MeshData | null;
+        onlyVisible: boolean;
+        px: number;
+        py: number;
+        radius: number;
+        multi: boolean;
+        hits: MagnetHit[];
+      } | null = null;
+      let magnetObjCentroidCache: { objectsRef: SceneObject[]; ids: string[]; centroids: Float32Array; count: number } | null = null;
+
+      const sameLastVp = (elems: ArrayLike<number>): boolean => {
+        for (let i = 0; i < 16; i++) {
+          if (Math.abs(magnetLastVp[i] - elems[i]) > 1e-5) return false;
+        }
+        return true;
+      };
+
       const findMagnetTargets = (px: number, py: number, radius: number, multi: boolean): MagnetHit[] => {
         const p = propsRef.current;
         const rt = runtimeRef.current;
         if (!rt) return [];
         const cam = rt.activeCamera ?? activeCamera;
-        const rect = renderer.domElement.getBoundingClientRect();
-        const containerRect = container.getBoundingClientRect();
-        const rectW = Math.max(1, rect.width);
-        const rectH = Math.max(1, rect.height);
-        const offX = rect.left - containerRect.left;
-        const offY = rect.top - containerRect.top;
+        renderer.getSize(_magnetVpSize);
+        const rectW = Math.max(1, _magnetVpSize.x);
+        const rectH = Math.max(1, _magnetVpSize.y);
+        const halfW = rectW * 0.5;
+        const halfH = rectH * 0.5;
         const limit = radius + 0.001;
+        const limitSq = limit * limit;
+
+        cam.updateMatrixWorld(false);
+        _magnetVpMat.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+        const m = _magnetVpMat.elements;
 
         if (p.selectionMode === 'object') {
           const objById = new Map(p.objects.map((o) => [o.id, o]));
           const colById = new Map((p.collections ?? []).map((c) => [c.id, c]));
-          let bestObj: MagnetHit | null = null;
-          let bestObjDist = limit;
-          for (const obj of p.objects) {
-            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
-            if (obj.mesh.vertices.length === 0) continue;
-            let sumX = 0;
-            let sumY = 0;
-            let sumZ = 0;
-            for (const v of obj.mesh.vertices) {
-              sumX += v.pos[0];
-              sumY += v.pos[1];
-              sumZ += v.pos[2];
+          if (!magnetObjCentroidCache || magnetObjCentroidCache.objectsRef !== p.objects) {
+            const ids: string[] = [];
+            const centroids = new Float32Array(p.objects.length * 3);
+            let cnt = 0;
+            for (const obj of p.objects) {
+              const verts = obj.mesh.vertices;
+              if (verts.length === 0) continue;
+              let sx = 0, sy = 0, sz = 0;
+              for (let i = 0; i < verts.length; i++) {
+                sx += verts[i].pos[0];
+                sy += verts[i].pos[1];
+                sz += verts[i].pos[2];
+              }
+              const invN = 1 / verts.length;
+              ids.push(obj.id);
+              centroids[cnt * 3] = sx * invN;
+              centroids[cnt * 3 + 1] = sy * invN;
+              centroids[cnt * 3 + 2] = sz * invN;
+              cnt++;
             }
-            const n = obj.mesh.vertices.length;
-            _magnetWorld.set(sumX / n, sumY / n, sumZ / n);
-            _magnetProj.copy(_magnetWorld).project(cam);
-            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-            const ox = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
-            const oy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
-            const d = Math.hypot(ox - px, oy - py);
-            if (d < bestObjDist) {
-              bestObjDist = d;
-              bestObj = { kind: 'object', objectId: obj.id, x: ox, y: oy, dist: d };
+            magnetObjCentroidCache = { objectsRef: p.objects, ids, centroids, count: cnt };
+          }
+          let bestObj: MagnetHit | null = null;
+          let bestObjDistSq = limitSq;
+          for (let i = 0; i < magnetObjCentroidCache.count; i++) {
+            const objId = magnetObjCentroidCache.ids[i];
+            const obj = objById.get(objId);
+            if (!obj || !isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            const cx = magnetObjCentroidCache.centroids[i * 3];
+            const cy = magnetObjCentroidCache.centroids[i * 3 + 1];
+            const cz = magnetObjCentroidCache.centroids[i * 3 + 2];
+            const w = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
+            if (Math.abs(w) < 1e-7) continue;
+            const invW = 1 / w;
+            const nz = (m[2] * cx + m[6] * cy + m[10] * cz + m[14]) * invW;
+            if (nz < -1 || nz > 1) continue;
+            const ox = ((m[0] * cx + m[4] * cy + m[8] * cz + m[12]) * invW + 1) * halfW;
+            const oy = (1 - (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) * invW) * halfH;
+            const dx = ox - px;
+            const dy = oy - py;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestObjDistSq) {
+              bestObjDistSq = dSq;
+              bestObj = { kind: 'object', objectId: objId, x: ox, y: oy, dist: Math.sqrt(dSq) };
             }
           }
           if (bestObj) return [bestObj];
-          // Fallback: raycast directly under cursor cross so large objects can still be snapped in Object mode.
-          _magnetNdc.set(
-            ((px - offX) / rectW) * 2 - 1,
-            -((py - offY) / rectH) * 2 + 1
-          );
+          _magnetNdc.set((px / rectW) * 2 - 1, -(py / rectH) * 2 + 1);
           raycaster.setFromCamera(_magnetNdc, cam);
           const pickMeshes: THREE.Object3D[] = [];
           for (const obj of p.objects) {
@@ -2101,12 +2184,32 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const candidateMesh: MeshData =
           rt.cageMeshByObj.get(activeObj.id) ??
           (hasMirror && mirrorEval ? mirrorEval.mesh : activeObj.mesh);
+
+        // Deduplicate immediate back-to-back calls (syncVirtualCursor + applyVirtualCursorSelection or idle rAF)
+        if (
+          magnetLastQuery &&
+          magnetLastQuery.mode === p.selectionMode &&
+          magnetLastQuery.objectId === activeObj.id &&
+          magnetLastQuery.candidateMesh === candidateMesh &&
+          magnetLastQuery.onlyVisible === Boolean(p.selectionOnlyVisible) &&
+          magnetLastQuery.multi === multi &&
+          Math.abs(magnetLastQuery.px - px) < 0.05 &&
+          Math.abs(magnetLastQuery.py - py) < 0.05 &&
+          Math.abs(magnetLastQuery.radius - radius) < 0.05 &&
+          sameLastVp(m)
+        ) {
+          return magnetLastQuery.hits;
+        }
+
         const occlusionEntry =
           rt.cageHitMeshes.get(activeObj.id) ?? rt.baseHitMeshes.get(activeObj.id);
         const occlusionMesh = occlusionEntry?.mesh;
+        const lockMirror = Boolean(activeObj.mirror.lockMirroredSide);
 
         const isMagnetPointVisible = (
-          worldPoint: THREE.Vector3,
+          wx: number,
+          wy: number,
+          wz: number,
           ndcX: number,
           ndcY: number,
           expectedFaceId?: number
@@ -2124,42 +2227,48 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const hitFaceId = occlusionEntry?.triToFaceId[firstHit.faceIndex ?? -1];
             return hitFaceId === expectedFaceId;
           }
-          const pointDist = raycaster.ray.origin.distanceTo(worldPoint);
+          _magnetWorld.set(wx, wy, wz);
+          const pointDist = raycaster.ray.origin.distanceTo(_magnetWorld);
           return Math.abs(firstHit.distance - pointDist) <= 0.12;
         };
 
+        let result: MagnetHit[];
         let best: MagnetHit | null = null;
-        let bestDist = limit;
+        let bestDistSq = limitSq;
         const multiMap = multi ? new Map<string | number, MagnetHit>() : null;
-        const pushHit = (key: string | number, hit: MagnetHit) => {
+        const pushHit = (key: string | number, hit: MagnetHit, dSq: number) => {
           if (multiMap) {
             const prev = multiMap.get(key);
             if (!prev || hit.dist < prev.dist) multiMap.set(key, hit);
-          } else if (hit.dist < bestDist) {
-            bestDist = hit.dist;
+          } else if (dSq < bestDistSq) {
+            bestDistSq = dSq;
             best = hit;
           }
         };
 
         if (p.selectionMode === 'edge') {
-          const vertices = getVertMap(candidateMesh);
-          const originalEdges = getEdgeMap(activeObj.mesh);
-          for (const edge of getEdgeMap(candidateMesh).values()) {
+          const vertices = getVertMapCached(candidateMesh);
+          const originalEdges = getEdgeMapCached(activeObj.mesh);
+          for (const edge of getEdgeMapCached(candidateMesh).values()) {
             const va = vertices.get(edge.a);
             const vb = vertices.get(edge.b);
             if (!va || !vb) continue;
 
-            _magnetWorld.set(va.pos[0], va.pos[1], va.pos[2]);
-            _magnetProj.copy(_magnetWorld).project(cam);
-            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-            const ax = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
-            const ay = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+            const wa = m[3] * va.pos[0] + m[7] * va.pos[1] + m[11] * va.pos[2] + m[15];
+            if (Math.abs(wa) < 1e-7) continue;
+            const iwa = 1 / wa;
+            const za = (m[2] * va.pos[0] + m[6] * va.pos[1] + m[10] * va.pos[2] + m[14]) * iwa;
+            if (za < -1 || za > 1) continue;
+            const ax = ((m[0] * va.pos[0] + m[4] * va.pos[1] + m[8] * va.pos[2] + m[12]) * iwa + 1) * halfW;
+            const ay = (1 - (m[1] * va.pos[0] + m[5] * va.pos[1] + m[9] * va.pos[2] + m[13]) * iwa) * halfH;
 
-            _magnetWorld.set(vb.pos[0], vb.pos[1], vb.pos[2]);
-            _magnetProj.copy(_magnetWorld).project(cam);
-            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-            const bx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
-            const by = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
+            const wb = m[3] * vb.pos[0] + m[7] * vb.pos[1] + m[11] * vb.pos[2] + m[15];
+            if (Math.abs(wb) < 1e-7) continue;
+            const iwb = 1 / wb;
+            const zb = (m[2] * vb.pos[0] + m[6] * vb.pos[1] + m[10] * vb.pos[2] + m[14]) * iwb;
+            if (zb < -1 || zb > 1) continue;
+            const bx = ((m[0] * vb.pos[0] + m[4] * vb.pos[1] + m[8] * vb.pos[2] + m[12]) * iwb + 1) * halfW;
+            const by = (1 - (m[1] * vb.pos[0] + m[5] * vb.pos[1] + m[9] * vb.pos[2] + m[13]) * iwb) * halfH;
 
             const abx = bx - ax;
             const aby = by - ay;
@@ -2167,8 +2276,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const t = abLenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / abLenSq)) : 0.5;
             const cx = ax + abx * t;
             const cy = ay + aby * t;
-            const d = Math.hypot(cx - px, cy - py);
-            if (d >= (multi ? limit : bestDist)) continue;
+            const dx = cx - px;
+            const dy = cy - py;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= (multi ? limitSq : bestDistSq)) continue;
 
             let originalKey = edge.key;
             if (hasMirror && mirrorEval) {
@@ -2179,7 +2290,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 !originB ||
                 originA.origVertId === null ||
                 originB.origVertId === null ||
-                (activeObj.mirror.lockMirroredSide && (isMirroredSign(originA.sign) || isMirroredSign(originB.sign)))
+                (lockMirror && (isMirroredSign(originA.sign) || isMirroredSign(originB.sign)))
               ) {
                 continue;
               }
@@ -2187,28 +2298,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             }
             if (!originalEdges.has(originalKey)) continue;
 
-            _magnetWorld.set(
-              (va.pos[0] + vb.pos[0]) * 0.5,
-              (va.pos[1] + vb.pos[1]) * 0.5,
-              (va.pos[2] + vb.pos[2]) * 0.5
-            );
-            _magnetProj.copy(_magnetWorld).project(cam);
-            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-            if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
+            const mx = (va.pos[0] + vb.pos[0]) * 0.5;
+            const my = (va.pos[1] + vb.pos[1]) * 0.5;
+            const mz = (va.pos[2] + vb.pos[2]) * 0.5;
+            const wm = m[3] * mx + m[7] * my + m[11] * mz + m[15];
+            if (Math.abs(wm) < 1e-7) continue;
+            const iwm = 1 / wm;
+            const zm = (m[2] * mx + m[6] * my + m[10] * mz + m[14]) * iwm;
+            if (zm < -1 || zm > 1) continue;
+            const ndcX = (m[0] * mx + m[4] * my + m[8] * mz + m[12]) * iwm;
+            const ndcY = (m[1] * mx + m[5] * my + m[9] * mz + m[13]) * iwm;
+            if (!isMagnetPointVisible(mx, my, mz, ndcX, ndcY)) continue;
 
-            pushHit(originalKey, { kind: 'edge', origEdgeKey: originalKey, x: cx, y: cy, dist: d, objectId: activeObj.id });
+            pushHit(originalKey, { kind: 'edge', origEdgeKey: originalKey, x: cx, y: cy, dist: Math.sqrt(dSq), objectId: activeObj.id }, dSq);
           }
-          if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
-          return best ? [best] : [];
-        }
-
-        if (p.selectionMode === 'face') {
-          const vertices = getVertMap(candidateMesh);
+          result = multiMap ? Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist) : (best ? [best] : []);
+        } else if (p.selectionMode === 'face') {
+          const vertices = getVertMapCached(candidateMesh);
           for (const face of candidateMesh.faces) {
-            let sumX = 0;
-            let sumY = 0;
-            let sumZ = 0;
-            let count = 0;
+            let sumX = 0, sumY = 0, sumZ = 0, count = 0;
             for (const id of face.vertIds) {
               const vertex = vertices.get(id);
               if (!vertex) continue;
@@ -2218,55 +2326,75 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               count++;
             }
             if (count === 0) continue;
-            _magnetWorld.set(sumX / count, sumY / count, sumZ / count);
-            _magnetProj.copy(_magnetWorld).project(cam);
-            if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-            const fx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
-            const fy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
-            const d = Math.hypot(fx - px, fy - py);
-            if (d >= (multi ? limit : bestDist)) continue;
+            const wx = sumX / count, wy = sumY / count, wz = sumZ / count;
+            const w = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+            if (Math.abs(w) < 1e-7) continue;
+            const invW = 1 / w;
+            const nz = (m[2] * wx + m[6] * wy + m[10] * wz + m[14]) * invW;
+            if (nz < -1 || nz > 1) continue;
+            const ndcX = (m[0] * wx + m[4] * wy + m[8] * wz + m[12]) * invW;
+            const ndcY = (m[1] * wx + m[5] * wy + m[9] * wz + m[13]) * invW;
+            const fx = (ndcX + 1) * halfW;
+            const fy = (1 - ndcY) * halfH;
+            const dx = fx - px;
+            const dy = fy - py;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= (multi ? limitSq : bestDistSq)) continue;
 
             const origin = hasMirror && mirrorEval ? mirrorEval.faceOrigins.get(face.id) : undefined;
-            if (activeObj.mirror.lockMirroredSide && origin && isMirroredSign(origin.sign)) continue;
-            if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y, face.id)) continue;
+            if (lockMirror && origin && isMirroredSign(origin.sign)) continue;
+            if (!isMagnetPointVisible(wx, wy, wz, ndcX, ndcY, face.id)) continue;
 
             const origFaceId = origin?.origFaceId ?? face.id;
-            pushHit(origFaceId, {
-              kind: 'face',
-              origFaceId,
-              x: fx,
-              y: fy,
-              dist: d,
-              objectId: activeObj.id,
-            });
+            pushHit(origFaceId, { kind: 'face', origFaceId, x: fx, y: fy, dist: Math.sqrt(dSq), objectId: activeObj.id }, dSq);
           }
-          if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
-          return best ? [best] : [];
+          result = multiMap ? Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist) : (best ? [best] : []);
+        } else {
+          const verts = candidateMesh.vertices;
+          for (let i = 0; i < verts.length; i++) {
+            const vertex = verts[i];
+            const wx = vertex.pos[0], wy = vertex.pos[1], wz = vertex.pos[2];
+            const w = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+            if (Math.abs(w) < 1e-7) continue;
+            const invW = 1 / w;
+            const nz = (m[2] * wx + m[6] * wy + m[10] * wz + m[14]) * invW;
+            if (nz < -1 || nz > 1) continue;
+            const ndcX = (m[0] * wx + m[4] * wy + m[8] * wz + m[12]) * invW;
+            const ndcY = (m[1] * wx + m[5] * wy + m[9] * wz + m[13]) * invW;
+            const sx = (ndcX + 1) * halfW;
+            const sy = (1 - ndcY) * halfH;
+            const dx = sx - px;
+            const dy = sy - py;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= (multi ? limitSq : bestDistSq)) continue;
+
+            let originalId = vertex.id;
+            if (hasMirror && mirrorEval) {
+              const origin = mirrorEval.vertOrigins.get(vertex.id);
+              if (!origin || origin.origVertId === null) continue;
+              if (lockMirror && isMirroredSign(origin.sign)) continue;
+              originalId = origin.origVertId;
+            }
+            if (!isMagnetPointVisible(wx, wy, wz, ndcX, ndcY)) continue;
+
+            pushHit(originalId, { kind: 'vertex', origVertId: originalId, x: sx, y: sy, dist: Math.sqrt(dSq), objectId: activeObj.id }, dSq);
+          }
+          result = multiMap ? Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist) : (best ? [best] : []);
         }
 
-        for (const vertex of candidateMesh.vertices) {
-          _magnetWorld.set(vertex.pos[0], vertex.pos[1], vertex.pos[2]);
-          _magnetProj.copy(_magnetWorld).project(cam);
-          if (_magnetProj.z < -1 || _magnetProj.z > 1) continue;
-          const sx = (_magnetProj.x * 0.5 + 0.5) * rectW + offX;
-          const sy = (-_magnetProj.y * 0.5 + 0.5) * rectH + offY;
-          const d = Math.hypot(sx - px, sy - py);
-          if (d >= (multi ? limit : bestDist)) continue;
-
-          let originalId = vertex.id;
-          if (hasMirror && mirrorEval) {
-            const origin = mirrorEval.vertOrigins.get(vertex.id);
-            if (!origin || origin.origVertId === null) continue;
-            if (activeObj.mirror.lockMirroredSide && isMirroredSign(origin.sign)) continue;
-            originalId = origin.origVertId;
-          }
-
-          if (!isMagnetPointVisible(_magnetWorld, _magnetProj.x, _magnetProj.y)) continue;
-
-          pushHit(originalId, { kind: 'vertex', origVertId: originalId, x: sx, y: sy, dist: d, objectId: activeObj.id });
-        }
-        if (multiMap) return Array.from(multiMap.values()).sort((a, b) => a.dist - b.dist);
-        return best ? [best] : [];
+        magnetLastVp.set(m);
+        magnetLastQuery = {
+          mode: p.selectionMode,
+          objectId: activeObj.id,
+          candidateMesh,
+          onlyVisible: Boolean(p.selectionOnlyVisible),
+          px,
+          py,
+          radius,
+          multi,
+          hits: result,
+        };
+        return result;
       };
 
       let skipNextAutoCursorSelect = false;
@@ -2615,9 +2743,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           return;
         }
         const p = propsRef.current;
-        const rect = renderer.domElement.getBoundingClientRect();
-        const w = Math.max(1, rect.width);
-        const h = Math.max(1, rect.height);
+        renderer.getSize(_magnetVpSize);
+        const w = Math.max(1, _magnetVpSize.x);
+        const h = Math.max(1, _magnetVpSize.y);
         const trackingMode = p.cursorSelectionSettings?.trackingMode ?? 'mouse';
         const radius = Math.max(16, Math.min(120, p.cursorSelectionSettings?.radius ?? 38));
 
@@ -2779,17 +2907,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         if (isMagnet && magnetHit) {
           virtualMagnetRing.style.display = 'block';
-          virtualMagnetRing.style.left = `${magnetHit.x}px`;
-          virtualMagnetRing.style.top = `${magnetHit.y}px`;
+          virtualMagnetRing.style.transform = `translate3d(${magnetHit.x}px,${magnetHit.y}px,0) translate(-50%,-50%)`;
           const mdx = magnetHit.x - vcPos.x;
           const mdy = magnetHit.y - vcPos.y;
           const mlen = Math.hypot(mdx, mdy);
           if (mlen > 2) {
             virtualMagnetLine.style.display = 'block';
-            virtualMagnetLine.style.left = `${vcPos.x}px`;
-            virtualMagnetLine.style.top = `${vcPos.y}px`;
             virtualMagnetLine.style.width = `${mlen}px`;
-            virtualMagnetLine.style.transform = `rotate(${Math.atan2(mdy, mdx)}rad)`;
+            virtualMagnetLine.style.transform = `translate3d(${vcPos.x}px,${vcPos.y}px,0) rotate(${Math.atan2(mdy, mdx)}rad)`;
           } else {
             virtualMagnetLine.style.display = 'none';
           }
@@ -2797,22 +2922,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             const extra = magnetHits[i + 1];
             const slot = magnetPoolItems[i];
             if (!extra) {
-              slot.line.style.display = 'none';
-              slot.ring.style.display = 'none';
+              if (slot.line.style.display !== 'none') slot.line.style.display = 'none';
+              if (slot.ring.style.display !== 'none') slot.ring.style.display = 'none';
               continue;
             }
             slot.ring.style.display = 'block';
-            slot.ring.style.left = `${extra.x}px`;
-            slot.ring.style.top = `${extra.y}px`;
+            slot.ring.style.transform = `translate3d(${extra.x}px,${extra.y}px,0) translate(-50%,-50%)`;
             const ex = extra.x - vcPos.x;
             const ey = extra.y - vcPos.y;
             const elen = Math.hypot(ex, ey);
             if (elen > 2) {
               slot.line.style.display = 'block';
-              slot.line.style.left = `${vcPos.x}px`;
-              slot.line.style.top = `${vcPos.y}px`;
               slot.line.style.width = `${elen}px`;
-              slot.line.style.transform = `rotate(${Math.atan2(ey, ex)}rad)`;
+              slot.line.style.transform = `translate3d(${vcPos.x}px,${vcPos.y}px,0) rotate(${Math.atan2(ey, ex)}rad)`;
             } else {
               slot.line.style.display = 'none';
             }
@@ -3809,7 +3931,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const rt = runtimeRef.current;
           if (!rt) return;
           const p = propsRef.current;
-          const evalArm = evaluateArmaturePose(armature);
+          const useRest = p.selectionMode === 'bone';
+          const evalArm = evaluateArmaturePose(
+            useRest ? buildRestArmatureSnapshot(armature) : armature
+          );
           rt.rigEvaluatedById.set(armature.id, evalArm);
 
           // Fast in-place vertex & normal update for all meshes bound to this armature
@@ -3874,7 +3999,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             p.activeArmatureId,
             p.rigSelection,
             p.rigMode,
-            evalCache
+            evalCache,
+            {
+              useRestPose: useRest,
+              highlightExtrudeTail: useRest && p.transformMode === 'extrude',
+            }
           );
           rt.rigPickables = rigRes.pickables;
           rt.rigEvaluatedById = rigRes.evaluatedById;
@@ -4167,6 +4296,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           latestArmature: null as ArmatureData | null,
           rigBoneId: null as string | null,
           rigIkId: null as string | null,
+          rigEditMode: 'pose' as 'pose' | 'edit',
+          rigTransformMode: 'rotate' as 'translate' | 'rotate' | 'scale' | 'extrude',
+          rigBoneStarts: undefined as { id: string; head: Vec3; tail: Vec3 }[] | undefined,
+          rigPrimaryStartHead: undefined as Vec3 | undefined,
+          rigPrimaryStartTail: undefined as Vec3 | undefined,
+          isEmptyTransform: false,
+          beforeEmptyRotation: undefined as Vec3 | undefined,
+          latestEmptyRotation: undefined as Vec3 | undefined,
+          beforeEmptyScale: undefined as Vec3 | undefined,
+          latestEmptyScale: undefined as Vec3 | undefined,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
           startAnchorQuatInv: undefined as THREE.Quaternion | undefined,
@@ -4278,6 +4417,127 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 const bone = arm.bones.find((b) => b.id === rigSel.boneId);
                 const eb = bone ? evalArm.bonesById.get(bone.id) : undefined;
                 if (bone && eb) {
+                  // Bone Edit Mode: directly edit bone rest shape (translate / rotate / scale / extrude child)
+                  if (p.selectionMode === 'bone') {
+                    if (p.transformMode === 'extrude') {
+                      const ext = createExtrudedChildBone(armSnap, bone.id, [...bone.tail] as Vec3);
+                      if (ext) {
+                        runtime.dragState = {
+                          dragging: true,
+                          kind: 'bone',
+                          isExtrude: true,
+                          isObjectTransform: false,
+                          moved: false,
+                          objectId: arm.id,
+                          beforeDragMesh: null,
+                          startMesh: null,
+                          beforeOrigin: null,
+                          latestOrigin: null,
+                          affectedVerts: [],
+                          proportionalWeights: undefined,
+                          startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+                          startAnchorPos: anchor.position.clone(),
+                          latestMesh: null,
+                          reflectSign: [1, 1, 1],
+                          mirrorOffsets: [0, 0, 0],
+                          beforeMirror: null,
+                          shrinkwrapSurface: null,
+                          shrinkwrapOffset: 0,
+                          startMirrorOffset: [0, 0, 0],
+                          latestMirrorOffset: null,
+                          pendingSelection: null,
+                          beforeArmature: armSnap,
+                          latestArmature: ext.armature,
+                          rigBoneId: ext.newBone.id,
+                          rigIkId: null,
+                          rigEditMode: 'edit',
+                          rigTransformMode: 'extrude',
+                          rigBoneStarts: undefined,
+                          rigPrimaryStartHead: [...ext.newBone.head] as Vec3,
+                          rigPrimaryStartTail: [...ext.newBone.tail] as Vec3,
+                          startPrePoseWorldQuatInv: new THREE.Quaternion(),
+                          startBonePosePos: [0, 0, 0],
+                          startAnchorQuatInv: anchor.quaternion.clone().invert(),
+                          startMirrorConfig: null,
+                          latestMirrorConfig: null,
+                          startMirrorQuat: undefined,
+                          startMirrorScale: undefined,
+                          descendantStarts: undefined,
+                          latestChildUpdates: undefined,
+                          isEmptyTransform: false,
+                          beforeEmptyRotation: undefined,
+                          latestEmptyRotation: undefined,
+                          beforeEmptyScale: undefined,
+                          latestEmptyScale: undefined,
+                        };
+                        return;
+                      }
+                    }
+                    const descIds = getBoneDescendantIds(armSnap, bone.id);
+                    const boneStarts = armSnap.bones
+                      .filter((b) => b.id === bone.id || descIds.has(b.id))
+                      .map((b) => ({
+                        id: b.id,
+                        head: [...b.head] as Vec3,
+                        tail: [...b.tail] as Vec3,
+                      }));
+                    const rigTMode: 'translate' | 'rotate' | 'scale' =
+                      p.transformMode === 'translate'
+                        ? 'translate'
+                        : p.transformMode === 'scale'
+                        ? 'scale'
+                        : 'rotate';
+                    runtime.dragState = {
+                      dragging: true,
+                      kind: 'bone',
+                      isExtrude: false,
+                      isObjectTransform: false,
+                      moved: false,
+                      objectId: arm.id,
+                      beforeDragMesh: null,
+                      startMesh: null,
+                      beforeOrigin: null,
+                      latestOrigin: null,
+                      affectedVerts: [],
+                      proportionalWeights: undefined,
+                      startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+                      startAnchorPos: anchor.position.clone(),
+                      latestMesh: null,
+                      reflectSign: [1, 1, 1],
+                      mirrorOffsets: [0, 0, 0],
+                      beforeMirror: null,
+                      shrinkwrapSurface: null,
+                      shrinkwrapOffset: 0,
+                      startMirrorOffset: [0, 0, 0],
+                      latestMirrorOffset: null,
+                      pendingSelection: null,
+                      beforeArmature: armSnap,
+                      latestArmature: cloneArmatureData(armSnap),
+                      rigBoneId: bone.id,
+                      rigIkId: null,
+                      rigEditMode: 'edit',
+                      rigTransformMode: rigTMode,
+                      rigBoneStarts: boneStarts,
+                      rigPrimaryStartHead: [...bone.head] as Vec3,
+                      rigPrimaryStartTail: [...bone.tail] as Vec3,
+                      startPrePoseWorldQuatInv: new THREE.Quaternion(),
+                      startBonePosePos: [0, 0, 0],
+                      startAnchorQuatInv: anchor.quaternion.clone().invert(),
+                      startMirrorConfig: null,
+                      latestMirrorConfig: null,
+                      startMirrorQuat: undefined,
+                      startMirrorScale: undefined,
+                      descendantStarts: undefined,
+                      latestChildUpdates: undefined,
+                      isEmptyTransform: false,
+                      beforeEmptyRotation: undefined,
+                      latestEmptyRotation: undefined,
+                      beforeEmptyScale: undefined,
+                      latestEmptyScale: undefined,
+                    };
+                    return;
+                  }
+
                   const startWorldQuat = new THREE.Quaternion().setFromRotationMatrix(eb.worldMatrix);
                   const startLocalQuat = new THREE.Quaternion().setFromEuler(
                     new THREE.Euler(bone.poseRotation[0], bone.poseRotation[1], bone.poseRotation[2], 'XYZ')
@@ -4311,6 +4571,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     latestArmature: cloneArmatureData(armSnap),
                     rigBoneId: bone.id,
                     rigIkId: null,
+                    rigEditMode: 'pose',
+                    rigTransformMode: 'rotate',
+                    rigBoneStarts: undefined,
+                    rigPrimaryStartHead: undefined,
+                    rigPrimaryStartTail: undefined,
                     startPrePoseWorldQuatInv: prePoseWorldQuat.invert(),
                     startBonePosePos: [...bone.posePosition] as Vec3,
                     startAnchorQuatInv: undefined,
@@ -4320,6 +4585,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     startMirrorScale: undefined,
                     descendantStarts: undefined,
                     latestChildUpdates: undefined,
+                    isEmptyTransform: false,
+                    beforeEmptyRotation: undefined,
+                    latestEmptyRotation: undefined,
+                    beforeEmptyScale: undefined,
+                    latestEmptyScale: undefined,
                   };
                   return;
                 }
@@ -4354,6 +4624,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     latestArmature: cloneArmatureData(armSnap),
                     rigBoneId: null,
                     rigIkId: ik.id,
+                    rigEditMode: 'pose',
+                    rigTransformMode: 'translate',
+                    rigBoneStarts: undefined,
+                    rigPrimaryStartHead: undefined,
+                    rigPrimaryStartTail: undefined,
                     startPrePoseWorldQuatInv: new THREE.Quaternion(),
                     startBonePosePos: [0, 0, 0],
                     startAnchorQuatInv: undefined,
@@ -4363,6 +4638,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     startMirrorScale: undefined,
                     descendantStarts: undefined,
                     latestChildUpdates: undefined,
+                    isEmptyTransform: false,
+                    beforeEmptyRotation: undefined,
+                    latestEmptyRotation: undefined,
+                    beforeEmptyScale: undefined,
+                    latestEmptyScale: undefined,
                   };
                   return;
                 }
@@ -4406,6 +4686,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestArmature: null,
               rigBoneId: null,
               rigIkId: null,
+              rigEditMode: 'pose',
+              rigTransformMode: 'translate',
+              rigBoneStarts: undefined,
+              rigPrimaryStartHead: undefined,
+              rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
               startAnchorQuatInv: undefined,
@@ -4415,6 +4700,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               startMirrorScale: undefined,
               descendantStarts: undefined,
               latestChildUpdates: undefined,
+              isEmptyTransform: false,
+              beforeEmptyRotation: undefined,
+              latestEmptyRotation: undefined,
+              beforeEmptyScale: undefined,
+              latestEmptyScale: undefined,
             };
             return;
           }
@@ -4483,6 +4773,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestArmature: null,
               rigBoneId: null,
               rigIkId: null,
+              rigEditMode: 'pose',
+              rigTransformMode: 'translate',
+              rigBoneStarts: undefined,
+              rigPrimaryStartHead: undefined,
+              rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
               startAnchorQuatInv: undefined,
@@ -4492,16 +4787,24 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               startMirrorScale: undefined,
               descendantStarts: undefined,
               latestChildUpdates: undefined,
+              isEmptyTransform: false,
+              beforeEmptyRotation: undefined,
+              latestEmptyRotation: undefined,
+              beforeEmptyScale: undefined,
+              latestEmptyScale: undefined,
             };
           } else {
-            const affected = getSelectedVertexIds(
-              obj.mesh,
-              p.selectionMode,
-              p.selectedVerts,
-              p.selectedEdges,
-              p.selectedFaces
-            );
-            if (affected.length === 0) return;
+            const isEmptyTarget = isEmptyObject(obj) && isObjectTransform;
+            const affected = isEmptyTarget
+              ? []
+              : getSelectedVertexIds(
+                  obj.mesh,
+                  p.selectionMode,
+                  p.selectedVerts,
+                  p.selectedEdges,
+                  p.selectedFaces
+                );
+            if (!isEmptyTarget && affected.length === 0) return;
 
             const descendantStarts = isObjectTransform
               ? Array.from(getDescendantObjectIds(p.objects, obj.id))
@@ -4524,6 +4827,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               kind: 'mesh',
               isExtrude: false,
               isObjectTransform,
+              isEmptyTransform: isEmptyTarget,
+              beforeEmptyRotation: isEmptyTarget ? ([...(obj.emptyRotation ?? [0, 0, 0])] as Vec3) : undefined,
+              latestEmptyRotation: undefined,
+              beforeEmptyScale: isEmptyTarget ? ([...(obj.emptyScale ?? [1, 1, 1])] as Vec3) : undefined,
+              latestEmptyScale: undefined,
               moved: false,
               objectId: obj.id,
               beforeDragMesh: snap,
@@ -4575,6 +4883,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestArmature: null,
               rigBoneId: null,
               rigIkId: null,
+              rigEditMode: 'pose',
+              rigTransformMode: 'translate',
+              rigBoneStarts: undefined,
+              rigPrimaryStartHead: undefined,
+              rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
               startBonePosePos: [0, 0, 0],
               descendantStarts,
@@ -4587,6 +4900,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (ds.kind === 'bone' || ds.kind === 'ikTarget' || ds.kind === 'ikPole') {
               if (ds.moved && ds.beforeArmature && ds.latestArmature) {
                 p.onCommitArmatureChange(ds.beforeArmature, ds.latestArmature);
+                if (ds.kind === 'bone' && ds.isExtrude && ds.rigBoneId) {
+                  p.onSelectRig({
+                    kind: 'bone',
+                    armatureId: ds.latestArmature.id,
+                    boneId: ds.rigBoneId,
+                  });
+                }
+              } else if (ds.kind === 'bone' && ds.isExtrude && ds.beforeArmature) {
+                runtime.applyLiveArmaturePreview(ds.beforeArmature);
               }
             } else if (ds.kind === 'mirrorPlane') {
               if (ds.moved && ds.beforeMirror && ds.latestMirrorOffset) {
@@ -4627,7 +4949,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 ds.beforeOrigin ?? undefined,
                 ds.latestOrigin ?? undefined,
                 ds.latestChildUpdates,
-                ds.latestMirrorConfig ?? undefined
+                ds.latestMirrorConfig ?? undefined,
+                ds.isEmptyTransform
+                  ? {
+                      rotation: ds.latestEmptyRotation,
+                      scale: ds.latestEmptyScale,
+                    }
+                  : undefined
               );
             }
           }
@@ -4635,6 +4963,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.kind = 'mesh';
           runtime.dragState.isExtrude = false;
           runtime.dragState.isObjectTransform = false;
+          runtime.dragState.isEmptyTransform = false;
+          runtime.dragState.beforeEmptyRotation = undefined;
+          runtime.dragState.latestEmptyRotation = undefined;
+          runtime.dragState.beforeEmptyScale = undefined;
+          runtime.dragState.latestEmptyScale = undefined;
           runtime.dragState.moved = false;
           runtime.dragState.beforeDragMesh = null;
           runtime.dragState.startMesh = null;
@@ -4664,6 +4997,98 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!ds.dragging || !ds.objectId) return;
 
         if (ds.kind === 'bone' && ds.beforeArmature && ds.rigBoneId) {
+          if (ds.rigEditMode === 'edit') {
+            if (ds.isExtrude && ds.latestArmature) {
+              const nextArm = cloneArmatureData(ds.latestArmature);
+              const newBone = nextArm.bones.find((b) => b.id === ds.rigBoneId);
+              if (newBone) {
+                const dist = Math.hypot(
+                  anchor.position.x - newBone.head[0],
+                  anchor.position.y - newBone.head[1],
+                  anchor.position.z - newBone.head[2]
+                );
+                if (dist > 0.02) {
+                  newBone.tail = [
+                    Number(anchor.position.x.toFixed(4)),
+                    Number(anchor.position.y.toFixed(4)),
+                    Number(anchor.position.z.toFixed(4)),
+                  ];
+                  ds.moved = true;
+                  ds.latestArmature = nextArm;
+                  runtime.applyLiveArmaturePreview(nextArm);
+                }
+              }
+              return;
+            }
+
+            const nextArm = cloneArmatureData(ds.beforeArmature);
+            const starts = ds.rigBoneStarts ?? [];
+            const startMap = new Map(starts.map((s) => [s.id, s]));
+
+            if (ds.rigTransformMode === 'translate') {
+              const dx = anchor.position.x - ds.startAnchorPos.x;
+              const dy = anchor.position.y - ds.startAnchorPos.y;
+              const dz = anchor.position.z - ds.startAnchorPos.z;
+              for (const b of nextArm.bones) {
+                const s = startMap.get(b.id);
+                if (!s) continue;
+                b.head = [s.head[0] + dx, s.head[1] + dy, s.head[2] + dz];
+                b.tail = [s.tail[0] + dx, s.tail[1] + dy, s.tail[2] + dz];
+              }
+              ds.moved = Math.hypot(dx, dy, dz) > 0.0005 || ds.moved;
+            } else if (ds.rigTransformMode === 'rotate') {
+              const qInv = ds.startAnchorQuatInv ?? new THREE.Quaternion();
+              const deltaQ = anchor.quaternion.clone().multiply(qInv);
+              const pivot = ds.startAnchorPos;
+              for (const b of nextArm.bones) {
+                const s = startMap.get(b.id);
+                if (!s) continue;
+                _vec3A
+                  .set(s.head[0] - pivot.x, s.head[1] - pivot.y, s.head[2] - pivot.z)
+                  .applyQuaternion(deltaQ);
+                _vec3B
+                  .set(s.tail[0] - pivot.x, s.tail[1] - pivot.y, s.tail[2] - pivot.z)
+                  .applyQuaternion(deltaQ);
+                b.head = [pivot.x + _vec3A.x, pivot.y + _vec3A.y, pivot.z + _vec3A.z];
+                b.tail = [pivot.x + _vec3B.x, pivot.y + _vec3B.y, pivot.z + _vec3B.z];
+              }
+              ds.moved = true;
+            } else if (ds.rigTransformMode === 'scale' && ds.rigPrimaryStartHead && ds.rigPrimaryStartTail) {
+              const rawScale =
+                Math.abs(anchor.scale.y - 1) > 0.001
+                  ? anchor.scale.y
+                  : (anchor.scale.x + anchor.scale.y + anchor.scale.z) / 3;
+              const factor = Math.max(0.05, rawScale);
+              const hx = ds.rigPrimaryStartHead[0];
+              const hy = ds.rigPrimaryStartHead[1];
+              const hz = ds.rigPrimaryStartHead[2];
+              const vx = ds.rigPrimaryStartTail[0] - hx;
+              const vy = ds.rigPrimaryStartTail[1] - hy;
+              const vz = ds.rigPrimaryStartTail[2] - hz;
+              const newTx = hx + vx * factor;
+              const newTy = hy + vy * factor;
+              const newTz = hz + vz * factor;
+              const shiftX = newTx - ds.rigPrimaryStartTail[0];
+              const shiftY = newTy - ds.rigPrimaryStartTail[1];
+              const shiftZ = newTz - ds.rigPrimaryStartTail[2];
+              for (const b of nextArm.bones) {
+                const s = startMap.get(b.id);
+                if (!s) continue;
+                if (b.id === ds.rigBoneId) {
+                  b.tail = [newTx, newTy, newTz];
+                } else {
+                  b.head = [s.head[0] + shiftX, s.head[1] + shiftY, s.head[2] + shiftZ];
+                  b.tail = [s.tail[0] + shiftX, s.tail[1] + shiftY, s.tail[2] + shiftZ];
+                }
+              }
+              ds.moved = Math.abs(factor - 1) > 0.001 || ds.moved;
+            }
+
+            ds.latestArmature = nextArm;
+            runtime.applyLiveArmaturePreview(nextArm);
+            return;
+          }
+
           const nextArm = cloneArmatureData(ds.beforeArmature);
           const bone = nextArm.bones.find((b) => b.id === ds.rigBoneId);
           if (bone) {
@@ -4858,13 +5283,52 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.latestChildUpdates = childUpdates;
         }
 
+        let emptyTransformUpdate: { rotation?: Vec3; scale?: Vec3 } | undefined;
+        if (ds.isEmptyTransform) {
+          const br = ds.beforeEmptyRotation ?? [0, 0, 0];
+          const bs = ds.beforeEmptyScale ?? [1, 1, 1];
+          const rotVec: Vec3 = [
+            anchor.rotation.x,
+            anchor.rotation.y,
+            anchor.rotation.z,
+          ];
+          const scaleVec: Vec3 = [
+            Math.max(0.05, Math.abs(anchor.scale.x || 1) * bs[0]),
+            Math.max(0.05, Math.abs(anchor.scale.y || 1) * bs[1]),
+            Math.max(0.05, Math.abs(anchor.scale.z || 1) * bs[2]),
+          ];
+          ds.latestEmptyRotation = rotVec;
+          ds.latestEmptyScale = scaleVec;
+          emptyTransformUpdate = {
+            rotation: rotVec,
+            scale: propsRef.current.transformMode === 'scale' ? scaleVec : bs,
+          };
+          if (curObj?.ikLink && ds.latestOrigin) {
+            const targetArm = propsRef.current.armatures.find((a) => a.id === curObj.ikLink!.armatureId);
+            if (targetArm) {
+              const liveArm = cloneArmatureData(targetArm);
+              const ik = liveArm.ikChains.find((c) => c.id === curObj.ikLink!.ikId);
+              if (ik) {
+                if (curObj.ikLink.role === 'target') {
+                  ik.targetPos = [...ds.latestOrigin] as Vec3;
+                } else {
+                  ik.polePos = [...ds.latestOrigin] as Vec3;
+                }
+                runtime.applyLiveArmaturePreview(liveArm);
+              }
+            }
+          }
+          void br;
+        }
+
         ds.latestMesh = nextMesh;
         propsRef.current.onLiveMeshChange(
           ds.objectId,
           nextMesh,
           ds.latestOrigin ?? undefined,
           childUpdates,
-          nextMirrorConfig
+          nextMirrorConfig,
+          emptyTransformUpdate
         );
         requestRender();
       });
@@ -6076,8 +6540,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const curCam = runtime.activeCamera;
 
-        // Prioritize picking bones & IK handles when Rig/Pose Mode is active
-        if (p.rigMode && runtime.rigPickables.length > 0) {
+        // Prioritize picking bones & IK handles when Rig is visible in Object/Bone mode (or when Rig drawer is open)
+        if (
+          p.rigMode &&
+          runtime.rigPickables.length > 0 &&
+          (p.selectionMode === 'object' || p.selectionMode === 'bone' || p.rigDrawerOpen)
+        ) {
           raycaster.setFromCamera(pointerNdc, curCam);
           const pickObjs = runtime.rigPickables.map((entry) => entry.object);
           const hits = raycaster.intersectObjects(pickObjs, false);
@@ -6094,6 +6562,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               return;
             }
           }
+        }
+        if (p.selectionMode === 'bone') {
+          return;
         }
 
         if (p.selectionMode === 'object') {
@@ -6515,10 +6986,139 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const objectsById = new Map(props.objects.map((o) => [o.id, o]));
       const collectionsById = new Map((props.collections ?? []).map((c) => [c.id, c]));
+      const objectGroupsById = new Map((props.objectGroups ?? []).map((g) => [g.id, g]));
 
       for (const obj of props.objects) {
-        if (!isObjectEffectivelyVisible(obj, objectsById, collectionsById)) continue;
+        if (!isObjectEffectivelyVisible(obj, objectsById, collectionsById, objectGroupsById)) continue;
         const isActive = obj.id === props.activeObjectId;
+
+        if (isEmptyObject(obj)) {
+          const origin = getObjectOrigin(obj);
+          const rot = obj.emptyRotation ?? [0, 0, 0];
+          const sc = obj.emptyScale ?? [1, 1, 1];
+          const size = Math.max(0.05, obj.emptySize ?? 0.35);
+          const display = obj.emptyDisplay ?? 'axes';
+          const emptyGroup = new THREE.Group();
+          emptyGroup.position.set(origin[0], origin[1], origin[2]);
+          emptyGroup.rotation.set(rot[0], rot[1], rot[2]);
+          emptyGroup.scale.set(sc[0], sc[1], sc[2]);
+
+          const accentHex = isActive
+            ? 0xf59e0b
+            : obj.ikLink?.role === 'target'
+            ? 0x22d3ee
+            : obj.ikLink?.role === 'pole'
+            ? 0xf472b6
+            : new THREE.Color(obj.color || '#cbd5e1').getHex();
+
+          if (display === 'diamond') {
+            const dGeo = new THREE.OctahedronGeometry(size, 0);
+            const dFill = new THREE.Mesh(
+              dGeo,
+              new THREE.MeshBasicMaterial({
+                color: accentHex,
+                transparent: true,
+                opacity: isActive ? 0.55 : 0.32,
+                depthTest: false,
+              })
+            );
+            dFill.renderOrder = 24;
+            emptyGroup.add(dFill);
+            const dWire = new THREE.LineSegments(
+              new THREE.EdgesGeometry(dGeo),
+              new THREE.LineBasicMaterial({
+                color: isActive ? 0xfef3c7 : accentHex,
+                transparent: true,
+                opacity: 0.95,
+                depthTest: false,
+              })
+            );
+            dWire.renderOrder = 25;
+            emptyGroup.add(dWire);
+          } else if (display === 'sphere') {
+            const segs = 24;
+            const ringPts = (plane: 'xy' | 'xz' | 'yz') => {
+              const pts: THREE.Vector3[] = [];
+              for (let i = 0; i <= segs; i++) {
+                const a = (i / segs) * Math.PI * 2;
+                const c = Math.cos(a) * size;
+                const s = Math.sin(a) * size;
+                if (plane === 'xy') pts.push(new THREE.Vector3(c, s, 0));
+                else if (plane === 'xz') pts.push(new THREE.Vector3(c, 0, s));
+                else pts.push(new THREE.Vector3(0, c, s));
+              }
+              return pts;
+            };
+            const ringMat = new THREE.LineBasicMaterial({
+              color: isActive ? 0xfef3c7 : accentHex,
+              transparent: true,
+              opacity: 0.92,
+              depthTest: false,
+            });
+            for (const pl of ['xy', 'xz', 'yz'] as const) {
+              const rLine = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(ringPts(pl)),
+                ringMat.clone()
+              );
+              rLine.renderOrder = 25;
+              emptyGroup.add(rLine);
+            }
+            ringMat.dispose();
+            const dot = new THREE.Mesh(
+              new THREE.SphereGeometry(Math.max(0.014, size * 0.22), 8, 6),
+              new THREE.MeshBasicMaterial({ color: accentHex, depthTest: false })
+            );
+            dot.renderOrder = 26;
+            emptyGroup.add(dot);
+          } else {
+            // Classic Blender Plain Axes Empty (Red X, Green Y, Blue Z — amber highlight when active)
+            const axesMat = new THREE.LineBasicMaterial({
+              vertexColors: true,
+              transparent: true,
+              opacity: isActive ? 1.0 : 0.85,
+              depthTest: false,
+            });
+            const positions = new Float32Array([
+              -size, 0, 0,  size, 0, 0,
+              0, -size, 0,  0, size, 0,
+              0, 0, -size,  0, 0, size,
+            ]);
+            const rx = isActive ? [0.98, 0.75, 0.14] : [0.94, 0.27, 0.27];
+            const gy = isActive ? [0.98, 0.75, 0.14] : [0.2, 0.83, 0.6];
+            const bz = isActive ? [0.98, 0.75, 0.14] : [0.38, 0.65, 0.98];
+            const colors = new Float32Array([
+              ...rx, ...rx,
+              ...gy, ...gy,
+              ...bz, ...bz,
+            ]);
+            const axesGeo = new THREE.BufferGeometry();
+            axesGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            axesGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            const axesLines = new THREE.LineSegments(axesGeo, axesMat);
+            axesLines.renderOrder = 25;
+            emptyGroup.add(axesLines);
+
+            const centerDot = new THREE.Mesh(
+              new THREE.SphereGeometry(Math.max(0.016, size * 0.09), 8, 6),
+              new THREE.MeshBasicMaterial({
+                color: isActive ? 0xf59e0b : 0xf8fafc,
+                depthTest: false,
+              })
+            );
+            centerDot.renderOrder = 26;
+            emptyGroup.add(centerDot);
+          }
+
+          // Invisible hit proxy sphere so Empties are effortless to tap/click on mobile & desktop
+          const hitProxy = new THREE.Mesh(
+            new THREE.SphereGeometry(Math.max(0.11, size * 0.95), 10, 8),
+            new THREE.MeshBasicMaterial({ visible: false })
+          );
+          emptyGroup.add(hitProxy);
+          rt.objectsGroup.add(emptyGroup);
+          rt.activeHitMeshes.set(obj.id, { mesh: hitProxy, triToFaceId: [] });
+          continue;
+        }
 
         const hiddenVertexIds = getHiddenVertexIds(
           obj.mesh,
@@ -6886,7 +7486,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const showWire =
           props.shadingMode === 'wireframe' ||
           props.shadingMode === 'xray' ||
-          (isActive && props.selectionMode !== 'object');
+          (isActive && props.selectionMode !== 'object' && props.selectionMode !== 'bone');
         if (showWire) {
           const wireMat = new THREE.LineBasicMaterial({
             vertexColors: true,
@@ -7229,18 +7829,37 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         });
       }
 
-      // Sync Armatures / Bones / IK Handles
+      // Sync Armatures / Bones (pure bones; hidden if owning ObjectGroup is hidden)
+      const visibleArmatures = props.armatures.filter((a) => {
+        if (!a.groupId) return true;
+        const grp = objectGroupsById.get(a.groupId);
+        return grp ? grp.visible : true;
+      });
+      const useBoneRestPose = props.selectionMode === 'bone';
+      const rigEvalCache = useBoneRestPose
+        ? new Map(
+            visibleArmatures.map((a) => [
+              a.id,
+              evaluateArmaturePose(buildRestArmatureSnapshot(a)),
+            ])
+          )
+        : undefined;
       const rigRes = syncRigGroupVisuals(
         rt.rigGroup,
-        props.armatures,
+        visibleArmatures,
         props.activeArmatureId,
         props.rigSelection,
-        props.rigMode
+        props.rigMode || useBoneRestPose,
+        rigEvalCache,
+        {
+          useRestPose: useBoneRestPose,
+          highlightExtrudeTail: useBoneRestPose && props.transformMode === 'extrude',
+        }
       );
       rt.rigPickables = rigRes.pickables;
       rt.rigEvaluatedById = rigRes.evaluatedById;
 
-      // Attach or detach TransformControls gizmo (Rig Pose / IK, Mirror Plane, OR Mesh Edit gizmo)
+      // Attach or detach TransformControls gizmo (Rig Pose / IK, Bone Edit, Mirror Plane, OR Mesh Edit gizmo)
       const activeObj = props.objects.find((o) => o.id === props.activeObjectId);
 
       const rigHandled = (() => {
@@ -7255,6 +7874,41 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (props.rigSelection.kind === 'bone') {
           const eb = evalArm.bonesById.get(props.rigSelection.boneId);
           if (!eb) return false;
+          if (props.selectionMode === 'bone') {
+            if (props.transformMode === 'select' || props.transformMode === 'smear') {
+              return false;
+            }
+            if (props.transformMode === 'extrude') {
+              rt.anchor.position.copy(eb.tail);
+              rt.anchor.rotation.set(0, 0, 0);
+              rt.anchor.scale.set(1, 1, 1);
+              rt.transform.setSpace('world');
+              rt.transform.setMode('translate');
+              rt.anchor.updateMatrixWorld();
+              rt.transform.attach(rt.anchor);
+              return true;
+            }
+            rt.anchor.position.copy(eb.head);
+            rt.anchor.quaternion.setFromRotationMatrix(eb.restMatrix);
+            rt.anchor.scale.set(1, 1, 1);
+            const gizmoMode =
+              props.transformMode === 'translate'
+                ? 'translate'
+                : props.transformMode === 'scale'
+                ? 'scale'
+                : 'rotate';
+            rt.transform.setSpace(
+              gizmoMode === 'translate'
+                ? props.gizmoOrientation === 'local'
+                  ? 'local'
+                  : 'world'
+                : 'local'
+            );
+            rt.transform.setMode(gizmoMode);
+            rt.anchor.updateMatrixWorld();
+            rt.transform.attach(rt.anchor);
+            return true;
+          }
           rt.anchor.position.copy(eb.head);
           rt.anchor.quaternion.setFromRotationMatrix(eb.worldMatrix);
           rt.anchor.scale.set(1, 1, 1);
@@ -7317,19 +7971,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             )
           : [];
 
+        const isActiveEmpty = Boolean(activeObj && isEmptyObject(activeObj));
         const canAttachExtrude =
+          !isActiveEmpty &&
           props.transformMode === 'extrude' &&
           ((props.selectionMode === 'face' && props.selectedFaces.length > 0) ||
             (props.selectionMode === 'edge' && props.selectedEdges.length > 0));
 
         const shouldAttachGizmo =
+          props.selectionMode !== 'bone' &&
           !props.editMirrorPlane &&
           !props.paintSettings.enabled &&
           !props.navigationOnly &&
           !rt.dragState.dragging &&
           activeObj &&
           activeObj.visible &&
-          affected.length > 0 &&
+          (isActiveEmpty ? props.selectionMode === 'object' : affected.length > 0) &&
           (props.transformMode === 'extrude'
             ? canAttachExtrude
             : props.transformMode !== 'select' && props.transformMode !== 'smear');
@@ -7385,6 +8042,15 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               })()
             : c;
           rt.anchor.position.set(reflectedC[0], reflectedC[1], reflectedC[2]);
+          if (isActiveEmpty && isObjMode && activeObj.emptyRotation) {
+            rt.anchor.rotation.set(
+              activeObj.emptyRotation[0],
+              activeObj.emptyRotation[1],
+              activeObj.emptyRotation[2]
+            );
+          } else {
+            rt.anchor.rotation.set(0, 0, 0);
+          }
           rt.anchor.scale.set(1, 1, 1);
 
           const selectionNormal = computeSelectionNormal(
@@ -7473,6 +8139,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
     }, [
       props.objects,
       props.collections,
+      props.objectGroups,
       props.activeObjectId,
       props.selectionMode,
       props.selectionHighlightMode,
@@ -7685,6 +8352,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             props.transformMode === 'extrude') &&
             (props.selectionMode === 'object'
               ? !props.activeObjectId
+              : props.selectionMode === 'bone'
+              ? props.rigSelection?.kind !== 'bone'
               : props.selectionMode === 'vertex'
               ? props.selectedVerts.length === 0
               : props.selectionMode === 'edge'

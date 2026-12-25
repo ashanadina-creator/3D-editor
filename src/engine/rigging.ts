@@ -563,6 +563,35 @@ export function resetArmaturePose(armature: ArmatureData): ArmatureData {
   return next;
 }
 
+/**
+ * Bakes the armature's current posed bone transforms (including active IK) into the new rest pose
+ * (`head`/`tail`), resetting pose offsets to zero so the rest pose no longer needs to be a T-pose.
+ */
+export function applyPoseAsRestPose(
+  armature: ArmatureData,
+  externalConstraints?: ConstraintDefinition[]
+): ArmatureData {
+  const next = cloneArmatureData(armature);
+  const evaluated = evaluateArmaturePose(next, externalConstraints);
+  for (const b of next.bones) {
+    const eb = evaluated.bonesById.get(b.id);
+    if (!eb) continue;
+    b.head = [eb.head.x, eb.head.y, eb.head.z];
+    b.tail = [eb.tail.x, eb.tail.y, eb.tail.z];
+    b.poseRotation = [0, 0, 0];
+    b.posePosition = [0, 0, 0];
+    b.poseScale = [1, 1, 1];
+  }
+  const boneMap = new Map(next.bones.map((b) => [b.id, b]));
+  for (const ik of next.ikChains) {
+    const eff = boneMap.get(ik.effectorBoneId);
+    if (eff) {
+      ik.targetPos = [...eff.tail] as Vec3;
+    }
+  }
+  return next;
+}
+
 export function snapIKTargetsToCurrentPose(armature: ArmatureData): ArmatureData {
   const next = cloneArmatureData(armature);
   const evaluated = evaluateArmaturePose({
@@ -1004,6 +1033,130 @@ export function createHumanoidArmature(
   };
   arm.animations = createHumanoidPresetAnimations(arm);
   return arm;
+}
+
+export function createSingleBoneArmature(
+  id = `rig-bone-${Date.now()}`,
+  name = 'Bone',
+  head: Vec3 = [0, 0, 0],
+  length = 0.8
+): ArmatureData {
+  const boneId = `bone-${Date.now()}`;
+  return {
+    id,
+    name,
+    visible: true,
+    xRay: true,
+    poseMode: false,
+    showWeights: false,
+    bones: [
+      {
+        id: boneId,
+        name,
+        parentId: null,
+        head: [...head] as Vec3,
+        tail: [head[0], head[1] + length, head[2]],
+        side: 'center',
+        poseRotation: [0, 0, 0],
+        posePosition: [0, 0, 0],
+        poseScale: [1, 1, 1],
+      },
+    ],
+    ikChains: [],
+    animations: [],
+    activeAnimationId: null,
+  };
+}
+
+export function getBoneDescendantIds(armature: ArmatureData, rootBoneId: string): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const b of armature.bones) {
+    if (!b.parentId) continue;
+    const list = childrenByParent.get(b.parentId);
+    if (list) list.push(b.id);
+    else childrenByParent.set(b.parentId, [b.id]);
+  }
+  const result = new Set<string>();
+  const stack = [...(childrenByParent.get(rootBoneId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (result.has(id)) continue;
+    result.add(id);
+    const kids = childrenByParent.get(id);
+    if (kids) stack.push(...kids);
+  }
+  return result;
+}
+
+export function buildRestArmatureSnapshot(armature: ArmatureData): ArmatureData {
+  return {
+    ...armature,
+    ikChains: armature.ikChains.map((ik) => ({ ...ik, enabled: false })),
+    bones: armature.bones.map((b) => ({
+      ...b,
+      poseRotation: [0, 0, 0] as Vec3,
+      posePosition: [0, 0, 0] as Vec3,
+      poseScale: [1, 1, 1] as Vec3,
+    })),
+  };
+}
+
+export function createExtrudedChildBone(
+  armature: ArmatureData,
+  parentBoneId: string,
+  tailPos?: Vec3
+): { armature: ArmatureData; newBone: BoneData } | null {
+  const parent = armature.bones.find((b) => b.id === parentBoneId);
+  if (!parent) return null;
+  const dx = parent.tail[0] - parent.head[0];
+  const dy = parent.tail[1] - parent.head[1];
+  const dz = parent.tail[2] - parent.head[2];
+  const origLen = Math.hypot(dx, dy, dz);
+  const len = Math.max(0.08, origLen * 0.75);
+  const inv = 1 / Math.max(1e-5, origLen);
+  const nextTail: Vec3 = tailPos
+    ? ([...tailPos] as Vec3)
+    : [
+        parent.tail[0] + (origLen > 1e-5 ? dx * inv * len : 0),
+        parent.tail[1] + (origLen > 1e-5 ? dy * inv * len : len),
+        parent.tail[2] + (origLen > 1e-5 ? dz * inv * len : 0),
+      ];
+  const newBone: BoneData = {
+    id: `bone-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name: `Bone ${armature.bones.length + 1}`,
+    parentId: parent.id,
+    head: [...parent.tail] as Vec3,
+    tail: nextTail,
+    side: parent.side,
+    poseRotation: [0, 0, 0],
+    posePosition: [0, 0, 0],
+    poseScale: [1, 1, 1],
+  };
+  return {
+    armature: {
+      ...armature,
+      bones: [...armature.bones, newBone],
+    },
+    newBone,
+  };
+}
+
+export function deleteBoneFromArmature(
+  armature: ArmatureData,
+  boneId: string
+): ArmatureData | null {
+  const target = armature.bones.find((b) => b.id === boneId);
+  if (!target) return armature;
+  const remaining = armature.bones
+    .filter((b) => b.id !== boneId)
+    .map((b) => (b.parentId === boneId ? { ...b, parentId: target.parentId } : b));
+  if (remaining.length === 0) return null;
+  const validIds = new Set(remaining.map((b) => b.id));
+  return {
+    ...armature,
+    bones: remaining,
+    ikChains: armature.ikChains.filter((ik) => validIds.has(ik.effectorBoneId)),
+  };
 }
 
 function easeSmooth(t: number): number {

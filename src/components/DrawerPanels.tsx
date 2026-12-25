@@ -1,6 +1,8 @@
 import React, { useRef } from 'react';
 import {
+  Bone,
   Check,
+  Crosshair,
   Eye,
   EyeOff,
   FlipHorizontal2,
@@ -23,6 +25,7 @@ import {
   getSubdivideConfig,
 } from '../engine/meshModifiers';
 import { getArmatureModifierConfig } from '../engine/rigging';
+import { isEmptyObject } from '../engine/objectCore';
 import { AnimatableSlider } from './AnimatableValue';
 import {
   ArmatureData,
@@ -31,6 +34,7 @@ import {
   ConstraintKind,
   GeometryNodesModifierConfig,
   MirrorConfig,
+  ObjectGroup,
   PaintSettings,
   PrimitiveType,
   ReferenceImage,
@@ -79,6 +83,8 @@ interface DrawerPanelsProps {
   editMirrorPlane: boolean;
   onToggleAddIntoActiveMesh: () => void;
   onAddPrimitive: (type: PrimitiveType) => void;
+  onAddEmpty?: () => void;
+  onAddBone?: () => void;
   onChangeDrawPrimitive: (type: PrimitiveType) => void;
   onChangeDrawOrientation: (orientation: 'camera' | 'world') => void;
   onChangeDrawModeType: (mode: 'free' | 'uniform' | 'sequence') => void;
@@ -109,14 +115,18 @@ interface DrawerPanelsProps {
   onRemoveReference: (id: string) => void;
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
   onAutoUnwrap: () => void;
-  onCommitTexture: (objectId: string, dataUrl: string) => void;
+  onCommitTexture: (objectId: string, dataUrl: string, imageBlockId?: string) => void;
+  onSyncImageBlockData?: (imageBlockId: string, dataUrl: string) => void;
+  onCreateImageDatablockForObject?: (objectId: string, block: { id: string; name: string; dataUrl: string }) => void;
   onResetTexture: (objectId: string) => void;
   onDownloadTexture: () => void;
-  onSelectObject: (id: string) => void;
+  selectedObjectIds?: string[];
+  onSelectObject: (id: string, options?: { multi?: boolean }) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
   onResetScene: () => void;
   collections: SceneCollection[];
+  objectGroups?: ObjectGroup[];
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
   onToggleObjectCollection: (objectId: string, collectionId: string) => void;
@@ -125,6 +135,13 @@ interface DrawerPanelsProps {
   onToggleCollectionVisibility: (collectionId: string) => void;
   onToggleCollectionCollapsed: (collectionId: string) => void;
   onDeleteCollection: (collectionId: string) => void;
+  onCreateObjectGroup?: (name: string) => void;
+  onToggleObjectGroupVisibility?: (groupId: string) => void;
+  onToggleObjectGroupCollapsed?: (groupId: string) => void;
+  onDeleteObjectGroup?: (groupId: string) => void;
+  onAssignObjectToGroup?: (objectId: string, groupId: string | undefined) => void;
+  onAssignArmatureToGroup?: (armatureId: string, groupId: string | undefined) => void;
+  onToggleArmatureVisibility?: (armatureId: string) => void;
   vertexDisplay: VertexDisplaySettings;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
   armatures: ArmatureData[];
@@ -141,6 +158,7 @@ interface DrawerPanelsProps {
   onUpdateArmature: (arm: ArmatureData, commit?: boolean) => void;
   onBindArmatureToActive: (armatureId: string) => void;
   onResetPose: () => void;
+  onSetRestPose: () => void;
   onSnapIKToPose: () => void;
   onSelectRig: (sel: RigSelection) => void;
   onAddChildBone: (parentBoneId: string) => void;
@@ -231,6 +249,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   editMirrorPlane,
   onToggleAddIntoActiveMesh,
   onAddPrimitive,
+  onAddEmpty,
+  onAddBone,
   onChangeDrawPrimitive,
   onChangeDrawOrientation,
   onChangeDrawModeType,
@@ -262,13 +282,17 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdatePaintSettings,
   onAutoUnwrap,
   onCommitTexture,
+  onSyncImageBlockData,
+  onCreateImageDatablockForObject,
   onResetTexture,
   onDownloadTexture,
+  selectedObjectIds,
   onSelectObject,
   onUpdateObject,
   onDeleteObject,
   onResetScene,
   collections,
+  objectGroups,
   onSetObjectParent,
   onMoveObjectToCollection,
   onToggleObjectCollection,
@@ -277,6 +301,13 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onToggleCollectionVisibility,
   onToggleCollectionCollapsed,
   onDeleteCollection,
+  onCreateObjectGroup,
+  onToggleObjectGroupVisibility,
+  onToggleObjectGroupCollapsed,
+  onDeleteObjectGroup,
+  onAssignObjectToGroup,
+  onAssignArmatureToGroup,
+  onToggleArmatureVisibility,
   vertexDisplay,
   onUpdateVertexDisplay,
   armatures,
@@ -293,6 +324,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdateArmature,
   onBindArmatureToActive,
   onResetPose,
+  onSetRestPose,
   onSnapIKToPose,
   onSelectRig,
   onAddChildBone,
@@ -460,6 +492,45 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               ))}
             </div>
           </div>
+          {(onAddEmpty || onAddBone) && (
+            <div className="space-y-1.5 pt-1">
+              <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Controller &amp; Rig</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {onAddEmpty && (
+                  <button
+                    type="button"
+                    onClick={onAddEmpty}
+                    className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-cyan-500/30 flex items-center justify-between text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Crosshair className="w-4 h-4 text-cyan-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-cyan-100 truncate">Empty</div>
+                        <div className="text-[10px] text-slate-400 truncate">Kontrol driver / constraint</div>
+                      </div>
+                    </div>
+                    <Plus className="w-4 h-4 text-cyan-300 shrink-0" />
+                  </button>
+                )}
+                {onAddBone && (
+                  <button
+                    type="button"
+                    onClick={onAddBone}
+                    className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-amber-500/30 flex items-center justify-between text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Bone className="w-4 h-4 text-amber-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-amber-100 truncate">Bone</div>
+                        <div className="text-[10px] text-slate-400 truncate">Tambah 1 bone baru</div>
+                      </div>
+                    </div>
+                    <Plus className="w-4 h-4 text-amber-400 shrink-0" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1326,6 +1397,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           rigSelection={rigSelection}
           onSelectArmature={onSelectArmature}
           onSelectRig={onSelectRig}
+          onSelectObject={onSelectObject}
           onAddConstraint={onAddConstraint}
           onUpdateConstraint={onUpdateConstraint}
           onDeleteConstraint={onDeleteConstraint}
@@ -1351,8 +1423,10 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onUpdateArmature={onUpdateArmature}
           onBindArmatureToActive={onBindArmatureToActive}
           onResetPose={onResetPose}
+          onSetRestPose={onSetRestPose}
           onSnapIKToPose={onSnapIKToPose}
           onSelectRig={onSelectRig}
+          onSelectObject={onSelectObject}
           onAddChildBone={onAddChildBone}
           onTogglePlay={onToggleRigPlay}
           onScrubTime={onScrubRigTime}
@@ -1720,7 +1794,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
         <div className="max-w-3xl mx-auto space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-300">
-              Objek Scene ({objects.length})
+              Objek Scene ({objects.length + armatures.length})
             </span>
             <button
               type="button"
@@ -1734,11 +1808,18 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           <CollectionTreeView
             objects={objects}
             collections={collections}
+            objectGroups={objectGroups}
+            armatures={armatures}
             activeObjectId={activeObject?.id}
+            selectedObjectIds={selectedObjectIds}
+            activeArmatureId={activeArmatureId}
             addonsState={addonsState}
             onSelectObject={onSelectObject}
             onUpdateObject={onUpdateObject}
             onDeleteObject={onDeleteObject}
+            onSelectArmature={onSelectArmature}
+            onToggleArmatureVisibility={onToggleArmatureVisibility}
+            onDeleteArmature={onDeleteArmature}
             onSetObjectParent={onSetObjectParent}
             onMoveObjectToCollection={onMoveObjectToCollection}
             onToggleObjectCollection={onToggleObjectCollection}
@@ -1747,9 +1828,60 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             onToggleCollectionVisibility={onToggleCollectionVisibility}
             onToggleCollectionCollapsed={onToggleCollectionCollapsed}
             onDeleteCollection={onDeleteCollection}
+            onCreateObjectGroup={onCreateObjectGroup}
+            onToggleObjectGroupVisibility={onToggleObjectGroupVisibility}
+            onToggleObjectGroupCollapsed={onToggleObjectGroupCollapsed}
+            onDeleteObjectGroup={onDeleteObjectGroup}
+            onAssignObjectToGroup={onAssignObjectToGroup}
+            onAssignArmatureToGroup={onAssignArmatureToGroup}
           />
 
-          {activeObject && (
+          {activeObject && isEmptyObject(activeObject) ? (
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>Empty Controller</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {(['axes', 'diamond', 'sphere'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onUpdateObject(activeObject.id, { emptyDisplay: mode })}
+                      className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-medium capitalize ${
+                        (activeObject.emptyDisplay ?? 'axes') === mode
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                          : 'bg-[#222630] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {activeObject.ikLink && (
+                <div className="rounded-lg bg-cyan-500/10 border border-cyan-400/25 px-2.5 py-1.5 text-[11px] text-cyan-100">
+                  Mengontrol {activeObject.ikLink.role === 'target' ? 'IK Target' : 'IK Pole'} pada{' '}
+                  <strong className="font-semibold">
+                    {armatures.find((a) => a.id === activeObject.ikLink?.armatureId)?.name ?? 'Armature'}
+                  </strong>
+                </div>
+              )}
+              <AnimatableSlider
+                id="ui:empty.size"
+                label="Ukuran Empty"
+                min={0.05}
+                max={1.2}
+                step={0.02}
+                value={activeObject.emptySize ?? 0.35}
+                onChangeLive={(v) => onUpdateObject(activeObject.id, { emptySize: v })}
+                formatValue={(v) => `${v.toFixed(2)}`}
+                labelWidthClass="w-24"
+                valueWidthClass="w-11"
+              />
+            </div>
+          ) : activeObject && (
             <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-1.5">
                 {COLOR_SWATCHES.map((hex) => (
@@ -1838,6 +1970,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onUpdatePaintSettings={onUpdatePaintSettings}
           onAutoUnwrap={onAutoUnwrap}
           onCommitTexture={onCommitTexture}
+          onSyncImageBlockData={onSyncImageBlockData}
+          onCreateImageDatablockForObject={onCreateImageDatablockForObject}
           onResetTexture={onResetTexture}
           onDownloadTexture={onDownloadTexture}
         />

@@ -175,11 +175,14 @@ export function ikChainToConstraint(armatureId: string, ik: IKChain): Constraint
     ownerKind: 'bone',
     ownerId: armatureId,
     ownerBoneId: ik.effectorBoneId,
+    targetObjectId: ik.targetObjectId ?? null,
     ik: {
       childBoneId: ik.childBoneId ?? null,
       chainLength: ik.chainLength,
       targetPos: [...ik.targetPos] as Vec3,
       polePos: ik.polePos ? ([...ik.polePos] as Vec3) : null,
+      targetObjectId: ik.targetObjectId ?? null,
+      poleObjectId: ik.poleObjectId ?? null,
       iterations: ik.iterations,
     },
   };
@@ -196,6 +199,8 @@ export function constraintToIKChain(c: ConstraintDefinition): IKChain | null {
     chainLength: c.ik.chainLength,
     targetPos: [...c.ik.targetPos] as Vec3,
     polePos: c.ik.polePos ? ([...c.ik.polePos] as Vec3) : null,
+    targetObjectId: c.ik.targetObjectId ?? c.targetObjectId ?? null,
+    poleObjectId: c.ik.poleObjectId ?? null,
     weight: Math.max(0, Math.min(1, c.influence)),
     iterations: c.ik.iterations,
   };
