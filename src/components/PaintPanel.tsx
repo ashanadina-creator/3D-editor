@@ -19,6 +19,7 @@ import {
   Maximize2,
   Move,
   PaintBucket,
+  Pipette,
   RotateCcw,
   Sparkles,
   X,
@@ -93,13 +94,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move'>('brush');
   const [brushHardness, setBrushHardness] = useState(85);
   const [brushFlow, setBrushFlow] = useState(100);
   const [brushSpacing, setBrushSpacing] = useState(18);
   const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>('source-over');
   const [brushPreset, setBrushPreset] = useState<'hard' | 'soft' | 'airbrush' | 'pencil'>('hard');
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
+  const moveDragRef = useRef<{pointerId:number;startX:number;startY:number;dx:number;dy:number;source:HTMLCanvasElement;cutout:HTMLCanvasElement;hasSelection:boolean}|null>(null);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
   const [warpBounds, setWarpBounds] = useState({ x: 0, y: 0, width: 1024, height: 1024 });
@@ -525,6 +527,48 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       warpDragRef.current = null;
       return;
     }
+    if (activeTool === 'picker') {
+      const pt = getCanvasPoint(e);
+      const ctx = paintCanvasRef.current?.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        try {
+          const pixel = ctx.getImageData(Math.max(0, Math.min(1023, Math.floor(pt.x))), Math.max(0, Math.min(1023, Math.floor(pt.y))), 1, 1).data;
+          if (pixel[3] > 0) {
+            const hex = '#' + Array.from(pixel.slice(0, 3)).map(value => value.toString(16).padStart(2, '0')).join('');
+            onUpdatePaintSettings({ color: hex });
+          }
+        } catch { /* Canvas may be unavailable or tainted. */ }
+      }
+      return;
+    }
+    if (activeTool === 'move') {
+      const canvas = paintCanvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx || !canvasReadyRef.current) return;
+      const source = document.createElement('canvas');
+      source.width = source.height = 1024;
+      const sourceCtx = source.getContext('2d');
+      const cutout = document.createElement('canvas');
+      cutout.width = cutout.height = 1024;
+      const cutoutCtx = cutout.getContext('2d');
+      if (!sourceCtx || !cutoutCtx) return;
+      sourceCtx.drawImage(canvas, 0, 0);
+      const hasSelection = selection.length >= 3;
+      if (hasSelection) {
+        cutoutCtx.save();
+        cutoutCtx.beginPath();
+        selection.forEach((point, index) => index === 0 ? cutoutCtx.moveTo(point.x, point.y) : cutoutCtx.lineTo(point.x, point.y));
+        cutoutCtx.closePath();
+        cutoutCtx.clip();
+        cutoutCtx.drawImage(source, 0, 0);
+        cutoutCtx.restore();
+      } else {
+        cutoutCtx.drawImage(source, 0, 0);
+      }
+      moveDragRef.current = { pointerId: e.pointerId, startX: pt.x, startY: pt.y, dx: 0, dy: 0, source, cutout, hasSelection };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
     if (activeTool === 'select') { const pt=getCanvasPoint(e); selectionDraftRef.current=[pt]; setSelection([pt]); e.currentTarget.setPointerCapture(e.pointerId); return; }
     if (activeTool === 'warp') { const pt=getCanvasPoint(e); let nearest=0; for(let i=1;i<warpPoints.length;i++) if(Math.hypot(warpPoints[i].x-pt.x,warpPoints[i].y-pt.y)<Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)) nearest=i; if(Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)<90){warpDragRef.current=nearest;e.currentTarget.setPointerCapture(e.pointerId);} return; }
     if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
@@ -554,6 +598,28 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
+    if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
+      const drag = moveDragRef.current;
+      const pt = getCanvasPoint(e);
+      drag.dx = pt.x - drag.startX;
+      drag.dy = pt.y - drag.startY;
+      const canvas = paintCanvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, 1024, 1024);
+      if (drag.hasSelection) {
+        ctx.drawImage(drag.source, 0, 0);
+        ctx.save();
+        ctx.beginPath();
+        selection.forEach((point, index) => index === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y));
+        ctx.closePath();
+        ctx.clip();
+        ctx.clearRect(0, 0, 1024, 1024);
+        ctx.restore();
+      }
+      ctx.drawImage(drag.cutout, drag.dx, drag.dy);
+      return;
+    }
     if(activeTool==='select' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
@@ -565,6 +631,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && (activeTool === 'brush' || activeTool === 'eraser')) return;
+    if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
+      const drag = moveDragRef.current;
+      moveDragRef.current = null;
+      if (Math.abs(drag.dx) > 0.01 || Math.abs(drag.dy) > 0.01) saveActiveLayer();
+      return;
+    }
     if(activeTool==='select' && selectionDraftRef.current.length){selectionDraftRef.current=[];return;}
     if(activeTool==='warp' && warpDragRef.current!==null){warpDragRef.current=null;return;}
     if (!drawingRef.current.active) return;
@@ -1033,6 +1105,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                               showHex
                             />
                           </div>}
+                          {activeTool === 'picker' && <p className="text-xs text-slate-300">Ketuk pixel pada gambar untuk mengambil warnanya sebagai warna aktif Brush dan Fill.</p>}
+                          {activeTool === 'move' && <p className="text-xs text-slate-300">Seret untuk memindahkan area seleksi. Tanpa seleksi, seluruh isi layer aktif akan dipindahkan.</p>}
                           {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Gambar area bebas untuk membatasi sapuan Brush dan Eraser.</span><button type="button" onClick={()=>setSelection([])} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
                           {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
                           {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{saveActiveLayer();const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:c.toDataURL('image/png'),visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>setSelectedLayerId(layer.id)} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>commitLayers(layers)} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
@@ -1104,6 +1178,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
               {([
                 { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                { id: 'picker', label: 'Picker', icon: <Pipette className="w-4 h-4" /> },
+                { id: 'move', label: 'Move', icon: <Move className="w-4 h-4" /> },
                 { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
                 { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
                 { id: 'pan', label: 'Pan', icon: <Move className="w-4 h-4" /> },
