@@ -40,6 +40,9 @@ import {
   applySubdivideModifier,
   computeMeshOrigin,
   createDefaultShrinkwrap,
+  createDefaultDisplace,
+  getDisplaceConfig,
+  applyDisplaceModifier,
   createDefaultSmoothModifier,
   createDefaultSubdivide,
   evaluateObjectModifiers,
@@ -129,6 +132,7 @@ import {
   SelectionToolMode,
   ShadingMode,
   ShrinkwrapModifierConfig,
+  DisplaceModifierConfig,
   SkeletalAnimationClip,
   SmearSettings,
   SmoothModifierConfig,
@@ -306,6 +310,7 @@ function createInitialObjects(): SceneObject[] {
       subdivide: createDefaultSubdivide(),
       smoothMod: createDefaultSmoothModifier(),
       shrinkwrap: createDefaultShrinkwrap(),
+      displace: createDefaultDisplace(),
       smoothShading: false,
       visible: true,
     },
@@ -2613,6 +2618,7 @@ export default function App() {
           subdivide: createDefaultSubdivide(),
           smoothMod: createDefaultSmoothModifier(),
           shrinkwrap: createDefaultShrinkwrap(),
+          displace: createDefaultDisplace(),
           smoothShading: type === 'sphere' || type === 'torus',
           visible: true,
         };
@@ -3006,6 +3012,47 @@ export default function App() {
     showToast('Shrinkwrap Modifier diterapkan permanen');
   }, [activeObject, objects, pushHistory, showToast]);
 
+  // Displace Modifier
+  const handleUpdateDisplace = useCallback((patch: Partial<DisplaceModifierConfig>) => {
+    if (!activeObject) return;
+    const curr = getDisplaceConfig(activeObject);
+    pushHistory(objects.map((o) => o.id === activeObject.id ? { ...o, displace: { ...curr, ...patch } } : o));
+  }, [activeObject, objects, pushHistory]);
+
+  const handleUpdateDisplaceLive = useCallback((patch: Partial<DisplaceModifierConfig>) => {
+    if (!activeObject) return;
+    setObjects((prev) => prev.map((o) => o.id === activeObject.id
+      ? { ...o, displace: { ...getDisplaceConfig(o), ...patch } }
+      : o));
+  }, [activeObject]);
+
+  const handleApplyDisplace = useCallback(() => {
+    if (!activeObject) return;
+    const config = getDisplaceConfig(activeObject);
+    if (!config.enabled) return;
+    const source = {
+      ...activeObject,
+      displace: { ...config, enabled: false },
+      armature: activeObject.armature ? { ...activeObject.armature, enabled: false } : undefined,
+    };
+    const base = evaluateObjectModifiers(source, objects, undefined, armatures).mesh;
+    const baked = applyDisplaceModifier(base, config);
+    pushHistory(objects.map((o) => o.id === activeObject.id ? {
+      ...o,
+      mesh: baked,
+      mirror: { ...o.mirror, enabled: false, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      geometryNodesMod: o.geometryNodesMod ? { ...getGeometryNodesModifierConfig(o), enabled: false } : o.geometryNodesMod,
+      geometryNodeBlockId: undefined,
+      geometryOutputRole: undefined,
+      subdivide: { ...getSubdivideConfig(o), enabled: false },
+      smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
+      shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
+      displace: { ...config, enabled: false },
+    } : o));
+    setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
+    showToast('Displace Modifier diterapkan permanen (modifier sebelumnya ikut dibake)');
+  }, [activeObject, objects, armatures, pushHistory, showToast]);
+
   const handleApplyAllModifiers = useCallback(() => {
     if (!activeObject) return;
     setSceneAnimPlaying(false);
@@ -3026,6 +3073,7 @@ export default function App() {
             subdivide: { ...getSubdivideConfig(o), enabled: false },
             smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
             shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
+            displace: { ...getDisplaceConfig(o), enabled: false },
             armature: o.armature ? { ...o.armature, enabled: false } : undefined,
             ...(o.geometryNodes?.length || o.geometryNodesMod
               ? {
@@ -6022,6 +6070,9 @@ export default function App() {
             onUpdateShrinkwrap={handleUpdateShrinkwrap}
             onUpdateShrinkwrapLive={handleUpdateShrinkwrapLive}
             onApplyShrinkwrap={handleApplyShrinkwrap}
+            onUpdateDisplace={handleUpdateDisplace}
+            onUpdateDisplaceLive={handleUpdateDisplaceLive}
+            onApplyDisplace={handleApplyDisplace}
             onApplyAllModifiers={handleApplyAllModifiers}
             onImportReferenceFile={handleImportReferenceFile}
             onAddSampleBlueprint={handleAddSampleBlueprint}

@@ -18,6 +18,7 @@ import {
 import {
   getGeometryNodesModifierConfig,
   getShrinkwrapConfig,
+  getDisplaceConfig,
   getSmoothModifierConfig,
   getSubdivideConfig,
 } from '../engine/meshModifiers';
@@ -44,6 +45,7 @@ import {
   CustomPropertyDefinition,
   SelectionHighlightMode,
   ShrinkwrapModifierConfig,
+  DisplaceModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
   VertexDisplaySettings,
@@ -97,6 +99,9 @@ interface DrawerPanelsProps {
   onUpdateShrinkwrap: (patch: Partial<ShrinkwrapModifierConfig>) => void;
   onUpdateShrinkwrapLive: (patch: Partial<ShrinkwrapModifierConfig>) => void;
   onApplyShrinkwrap: () => void;
+  onUpdateDisplace: (patch: Partial<DisplaceModifierConfig>) => void;
+  onUpdateDisplaceLive: (patch: Partial<DisplaceModifierConfig>) => void;
+  onApplyDisplace: () => void;
   onApplyAllModifiers: () => void;
   onImportReferenceFile: (file: File, plane: ReferencePlaneType) => void;
   onAddSampleBlueprint: () => void;
@@ -246,6 +251,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdateShrinkwrap,
   onUpdateShrinkwrapLive,
   onApplyShrinkwrap,
+  onUpdateDisplace,
+  onUpdateDisplaceLive,
+  onApplyDisplace,
   onApplyAllModifiers,
   onImportReferenceFile,
   onAddSampleBlueprint,
@@ -345,6 +353,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   const subCfg = getSubdivideConfig(activeObject);
   const smoothCfg = getSmoothModifierConfig(activeObject);
   const shrinkCfg = getShrinkwrapConfig(activeObject);
+  const displaceCfg = getDisplaceConfig(activeObject);
   const armCfg = getArmatureModifierConfig(activeObject);
   const activeArmature = armatures.find((a) => a.id === activeArmatureId) ?? armatures[0];
   const otherObjects = activeObject
@@ -356,6 +365,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     (subCfg.enabled ? 1 : 0) +
     (smoothCfg.enabled ? 1 : 0) +
     (shrinkCfg.enabled ? 1 : 0) +
+    (displaceCfg.enabled ? 1 : 0) +
     (armCfg.enabled && armCfg.armatureId ? 1 : 0);
 
   return (
@@ -465,7 +475,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     Modifier Stack · {activeObject.name}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Urutan evaluasi: Mirror → Geometry Nodes → Subdivide → Smooth → Shrinkwrap → Armature
+                    Urutan evaluasi: Mirror → Geometry Nodes → Subdivide → Smooth → Shrinkwrap → Displace → Armature
                   </div>
                 </div>
                 {activeModCount > 1 && (
@@ -1103,12 +1113,57 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 6. Armature Modifier */}
+
+              {/* 6. Displace Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-100">6. Displace Modifier</div>
+                    <div className="text-[11px] text-slate-400">Menggeser vertex memakai tekstur prosedural</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button type="button" onClick={() => onUpdateDisplace({ enabled: !displaceCfg.enabled })} className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold ${displaceCfg.enabled ? 'bg-fuchsia-400 text-slate-950' : 'bg-[#181c24] text-slate-300 border border-white/10'}`}>
+                      {displaceCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {displaceCfg.enabled && <button type="button" onClick={onApplyDisplace} className="min-h-[40px] px-3 rounded-xl bg-sky-500 text-slate-950 text-xs font-semibold flex items-center gap-1"><Check className="w-4 h-4"/>Apply</button>}
+                  </div>
+                </div>
+                {displaceCfg.enabled && (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-3 gap-2">
+                      {([{id:'noise',label:'Noise'},{id:'clouds',label:'Clouds'},{id:'wave',label:'Wave'}] as const).map(item => (
+                        <button key={item.id} type="button" onClick={() => onUpdateDisplace({textureType:item.id})} className={`min-h-[40px] rounded-lg border text-xs font-semibold ${displaceCfg.textureType===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#181c24] border-white/10 text-slate-300'}`}>{item.label}</button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([{id:'normal',label:'Normal'},{id:'x',label:'Axis X'},{id:'y',label:'Axis Y'},{id:'z',label:'Axis Z'}] as const).map(item => (
+                        <button key={item.id} type="button" onClick={() => onUpdateDisplace({direction:item.id})} className={`min-h-[40px] rounded-lg border text-xs font-semibold ${displaceCfg.direction===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#181c24] border-white/10 text-slate-300'}`}>{item.label}</button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                      {([
+                        {key:'strength',label:'Strength',min:-2,max:2,step:0.01,fmt:(v:number)=>v.toFixed(2)},
+                        {key:'midlevel',label:'Midlevel',min:0,max:1,step:0.01,fmt:(v:number)=>v.toFixed(2)},
+                        {key:'scale',label:'Texture Scale',min:0.1,max:12,step:0.1,fmt:(v:number)=>v.toFixed(1)},
+                        {key:'detail',label:'Detail',min:1,max:6,step:1,fmt:(v:number)=>String(Math.round(v))},
+                      ] as const).map(item => (
+                        <label key={item.key} className="min-w-0 space-y-1">
+                          <span className="flex justify-between text-[11px] text-slate-300"><span>{item.label}</span><span className="font-mono-num">{item.fmt(displaceCfg[item.key])}</span></span>
+                          <input type="range" min={item.min} max={item.max} step={item.step} value={displaceCfg[item.key]} onChange={e => onUpdateDisplaceLive({[item.key]:Number(e.target.value)})} onPointerUp={e => onUpdateDisplace({[item.key]:Number((e.target as HTMLInputElement).value)})} onTouchEnd={e => onUpdateDisplace({[item.key]:Number((e.target as HTMLInputElement).value)})} className="touch-slider w-full"/>
+                        </label>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-slate-500">Hasil mengikuti kepadatan vertex mesh. Tambahkan Subdivide sebelum Displace untuk detail permukaan lebih halus.</p>
+                  </div>
+                )}
+              </div>
+
+              {/* 7. Armature Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      6. Armature Modifier
+                      7. Armature Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Rigging &amp; skinning skeletal animation dengan dukungan IK

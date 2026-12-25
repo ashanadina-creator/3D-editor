@@ -134,6 +134,18 @@ export interface ShrinkwrapModifierConfig {
   offset: number;
 }
 
+export type DisplaceTextureType = 'noise' | 'wave' | 'clouds';
+export type DisplaceDirection = 'normal' | 'x' | 'y' | 'z';
+export interface DisplaceModifierConfig {
+  enabled: boolean;
+  strength: number;
+  midlevel: number;
+  scale: number;
+  detail: number;
+  textureType: DisplaceTextureType;
+  direction: DisplaceDirection;
+}
+
 export type SkinningMode = 'linear' | 'dualQuaternion';
 
 export interface BoneWeightEntry {
@@ -881,6 +893,7 @@ export interface SceneObject {
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
   shrinkwrap?: ShrinkwrapModifierConfig;
+  displace?: DisplaceModifierConfig;
   armature?: ArmatureModifierConfig;
   smoothShading: boolean;
   visible: boolean;

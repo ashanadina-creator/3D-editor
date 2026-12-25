@@ -14,6 +14,7 @@ import {
   MeshVertex,
   SceneObject,
   ShrinkwrapModifierConfig,
+  DisplaceModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
   Vec3,
@@ -43,6 +44,24 @@ export function createDefaultShrinkwrap(): ShrinkwrapModifierConfig {
     mode: 'outside',
     offset: 0.02,
   };
+}
+
+export function createDefaultDisplace(): DisplaceModifierConfig {
+  return {
+    enabled: false,
+    strength: 0.35,
+    midlevel: 0.5,
+    scale: 2.5,
+    detail: 3,
+    textureType: 'noise',
+    direction: 'normal',
+  };
+}
+
+export function getDisplaceConfig(obj?: Pick<SceneObject, 'displace'>): DisplaceModifierConfig {
+  return obj?.displace
+    ? { ...createDefaultDisplace(), ...obj.displace }
+    : createDefaultDisplace();
 }
 
 export function getSubdivideConfig(obj?: Pick<SceneObject, 'subdivide'>): SubdivideModifierConfig {
@@ -1209,6 +1228,78 @@ export function applyShrinkwrapModifier(
   return working;
 }
 
+
+/** Deterministic smooth value noise for real-time procedural displacement. */
+function displaceHash(x: number, y: number, z: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+function smoothNoise(x: number, y: number, z: number): number {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx0 = x - ix, fy0 = y - iy, fz0 = z - iz;
+  const fx = fx0 * fx0 * (3 - 2 * fx0), fy = fy0 * fy0 * (3 - 2 * fy0), fz = fz0 * fz0 * (3 - 2 * fz0);
+  const c000 = displaceHash(ix, iy, iz), c100 = displaceHash(ix + 1, iy, iz);
+  const c010 = displaceHash(ix, iy + 1, iz), c110 = displaceHash(ix + 1, iy + 1, iz);
+  const c001 = displaceHash(ix, iy, iz + 1), c101 = displaceHash(ix + 1, iy, iz + 1);
+  const c011 = displaceHash(ix, iy + 1, iz + 1), c111 = displaceHash(ix + 1, iy + 1, iz + 1);
+  const x00 = c000 + (c100 - c000) * fx, x10 = c010 + (c110 - c010) * fx;
+  const x01 = c001 + (c101 - c001) * fx, x11 = c011 + (c111 - c011) * fx;
+  const y0 = x00 + (x10 - x00) * fy, y1 = x01 + (x11 - x01) * fy;
+  return y0 + (y1 - y0) * fz;
+}
+function sampleDisplaceTexture(pos: Vec3, config: DisplaceModifierConfig): number {
+  const scale = Math.max(0.001, config.scale);
+  if (config.textureType === 'wave') {
+    return 0.5 + 0.5 * Math.sin((pos[0] + pos[1] * 0.37 + pos[2] * 0.19) * scale * Math.PI * 2);
+  }
+  let amplitude = 0.5, frequency = scale, total = 0, weight = 0;
+  const octaves = Math.max(1, Math.min(6, Math.round(config.detail)));
+  for (let i = 0; i < octaves; i++) {
+    total += smoothNoise(pos[0] * frequency, pos[1] * frequency, pos[2] * frequency) * amplitude;
+    weight += amplitude; amplitude *= 0.5; frequency *= 2;
+  }
+  const noise = weight > 0 ? total / weight : 0.5;
+  return config.textureType === 'clouds' ? Math.min(1, Math.max(0, Math.abs(noise - 0.5) * 2)) : noise;
+}
+
+export function applyDisplaceModifier(mesh: MeshData, config?: DisplaceModifierConfig): MeshData {
+  if (!config?.enabled || Math.abs(config.strength) < 1e-8 || mesh.vertices.length === 0) return mesh;
+  const working = cloneMeshData(mesh);
+  const vertMap = getVertMap(working);
+  const normals = new Map<number, Vec3>();
+  for (const vertex of working.vertices) normals.set(vertex.id, [0, 0, 0]);
+  for (const face of working.faces) {
+    if (face.vertIds.length < 3) continue;
+    const a = vertMap.get(face.vertIds[0])?.pos;
+    if (!a) continue;
+    for (let i = 1; i < face.vertIds.length - 1; i++) {
+      const b = vertMap.get(face.vertIds[i])?.pos, c = vertMap.get(face.vertIds[i + 1])?.pos;
+      if (!b || !c) continue;
+      const abx=b[0]-a[0], aby=b[1]-a[1], abz=b[2]-a[2];
+      const acx=c[0]-a[0], acy=c[1]-a[1], acz=c[2]-a[2];
+      const n: Vec3 = [aby*acz-abz*acy, abz*acx-abx*acz, abx*acy-aby*acx];
+      for (const id of [face.vertIds[0], face.vertIds[i], face.vertIds[i+1]]) {
+        const acc = normals.get(id);
+        if (acc) { acc[0]+=n[0]; acc[1]+=n[1]; acc[2]+=n[2]; }
+      }
+    }
+  }
+  const midlevel = Math.max(0, Math.min(1, config.midlevel));
+  for (const vertex of working.vertices) {
+    const amount = (sampleDisplaceTexture(vertex.pos, config) - midlevel) * config.strength;
+    const n = normals.get(vertex.id) ?? [0, 1, 0];
+    const direction: Vec3 = config.direction === 'normal'
+      ? normalizeVec3Safe(n[0], n[1], n[2])
+      : config.direction === 'x' ? [1, 0, 0] : config.direction === 'y' ? [0, 1, 0] : [0, 0, 1];
+    vertex.pos = [
+      vertex.pos[0] + direction[0] * amount,
+      vertex.pos[1] + direction[1] * amount,
+      vertex.pos[2] + direction[2] * amount,
+    ];
+  }
+  return working;
+}
+
 export interface EvaluatedModifierStack {
   mesh: MeshData;
   preArmatureMesh: MeshData;
@@ -1220,6 +1311,7 @@ export interface EvaluatedModifierStack {
   hasSubdivide: boolean;
   hasSmooth: boolean;
   hasShrinkwrap: boolean;
+  hasDisplace: boolean;
   hasArmature: boolean;
   armatureId: string | null;
   hasPostMirrorModifiers: boolean;
@@ -1299,6 +1391,10 @@ export function evaluateObjectModifiers(
     }
   }
 
+  const displaceCfg = getDisplaceConfig(obj);
+  const hasDisplace = displaceCfg.enabled;
+  if (hasDisplace) currentMesh = applyDisplaceModifier(currentMesh, displaceCfg);
+
   const preArmatureMesh = currentMesh;
   const armCfg = getArmatureModifierConfig(obj);
   let hasArmature = false;
@@ -1323,9 +1419,10 @@ export function evaluateObjectModifiers(
     hasSubdivide,
     hasSmooth,
     hasShrinkwrap,
+    hasDisplace,
     hasArmature,
     armatureId,
     hasPostMirrorModifiers:
-      hasGeometryNodes || hasSubdivide || hasSmooth || hasShrinkwrap || hasArmature,
+      hasGeometryNodes || hasSubdivide || hasSmooth || hasShrinkwrap || hasDisplace || hasArmature,
   };
 }
