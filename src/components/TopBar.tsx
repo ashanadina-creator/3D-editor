@@ -12,6 +12,8 @@ import {
   Undo2,
   CircleDot,
   Slash,
+  Maximize,
+  Minimize,
 } from 'lucide-react';
 import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
 
@@ -30,6 +32,8 @@ interface TopBarProps {
   onExportObj: (fileName: string) => void;
   onSaveZeliya: (fileName: string) => void;
   onLoadFile: (file: File) => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
 }
 
 const MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[] = [
@@ -54,6 +58,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportObj,
   onSaveZeliya,
   onLoadFile,
+  isFullscreen,
+  onToggleFullscreen,
 }) => {
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
@@ -221,6 +227,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="relative">
           <button type="button" onClick={() => setSaveMenuOpen(open => !open)} title="Save project or export OBJ" aria-expanded={saveMenuOpen} className="min-h-[40px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors">
             <Save className="w-4 h-4" /><span>Save</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            aria-label={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
+            aria-pressed={isFullscreen}
+            title={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
+            className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg bg-[#222630] border border-white/10 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 hover:bg-[#2a2f3b] active:bg-white/10"
+          >
+            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
           </button>
           {saveMenuOpen && <>
             <button type="button" aria-label="Close save menu" className="fixed inset-0 z-40 cursor-default" onClick={() => setSaveMenuOpen(false)} />
