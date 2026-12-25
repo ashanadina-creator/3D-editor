@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   Focus,
@@ -337,9 +338,7 @@ async function parseGLBProject(buffer: ArrayBuffer): Promise<SceneObject[]> {
     if (!position || position.count < 3) return;
 
     const vertices = Array.from({ length: position.count }, (_, index) => {
-      const point = new (geometry.getAttribute('position').constructor as any)();
-      void point;
-      const vector = new (requireVector3())(
+      const vector = new Vector3(
         position.getX(index), position.getY(index), position.getZ(index)
       ).applyMatrix4(meshNode.matrixWorld);
       return { id: index, pos: [vector.x, vector.y, vector.z] as Vec3 };
@@ -386,25 +385,6 @@ async function parseGLBProject(buffer: ArrayBuffer): Promise<SceneObject[]> {
   });
 
   return imported;
-}
-
-// Keep Three.js vector construction local to the importer without changing the editor's math types.
-function requireVector3() {
-  return class Vector3Like {
-    x: number; y: number; z: number;
-    constructor(x: number, y: number, z: number) { this.x = x; this.y = y; this.z = z; }
-    applyMatrix4(matrix: import('three').Matrix4) {
-      const vector = new (matrix.elements.constructor as any)(this.x, this.y, this.z);
-      void vector;
-      const e = matrix.elements;
-      const x = this.x, y = this.y, z = this.z;
-      const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15] || 1);
-      this.x = (e[0] * x + e[4] * y + e[8] * z + e[12]) * w;
-      this.y = (e[1] * x + e[5] * y + e[9] * z + e[13]) * w;
-      this.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
-      return this;
-    }
-  };
 }
 
 
