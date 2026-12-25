@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   Focus,
   Lock,
@@ -308,6 +309,102 @@ function createInitialObjects(): SceneObject[] {
       visible: true,
     },
   ];
+}
+
+
+async function parseGLBProject(buffer: ArrayBuffer): Promise<SceneObject[]> {
+  const loader = new GLTFLoader();
+  const gltf = await new Promise<Awaited<ReturnType<typeof loader.parseAsync>>>((resolve, reject) => {
+    loader.parse(buffer, '', resolve, reject);
+  });
+  gltf.scene.updateMatrixWorld(true);
+
+  const template = createInitialObjects()[0];
+  const imported: SceneObject[] = [];
+  let objectIndex = 0;
+
+  gltf.scene.traverse((node) => {
+    const meshNode = node as typeof node & {
+      isMesh?: boolean;
+      geometry?: import('three').BufferGeometry;
+      material?: import('three').Material | import('three').Material[];
+      matrixWorld: import('three').Matrix4;
+    };
+    if (!meshNode.isMesh || !meshNode.geometry) return;
+
+    const geometry = meshNode.geometry;
+    const position = geometry.getAttribute('position');
+    if (!position || position.count < 3) return;
+
+    const vertices = Array.from({ length: position.count }, (_, index) => {
+      const point = new (geometry.getAttribute('position').constructor as any)();
+      void point;
+      const vector = new (requireVector3())(
+        position.getX(index), position.getY(index), position.getZ(index)
+      ).applyMatrix4(meshNode.matrixWorld);
+      return { id: index, pos: [vector.x, vector.y, vector.z] as Vec3 };
+    });
+
+    const index = geometry.getIndex();
+    const indices = index
+      ? Array.from({ length: index.count }, (_, i) => index.getX(i))
+      : Array.from({ length: position.count }, (_, i) => i);
+    const uvAttribute = geometry.getAttribute('uv');
+    const faces = [];
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const vertIds = indices.slice(i, i + 3);
+      if (vertIds.some((id) => !Number.isInteger(id) || id < 0 || id >= vertices.length)) continue;
+      const uvs: [number, number][] | undefined = uvAttribute
+        ? vertIds.map((id) => [uvAttribute.getX(id), uvAttribute.getY(id)] as [number, number])
+        : undefined;
+      faces.push({ id: faces.length, vertIds, ...(uvs ? { uvs } : {}) });
+    }
+    if (!faces.length) return;
+
+    const materials = Array.isArray(meshNode.material) ? meshNode.material : [meshNode.material];
+    const materialWithColor = materials.find((material) => Boolean((material as any)?.color)) as
+      | (import('three').Material & { color?: { getHexString: () => string } })
+      | undefined;
+    const color = materialWithColor?.color?.getHexString
+      ? `#${materialWithColor.color.getHexString()}`
+      : template.color;
+    const mesh: MeshData = {
+      vertices,
+      faces,
+      nextVertId: vertices.length,
+      nextFaceId: faces.length,
+    };
+    const name = meshNode.name?.trim() || `GLB Mesh ${objectIndex + 1}`;
+    imported.push({
+      ...template,
+      id: `glb-${Date.now()}-${objectIndex++}`,
+      name,
+      mesh,
+      origin: computeMeshOrigin(mesh),
+      color,
+    });
+  });
+
+  return imported;
+}
+
+// Keep Three.js vector construction local to the importer without changing the editor's math types.
+function requireVector3() {
+  return class Vector3Like {
+    x: number; y: number; z: number;
+    constructor(x: number, y: number, z: number) { this.x = x; this.y = y; this.z = z; }
+    applyMatrix4(matrix: import('three').Matrix4) {
+      const vector = new (matrix.elements.constructor as any)(this.x, this.y, this.z);
+      void vector;
+      const e = matrix.elements;
+      const x = this.x, y = this.y, z = this.z;
+      const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15] || 1);
+      this.x = (e[0] * x + e[4] * y + e[8] * z + e[12]) * w;
+      this.y = (e[1] * x + e[5] * y + e[9] * z + e[13]) * w;
+      this.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
+      return this;
+    }
+  };
 }
 
 
@@ -4597,9 +4694,20 @@ export default function App() {
     const cameraChanged = lastSavedCameraRef.current !== null && lastSavedCameraRef.current !== currentCamera;
     if ((hasUnsavedChangesRef.current || cameraChanged) && !window.confirm('Project memiliki perubahan yang belum disimpan. Overwrite?')) return;
     try {
-      const fileText = await file.text();
       const extension = file.name.toLowerCase().split('.').pop();
-      if (extension === 'obj') {
+      if (extension === 'glb') {
+        const loaded = await parseGLBProject(await file.arrayBuffer());
+        if (!loaded.length) throw new Error('File GLB tidak memiliki mesh yang dapat diimpor.');
+        setObjects(loaded); setActiveObjectId(loaded[0].id); setSelectionMode('object');
+        setSelectedVerts([]); setSelectedEdges([]); setSelectedFaces([]);
+        setHistory([cloneSceneObjects(loaded)]); setHistoryIndex(0);
+        setBridgeSession(null); setLoopCutSession(null); setLoopCutPickMode(false); setEditMirrorPlane(false);
+        setReferenceImages([]);
+        setArmatures([]); setConstraints([]); setActiveArmatureId(null); setRigSelection(null);
+        setSceneAnimPlaying(false); setSceneAnimTime(0); setSceneAnimation(createDefaultSceneAnimation());
+        showToast('GLB berhasil dibuka');
+      } else if (extension === 'obj') {
+        const fileText = await file.text();
         const loaded = parseOBJProject(fileText);
         if (!loaded.length) throw new Error('File OBJ tidak memiliki mesh yang valid.');
         setObjects(loaded); setActiveObjectId(loaded[0].id); setSelectionMode('object');
@@ -4611,6 +4719,7 @@ export default function App() {
         setSceneAnimPlaying(false); setSceneAnimTime(0); setSceneAnimation(createDefaultSceneAnimation());
         showToast('OBJ berhasil dibuka');
       } else if (extension === 'zeliya') {
+        const fileText = await file.text();
         const project = JSON.parse(fileText) as { format?: string; version?: number; state?: Record<string, any> };
         const state = project.state;
         if (project.format !== 'zeliya' || !state || !Array.isArray(state.objects) || state.objects.length === 0) throw new Error('File Zeliya tidak valid atau tidak didukung.');
@@ -4665,7 +4774,7 @@ export default function App() {
         if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
         if (state.camera) window.setTimeout(() => { viewportRef.current?.setCameraState(state.camera); lastSavedCameraRef.current = JSON.stringify(state.camera); }, 120);
         showToast('Project Zeliya berhasil dibuka');
-      } else throw new Error('Format tidak didukung. Pilih file .zeliya atau .obj.');
+      } else throw new Error('Format tidak didukung. Pilih file .glb, .zeliya, atau .obj.');
       if (extension === 'obj') lastSavedCameraRef.current = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
       hasUnsavedChangesRef.current = false; savedFingerprintRef.current = null;
     } catch (error) { showToast(error instanceof Error ? error.message : 'Gagal membuka project'); }
