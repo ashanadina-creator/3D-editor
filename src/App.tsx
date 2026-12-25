@@ -3041,7 +3041,7 @@ export default function App() {
       ...o,
       mesh: baked,
       mirror: { ...o.mirror, enabled: false, offsetX: 0, offsetY: 0, offsetZ: 0 },
-      geometryNodesMod: o.geometryNodesMod ? { ...getGeometryNodesModifierConfig(o), enabled: false } : o.geometryNodesMod,
+      geometryNodesMod: { ...getGeometryNodesModifierConfig(o), enabled: false },
       geometryNodeBlockId: undefined,
       geometryOutputRole: undefined,
       subdivide: { ...getSubdivideConfig(o), enabled: false },
