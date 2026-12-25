@@ -1247,6 +1247,33 @@ function smoothNoise(x: number, y: number, z: number): number {
   const y0 = x00 + (x10 - x00) * fy, y1 = x01 + (x11 - x01) * fy;
   return y0 + (y1 - y0) * fz;
 }
+const displaceHeightMapCache = new Map<string, Uint8Array>();
+function getDisplaceHeightPixels(data: string, expectedSize: number): Uint8Array | null {
+  const cached = displaceHeightMapCache.get(data);
+  if (cached) return cached;
+  try {
+    const binary = atob(data);
+    const pixels = new Uint8Array(Math.min(binary.length, expectedSize));
+    for (let i = 0; i < pixels.length; i++) pixels[i] = binary.charCodeAt(i);
+    if (pixels.length !== expectedSize) return null;
+    if (displaceHeightMapCache.size > 4) displaceHeightMapCache.clear();
+    displaceHeightMapCache.set(data, pixels);
+    return pixels;
+  } catch { return null; }
+}
+function sampleHeightMap(
+  u: number, v: number, config: DisplaceModifierConfig, pixels: Uint8Array
+): number {
+  const width = Math.max(1, config.heightMapWidth ?? 1);
+  const height = Math.max(1, config.heightMapHeight ?? 1);
+  const wrap = (n: number) => config.extension === 'repeat' ? ((n % 1) + 1) % 1 : Math.max(0, Math.min(1, n));
+  const x = wrap(u) * (width - 1), y = (1 - wrap(v)) * (height - 1);
+  const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(width - 1, x0 + 1), y1 = Math.min(height - 1, y0 + 1);
+  const fx = x - x0, fy = y - y0;
+  const a = pixels[y0 * width + x0] / 255, b = pixels[y0 * width + x1] / 255;
+  const c = pixels[y1 * width + x0] / 255, d = pixels[y1 * width + x1] / 255;
+  return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+}
 function sampleDisplaceTexture(pos: Vec3, config: DisplaceModifierConfig): number {
   const scale = Math.max(0.001, config.scale);
   if (config.textureType === 'wave') {
@@ -1285,8 +1312,41 @@ export function applyDisplaceModifier(mesh: MeshData, config?: DisplaceModifierC
     }
   }
   const midlevel = Math.max(0, Math.min(1, config.midlevel));
+  const mapWidth = Math.max(1, config.heightMapWidth ?? 1);
+  const mapHeight = Math.max(1, config.heightMapHeight ?? 1);
+  const heightPixels = config.heightMapData
+    ? getDisplaceHeightPixels(config.heightMapData, mapWidth * mapHeight)
+    : null;
+  const bounds = working.vertices.reduce((acc, vertex) => ({
+    min: [Math.min(acc.min[0], vertex.pos[0]), Math.min(acc.min[1], vertex.pos[1]), Math.min(acc.min[2], vertex.pos[2])] as Vec3,
+    max: [Math.max(acc.max[0], vertex.pos[0]), Math.max(acc.max[1], vertex.pos[1]), Math.max(acc.max[2], vertex.pos[2])] as Vec3,
+  }), { min: [...working.vertices[0].pos] as Vec3, max: [...working.vertices[0].pos] as Vec3 });
+  const uvByVertex = new Map<number, [number, number]>();
+  const uvCounts = new Map<number, number>();
+  for (const face of working.faces) {
+    if (!face.uvs || face.uvs.length !== face.vertIds.length) continue;
+    face.vertIds.forEach((id, index) => {
+      const uv = face.uvs![index];
+      const sum = uvByVertex.get(id) ?? [0, 0];
+      uvByVertex.set(id, [sum[0] + uv[0], sum[1] + uv[1]]);
+      uvCounts.set(id, (uvCounts.get(id) ?? 0) + 1);
+    });
+  }
   for (const vertex of working.vertices) {
-    const amount = (sampleDisplaceTexture(vertex.pos, config) - midlevel) * config.strength;
+    let sample = sampleDisplaceTexture(vertex.pos, config);
+    if (heightPixels) {
+      let u: number, v: number;
+      const uv = uvByVertex.get(vertex.id);
+      if (config.mapping !== 'generated' && uv && (uvCounts.get(vertex.id) ?? 0) > 0) {
+        const count = uvCounts.get(vertex.id)!;
+        u = uv[0] / count; v = uv[1] / count;
+      } else {
+        u = (vertex.pos[0] - bounds.min[0]) / Math.max(1e-8, bounds.max[0] - bounds.min[0]);
+        v = (vertex.pos[1] - bounds.min[1]) / Math.max(1e-8, bounds.max[1] - bounds.min[1]);
+      }
+      sample = sampleHeightMap(u, v, config, heightPixels);
+    }
+    const amount = (sample - midlevel) * config.strength;
     const n = normals.get(vertex.id) ?? [0, 1, 0];
     const direction: Vec3 = config.direction === 'normal'
       ? normalizeVec3Safe(n[0], n[1], n[2])
