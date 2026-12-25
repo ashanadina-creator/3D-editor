@@ -315,7 +315,7 @@ function createInitialObjects(): SceneObject[] {
 
 async function parseGLBProject(buffer: ArrayBuffer): Promise<SceneObject[]> {
   const loader = new GLTFLoader();
-  const gltf = await new Promise<Awaited<ReturnType<typeof loader.parseAsync>>>((resolve, reject) => {
+  const gltf = await new Promise<any>((resolve, reject) => {
     loader.parse(buffer, '', resolve, reject);
   });
   gltf.scene.updateMatrixWorld(true);
