@@ -435,6 +435,12 @@ export default function App() {
   const dataBlocks = useDataBlocks();
   const dataBlocksReady = isDataBlockStoreReady();
   const [startupEntered, setStartupEntered] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => Boolean(document.fullscreenElement));
+  useEffect(() => {
+    const syncFullscreenState = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', syncFullscreenState);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreenState);
+  }, []);
   const hasUnsavedChangesRef = useRef(false);
   const savedFingerprintRef = useRef<string | null>(null);
   const lastSavedCameraRef = useRef<string | null>(null);
@@ -5311,15 +5317,24 @@ export default function App() {
     viewportRef.current?.setCameraPreset(preset);
   };
 
-  const handleEnterEditor = async () => {
+  const handleToggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       }
     } catch {
-      // Some browsers or installed-app modes may deny the Fullscreen API.
-      // Continue into the editor so the user is never blocked at the welcome screen.
+      // Fullscreen can be restricted by the browser or installed-app mode.
     }
+  };
+
+  const handleEnterEditor = async () => {
+    await handleToggleFullscreen();
+    setStartupEntered(true);
+  };
+
+  const handleEnterEditorWithoutFullscreen = () => {
     setStartupEntered(true);
   };
 
@@ -5369,7 +5384,7 @@ export default function App() {
           </div>
           <h1 className="text-xl font-semibold tracking-wide">Zeliya3D siap</h1>
           <p className="mt-3 text-sm leading-relaxed text-slate-400">
-            Project berhasil dimuat. Tekan tombol di bawah untuk membuka editor dalam mode layar penuh.
+            Project berhasil dimuat. Pilih cara membuka editor.
           </p>
           <button
             type="button"
@@ -5377,10 +5392,17 @@ export default function App() {
             className="mt-8 flex min-h-14 w-full items-center justify-center gap-3 rounded-xl bg-orange-500 px-5 py-4 text-base font-bold text-white shadow-lg shadow-orange-950/30 transition active:scale-[0.98] hover:bg-orange-400"
           >
             <span>⛶</span>
-            Masuk Full Screen
+            Enter Full Screen
+          </button>
+          <button
+            type="button"
+            onClick={handleEnterEditorWithoutFullscreen}
+            className="mt-3 flex min-h-12 w-full items-center justify-center rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-semibold text-slate-200 transition active:scale-[0.98] hover:bg-white/10"
+          >
+            Enter tanpa Full Screen
           </button>
           <p className="mt-4 text-[11px] text-slate-500">
-            Gunakan tombol ini untuk mengizinkan Android masuk ke layar penuh.
+            Full Screen bisa diubah kapan saja melalui tombol di top bar editor.
           </p>
         </div>
       </div>
@@ -5412,6 +5434,8 @@ export default function App() {
         onExportObj={handleExportObj}
         onSaveZeliya={handleSaveZeliya}
         onLoadFile={handleLoadProjectFile}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
       />
 
       {/* Central Unobstructed 3D Viewport */}
