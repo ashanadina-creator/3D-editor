@@ -1130,11 +1130,53 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 </div>
                 {displaceCfg.enabled && (
                   <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-xl border border-white/10 bg-[#181c24] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0"><div className="text-xs font-semibold text-slate-100">Height Map</div><div className="text-[10px] text-slate-400 truncate">{displaceCfg.heightMapName || 'Belum ada gambar'}</div></div>
+                        <label className="min-h-[38px] px-3 rounded-lg bg-fuchsia-400/15 border border-fuchsia-400/40 text-fuchsia-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer shrink-0">
+                          <ImagePlus className="w-4 h-4"/>Pilih gambar
+                          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => {
+                            const file = e.target.files?.[0]; e.currentTarget.value = '';
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              const image = new Image();
+                              image.onload = () => {
+                                const maxSide = 1024, factor = Math.min(1, maxSide / Math.max(image.width, image.height));
+                                const width = Math.max(1, Math.round(image.width * factor)), height = Math.max(1, Math.round(image.height * factor));
+                                const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+                                const context = canvas.getContext('2d', { willReadFrequently: true });
+                                if (!context) return;
+                                context.drawImage(image, 0, 0, width, height);
+                                const rgba = context.getImageData(0, 0, width, height).data;
+                                const gray = new Uint8Array(width * height); let binary = '';
+                                for (let i = 0; i < gray.length; i++) {
+                                  gray[i] = Math.round((rgba[i * 4] * 0.2126 + rgba[i * 4 + 1] * 0.7152 + rgba[i * 4 + 2] * 0.0722));
+                                }
+                                for (let i = 0; i < gray.length; i += 0x8000) binary += String.fromCharCode(...gray.subarray(i, Math.min(i + 0x8000, gray.length)));
+                                onUpdateDisplace({ heightMapData: btoa(binary), heightMapWidth: width, heightMapHeight: height, heightMapName: file.name, mapping: 'uv', textureType: 'noise' });
+                              };
+                              image.src = String(reader.result || '');
+                            };
+                            reader.readAsDataURL(file);
+                          }}/>
+                        </label>
+                      </div>
+                      {displaceCfg.heightMapData && <>
+                        <div className="grid grid-cols-2 gap-2">
+                          {([{id:'uv',label:'UV Map'},{id:'generated',label:'Generated'}] as const).map(item => <button key={item.id} type="button" onClick={() => onUpdateDisplace({mapping:item.id})} className={`min-h-[36px] rounded-lg border text-[11px] font-semibold ${ (displaceCfg.mapping ?? 'uv')===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#222630] border-white/10 text-slate-300'}`}>{item.label}</button>)}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {([{id:'repeat',label:'Repeat'},{id:'extend',label:'Extend'}] as const).map(item => <button key={item.id} type="button" onClick={() => onUpdateDisplace({extension:item.id})} className={`min-h-[36px] rounded-lg border text-[11px] font-semibold ${(displaceCfg.extension ?? 'repeat')===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#222630] border-white/10 text-slate-300'}`}>{item.label}</button>)}
+                        </div>
+                        <button type="button" onClick={() => onUpdateDisplace({heightMapData:undefined,heightMapWidth:undefined,heightMapHeight:undefined,heightMapName:undefined})} className="min-h-[34px] px-3 rounded-lg border border-rose-400/30 text-rose-300 text-[11px]">Hapus Height Map</button>
+                      </>}
+                    </div>
+                    {!displaceCfg.heightMapData && <div className="grid grid-cols-3 gap-2">
                       {([{id:'noise',label:'Noise'},{id:'clouds',label:'Clouds'},{id:'wave',label:'Wave'}] as const).map(item => (
                         <button key={item.id} type="button" onClick={() => onUpdateDisplace({textureType:item.id})} className={`min-h-[40px] rounded-lg border text-xs font-semibold ${displaceCfg.textureType===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#181c24] border-white/10 text-slate-300'}`}>{item.label}</button>
                       ))}
-                    </div>
+                    </div>}
                     <div className="grid grid-cols-2 gap-2">
                       {([{id:'normal',label:'Normal'},{id:'x',label:'Axis X'},{id:'y',label:'Axis Y'},{id:'z',label:'Axis Z'}] as const).map(item => (
                         <button key={item.id} type="button" onClick={() => onUpdateDisplace({direction:item.id})} className={`min-h-[40px] rounded-lg border text-xs font-semibold ${displaceCfg.direction===item.id ? 'bg-fuchsia-400/20 border-fuchsia-400 text-fuchsia-200' : 'bg-[#181c24] border-white/10 text-slate-300'}`}>{item.label}</button>
@@ -1144,8 +1186,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                       {([
                         {key:'strength',label:'Strength',min:-2,max:2,step:0.01,fmt:(v:number)=>v.toFixed(2)},
                         {key:'midlevel',label:'Midlevel',min:0,max:1,step:0.01,fmt:(v:number)=>v.toFixed(2)},
-                        {key:'scale',label:'Texture Scale',min:0.1,max:12,step:0.1,fmt:(v:number)=>v.toFixed(1)},
-                        {key:'detail',label:'Detail',min:1,max:6,step:1,fmt:(v:number)=>String(Math.round(v))},
+                        ...(!displaceCfg.heightMapData ? [{key:'scale',label:'Texture Scale',min:0.1,max:12,step:0.1,fmt:(v:number)=>v.toFixed(1)},{key:'detail',label:'Detail',min:1,max:6,step:1,fmt:(v:number)=>String(Math.round(v))}] : []),
                       ] as const).map(item => (
                         <label key={item.key} className="min-w-0 space-y-1">
                           <span className="flex justify-between text-[11px] text-slate-300"><span>{item.label}</span><span className="font-mono-num">{item.fmt(displaceCfg[item.key])}</span></span>
