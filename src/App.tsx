@@ -3041,6 +3041,7 @@ export default function App() {
       ...o,
       mesh: baked,
       mirror: { ...o.mirror, enabled: false, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      // Upstream geometry is now baked into the source mesh; prevent a second evaluation.
       geometryNodesMod: { ...getGeometryNodesModifierConfig(o), enabled: false },
       geometryNodeBlockId: undefined,
       geometryOutputRole: undefined,
