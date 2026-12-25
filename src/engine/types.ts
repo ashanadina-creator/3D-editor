@@ -136,6 +136,8 @@ export interface ShrinkwrapModifierConfig {
 
 export type DisplaceTextureType = 'noise' | 'wave' | 'clouds';
 export type DisplaceDirection = 'normal' | 'x' | 'y' | 'z';
+export type DisplaceTextureMapping = 'uv' | 'generated';
+export type DisplaceTextureExtension = 'repeat' | 'extend';
 export interface DisplaceModifierConfig {
   enabled: boolean;
   strength: number;
@@ -144,6 +146,13 @@ export interface DisplaceModifierConfig {
   detail: number;
   textureType: DisplaceTextureType;
   direction: DisplaceDirection;
+  /** Optional grayscale height map stored as compact base64 8-bit pixels. */
+  heightMapData?: string;
+  heightMapWidth?: number;
+  heightMapHeight?: number;
+  heightMapName?: string;
+  mapping?: DisplaceTextureMapping;
+  extension?: DisplaceTextureExtension;
 }
 
 export type SkinningMode = 'linear' | 'dualQuaternion';
