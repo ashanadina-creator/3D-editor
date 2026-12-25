@@ -542,6 +542,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       return;
     }
     if (activeTool === 'move') {
+      const pt = getCanvasPoint(e);
       const canvas = paintCanvasRef.current;
       const ctx = canvas?.getContext('2d');
       if (!canvas || !ctx || !canvasReadyRef.current) return;
