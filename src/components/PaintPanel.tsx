@@ -2729,11 +2729,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <canvas ref={strokePreviewRef} width={1024} height={1024}
                   style={{ opacity: selectedLayer?.opacity ?? 1 }}
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
-                {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
-                {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 w-full h-full" />}
-                {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
+                {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
+                {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
                 <canvas ref={uvOverlayRef} width={1024} height={1024}
-                  className="pointer-events-none absolute inset-0 w-full h-full" />
+                  className="pointer-events-none absolute inset-0 z-[60] w-full h-full" />
                 {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                   <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
                 </div>}
