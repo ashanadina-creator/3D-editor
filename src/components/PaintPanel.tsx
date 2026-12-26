@@ -20,7 +20,7 @@ import {
   EyeOff,
   Move3d,
   Maximize2,
-  Move,
+  MousePointer2,
   PaintBucket,
   Pipette,
   RotateCcw,
@@ -125,7 +125,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape'>('brush');
+  const [navigationOnly, setNavigationOnly] = useState(false);
   const [shapeType, setShapeType] = useState<'rectangle' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'arrow'>('rectangle');
   const [shapeMode, setShapeMode] = useState<'vector' | 'raster'>('vector');
   const [shapeFill, setShapeFill] = useState(true);
@@ -2232,7 +2233,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       return;
     }
     if (activeTool === 'warp') { const pt=getCanvasPoint(e); let nearest=0; for(let i=1;i<warpPoints.length;i++) if(Math.hypot(warpPoints[i].x-pt.x,warpPoints[i].y-pt.y)<Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)) nearest=i; if(Math.hypot(warpPoints[nearest].x-pt.x,warpPoints[nearest].y-pt.y)<90){warpDragRef.current=nearest;e.currentTarget.setPointerCapture(e.pointerId);} return; }
-    if (activeTool === 'pan' || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
+    if (navigationOnly || spacePressedRef.current || e.button === 1 || e.pointerType === 'touch' && touchPointsRef.current.size > 1) return;
     const canvas = paintCanvasRef.current;
     if (!canvas || !canvasReadyRef.current) return;
     const activeLayer = layers.find(item => item.id === selectedLayerId);
@@ -2305,7 +2306,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
     if(activeTool==='select' && selectionMode === 'freehand' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
-    if (!drawingRef.current.active || activeTool === 'pan') return;
+    if (!drawingRef.current.active || navigationOnly) return;
     const smoothFactor = 1 - Math.min(0.88, (brushDynamics.smoothing / 100) * 0.88);
     const applyPt = (rawX: number, rawY: number, pressure: number, lx: number, ly: number) => {
       brushStrokePressureRef.current = pressure;
@@ -2503,7 +2504,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
-      if (activeTool === 'pan') {
+      if (navigationOnly) {
         e.preventDefault();
         e.stopPropagation();
         canvasRectRef.current = null;
@@ -2558,7 +2559,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         return;
       }
     }
-    const shouldPan = e.button === 1 || (e.button === 0 && spacePressedRef.current);
+    const shouldPan = navigationOnly || e.button === 1 || (e.button === 0 && spacePressedRef.current);
     if (!shouldPan) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2858,7 +2859,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           )}
 
           <main
-            className={`flex-1 min-h-0 relative overflow-hidden ${activeTool === 'pan' || panRef.current.active ? 'cursor-grab' : 'cursor-crosshair'}`}
+            className={`flex-1 min-h-0 relative overflow-hidden ${navigationOnly || panRef.current.active ? 'cursor-grab' : 'cursor-crosshair'}`}
             onWheel={handleViewportWheel}
             onPointerDownCapture={handleViewportPointerDownCapture}
             onPointerMove={handleViewportPointerMove}
@@ -2924,7 +2925,27 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 </span>
               </div>
             )}
-          </main>
+                      <button
+              type="button"
+              onClick={() => {
+                setNavigationOnly(enabled => !enabled);
+                setToolSettingsOpen(false);
+                setSmearPickerOpen(false);
+                setSelectionModePickerOpen(false);
+              }}
+              title={navigationOnly ? 'Aktifkan interaksi tool' : 'Navigasi saja'}
+              aria-label={navigationOnly ? 'Aktifkan interaksi tool' : 'Navigasi saja'}
+              aria-pressed={navigationOnly}
+              className={`absolute bottom-3 left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
+                navigationOnly
+                  ? 'bg-amber-500 text-slate-950 border-amber-300'
+                  : 'bg-[#161920]/90 text-slate-200 border-white/15 hover:bg-[#222630]'
+              }`}
+            >
+              <MousePointer2 className="w-4 h-4" />
+              {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
+            </button>
+</main>
 
           <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10 px-2 py-1.5">
             <div className="grid w-full grid-cols-[repeat(auto-fill,34px)] justify-between gap-x-1 gap-y-1.5">
@@ -3288,7 +3309,6 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>{selectionMode === 'polygon' ? (polygonConfirmedRef.current ? 'Polygon terkonfirmasi. Ketuk canvas sekali lagi untuk deselect.' : 'Ketuk untuk menambah titik. Double tap untuk confirm polygon.') : 'Gambar area bebas untuk membatasi sapuan Brush dan Eraser.'}</span><button type="button" onClick={()=>{selectionDraftRef.current=[];polygonLastTapRef.current=null;polygonConfirmedRef.current=false;setSelection([]);}} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
                           {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
                           {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;const blankUrl=c.toDataURL('image/png');eraserBackupDirtyRef.current=true;isLayerDirtyRef.current=false;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:blankUrl,visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>{if(layer.id!==selectedLayerId&&isLayerDirtyRef.current)saveActiveLayer(true);setSelectedLayerId(layer.id);}} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);commitLayers(layers);}} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
-                          {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
                           {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
                             <span>Buat texture PNG transparan baru 1024 × 1024 untuk objek aktif. Texture saat ini akan diganti.</span>
                             <button type="button" onClick={() => importInputRef.current?.click()} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Import Image</button>
@@ -3444,20 +3464,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
             <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
               {([
+                { id: 'move', label: 'Pilih', icon: <MousePointer2 className="w-4 h-4" /> },
                 { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
                 { id: 'picker', label: 'Picker', icon: <Pipette className="w-4 h-4" /> },
-                { id: 'move', label: 'Move', icon: <Move className="w-4 h-4" /> },
+                { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
+                { id: 'select', label: selectionMode === 'polygon' ? 'Polygon Select' : 'Freehand Select', icon: <Lasso className="w-4 h-4" />, isSelectGroup: true },
                 {
                   id: smearGroupTool,
                   label: smearGroupTool === 'blur' ? 'Blur' : 'Smear',
                   icon: smearGroupTool === 'blur' ? <Droplet className="w-4 h-4" /> : <Fingerprint className="w-4 h-4" />,
                   isSmearGroup: true,
                 },
-                { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
-                { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
                 { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
-                { id: 'pan', label: 'Pan', icon: <Move className="w-4 h-4" /> },
-                { id: 'select', label: selectionMode === 'polygon' ? 'Polygon Select' : 'Freehand Select', icon: <Lasso className="w-4 h-4" />, isSelectGroup: true },
                 { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
                 { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
                 { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
