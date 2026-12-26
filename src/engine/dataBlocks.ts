@@ -70,8 +70,18 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error);
+    };
   });
   return dbPromise;
 }
@@ -252,4 +262,60 @@ export async function deleteDataBlock(id: string) {
   blocks = blocks.filter((block) => block.id !== id);
   emit();
   await queuePersist(blocks);
+}
+export async function clearAndDeleteDataBlockDatabase(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const resolvers = pendingPersistResolvers;
+  pendingPersistSnapshot = null;
+  pendingPersistResolvers = [];
+  resolvers.forEach((resolve) => resolve());
+
+  blocks = [];
+  emit();
+
+  try {
+    await writeQueue;
+  } catch {
+    // Ignore errors from previously queued writes before deleting the DB
+  }
+
+  const activeDbPromise = dbPromise;
+  dbPromise = null;
+  if (activeDbPromise) {
+    try {
+      const db = await activeDbPromise;
+      db.close();
+    } catch {
+      // Ignore failed handle close
+    }
+  }
+
+  try {
+    localStorage.removeItem(LEGACY_IMAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+
+  if (typeof indexedDB === 'undefined') return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 1500);
+    try {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+    } catch {
+      finish();
+    }
+  });
 }

@@ -4,6 +4,8 @@
   :root {
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
     color-scheme: dark;
+    --panel-alpha: 1;
+    --panel-card-alpha: 1;
   }
 
   html,
@@ -18,6 +20,26 @@
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior: none;
   }
+}
+
+/* Dynamic transparency for floating BottomDock drawers & tool panels (no backdrop-filter for fast WebGL) */
+.dock-panel-overlay .bg-\[\#1c212b\] {
+  background-color: rgba(28, 33, 43, var(--panel-alpha, 1));
+}
+.dock-panel-overlay .bg-\[\#181c24\] {
+  background-color: rgba(24, 28, 36, var(--panel-alpha, 1));
+}
+.dock-panel-overlay .bg-\[\#222630\],
+.dock-panel-overlay .bg-\[\#262b38\],
+.dock-panel-overlay .bg-\[\#1a1f29\],
+.dock-panel-overlay .bg-\[\#1e232e\],
+.dock-panel-overlay .bg-\[\#151922\],
+.dock-panel-overlay .bg-\[\#14171f\],
+.dock-panel-overlay .bg-\[\#12161e\] {
+  background-color: rgba(34, 38, 48, var(--panel-card-alpha, 1));
+}
+.dock-panel-overlay .bg-\[\#222630\] .bg-\[\#181c24\] {
+  background-color: rgba(24, 28, 36, var(--panel-card-alpha, 1));
 }
 
 .font-mono-num {

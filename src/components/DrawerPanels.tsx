@@ -213,6 +213,8 @@ interface DrawerPanelsProps {
   onToggleFps: () => void;
   selectionHighlightMode: SelectionHighlightMode;
   onChangeSelectionHighlightMode: (mode: SelectionHighlightMode) => void;
+  panelOpacity: number;
+  onChangePanelOpacity: (opacity: number) => void;
 }
 
 const COLOR_SWATCHES = [
@@ -374,9 +376,20 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onToggleFps,
   selectionHighlightMode,
   onChangeSelectionHighlightMode,
+  panelOpacity,
+  onChangePanelOpacity,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPlane, setImportPlane] = React.useState<ReferencePlaneType>('front');
+  const [confirmingReset, setConfirmingReset] = React.useState(false);
+  React.useEffect(() => {
+    if (!confirmingReset) return;
+    const t = window.setTimeout(() => setConfirmingReset(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [confirmingReset]);
+  React.useEffect(() => {
+    if (activeTab !== 'scene') setConfirmingReset(false);
+  }, [activeTab]);
   const geoModCfg = getGeometryNodesModifierConfig(activeObject);
   const hasGeoGraph = Boolean(activeObject?.geometryNodes && activeObject.geometryNodes.length > 0);
   const geoSharedCount = activeObject?.geometryNodeBlockId
@@ -1796,13 +1809,35 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             <span className="text-xs font-semibold text-slate-300">
               Objek Scene ({objects.length + armatures.length})
             </span>
-            <button
-              type="button"
-              onClick={onResetScene}
-              className="min-h-[36px] px-3 rounded-lg bg-[#222630] hover:bg-red-500/20 text-xs text-slate-300 hover:text-red-200 border border-white/10"
-            >
-              Reset Scene
-            </button>
+            {confirmingReset ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#222630] hover:bg-[#2b3140] text-xs text-slate-300 border border-white/10"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingReset(false);
+                    onResetScene();
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white border border-red-400/50"
+                >
+                  Hapus Semua DB?
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(true)}
+                className="min-h-[36px] px-3 rounded-lg bg-[#222630] hover:bg-red-500/20 text-xs text-slate-300 hover:text-red-200 border border-white/10"
+              >
+                Reset Scene
+              </button>
+            )}
           </div>
 
           <CollectionTreeView
@@ -2069,6 +2104,57 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               >
                 Screen-Space
               </button>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-100">
+                  Transparansi Panel
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Atur kepekatan panel bottom dock agar objek di viewport tetap terlihat
+                </div>
+              </div>
+              <span className="shrink-0 text-xs font-mono-num font-semibold text-amber-300">
+                {Math.round(panelOpacity * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.15}
+              max={1}
+              step={0.05}
+              value={panelOpacity}
+              aria-label="Opasitas panel"
+              onChange={(e) => onChangePanelOpacity(parseFloat(e.target.value))}
+              className="touch-slider w-full"
+            />
+            <div className="grid grid-cols-4 gap-1.5">
+              {[
+                { label: 'Solid', value: 1 },
+                { label: '70%', value: 0.7 },
+                { label: '45%', value: 0.45 },
+                { label: '20%', value: 0.2 },
+              ].map((preset) => {
+                const active = Math.abs(panelOpacity - preset.value) < 0.03;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => onChangePanelOpacity(preset.value)}
+                    aria-pressed={active}
+                    className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-[#181c24] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

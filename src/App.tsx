@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Vector3 } from 'three';
+import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   Focus,
@@ -61,6 +61,7 @@ import {
 } from './engine/primitives';
 import {
   applyArmatureModifier,
+  buildRestArmatureSnapshot,
   captureArmatureKeyframe,
   cloneArmatureData,
   computeAutoSkinWeights,
@@ -68,6 +69,7 @@ import {
   createHumanoidMannequinMesh,
   createSingleBoneArmature,
   deleteBoneFromArmature,
+  evaluateArmaturePose,
   fitArmatureToMesh,
   getArmatureModifierConfig,
   applyPoseAsRestPose,
@@ -105,6 +107,7 @@ import {
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  ActivePieSession,
   AnimatableValue,
   AnimatableValueType,
   ArmatureData,
@@ -121,6 +124,7 @@ import {
   MirrorConfig,
   ObjectGroup,
   PaintSettings,
+  PieToolSettings,
   ProportionalEditingSettings,
   PrimitiveType,
   ReferenceImage,
@@ -163,6 +167,12 @@ import {
   startSlideSession,
   updateSlideSessionParams,
 } from './engine/slideTool';
+import {
+  buildPieExtrudeMesh,
+  computePieHinge,
+  createPieSession,
+  resolvePieHingeForRotation,
+} from './engine/pieTool';
 import { createDefaultMaterialGraph } from './engine/materialGraph';
 import { evaluateShapeKeys } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
@@ -194,7 +204,7 @@ import {
   protectLockedVertexPositions,
   pruneDeletedVertexIdsFromGroups,
 } from './engine/vertexGroups';
-import { getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
+import { clearAndDeleteDataBlockDatabase, getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
 
@@ -298,6 +308,57 @@ async function saveReferenceImages(images: ReferenceImage[]): Promise<void> {
       reject(transaction.error);
     };
   });
+}
+
+function deleteIndexedDatabase(name: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 1500);
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function clearAllBrowserStorage(): Promise<void> {
+  const names = new Set<string>([
+    AUTOSAVE_DB_NAME,
+    REFERENCE_IMAGES_DB,
+  ]);
+  await clearAndDeleteDataBlockDatabase();
+  if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+    try {
+      const dbs = await indexedDB.databases();
+      for (const info of dbs) {
+        if (info?.name) names.add(info.name);
+      }
+    } catch {
+      // Ignore browsers that restrict indexedDB.databases()
+    }
+  }
+  await Promise.all(Array.from(names, (name) => deleteIndexedDatabase(name)));
+  try {
+    localStorage.clear();
+  } catch {
+    // Ignore storage access errors
+  }
+  try {
+    sessionStorage.clear();
+  } catch {
+    // Ignore storage access errors
+  }
 }
 
 function createInitialObjects(): SceneObject[] {
@@ -451,6 +512,10 @@ export default function App() {
   const hasUnsavedChangesRef = useRef(false);
   const savedFingerprintRef = useRef<string | null>(null);
   const lastSavedCameraRef = useRef<string | null>(null);
+  const suppressPersistAfterResetRef = useRef(false);
+  const resetAwaitingBaselineRef = useRef(false);
+  const resetBaselineFingerprintRef = useRef<string | null>(null);
+  const [persistSuppressed, setPersistSuppressed] = useState(false);
   const viewportRef = useRef<Viewport3DHandle | null>(null);
 
   const [objects, setObjects] = useState<SceneObject[]>(() => {
@@ -514,7 +579,30 @@ export default function App() {
   }, [sceneCustomProperties]);
 
   const [activeObjectId, setActiveObjectId] = useState<string>(() => objects[0]?.id ?? '');
+  const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>(() =>
+    objects[0]?.id ? [objects[0].id] : []
+  );
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('face');
+  const selectionModeRef = useRef<SelectionMode>(selectionMode);
+  useEffect(() => {
+    selectionModeRef.current = selectionMode;
+  }, [selectionMode]);
+  useEffect(() => {
+    setSelectedObjectIds((prev) => {
+      const validIds = new Set(objects.map((o) => o.id));
+      const filtered = prev.filter((id) => validIds.has(id));
+      if (!activeObjectId) {
+        return filtered.length === 0 ? prev : [];
+      }
+      if (!validIds.has(activeObjectId)) {
+        return filtered;
+      }
+      if (filtered[0] === activeObjectId) {
+        return filtered.length === prev.length ? prev : filtered;
+      }
+      return [activeObjectId];
+    });
+  }, [activeObjectId, objects]);
   const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
@@ -606,6 +694,31 @@ export default function App() {
     }
     return 'edges';
   });
+  const [panelOpacity, setPanelOpacity] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('zeliya3d_panel_opacity_v1');
+      if (raw !== null) {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed)) {
+          return Math.max(0.15, Math.min(1, parsed));
+        }
+      }
+    } catch {
+      // Ignore invalid saved opacity
+    }
+    return 1;
+  });
+  useEffect(() => {
+    const clamped = Math.max(0.15, Math.min(1, panelOpacity));
+    document.documentElement.style.setProperty('--panel-alpha', String(clamped));
+    document.documentElement.style.setProperty('--panel-card-alpha', String(clamped));
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
+    try {
+      localStorage.setItem('zeliya3d_panel_opacity_v1', String(clamped));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [panelOpacity, persistSuppressed]);
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
   const [orbitLocked, setOrbitLocked] = useState(false);
@@ -635,8 +748,9 @@ export default function App() {
     try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
   });
   useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
     try { localStorage.setItem('zeliya_show_fps', String(fpsVisible)); } catch { /* Ignore storage errors */ }
-  }, [fpsVisible]);
+  }, [fpsVisible, persistSuppressed]);
   const [materialWorkspaceOpen, setMaterialWorkspaceOpen] = useState(false);
   const [geometryWorkspaceOpen, setGeometryWorkspaceOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -744,6 +858,10 @@ export default function App() {
     enabled: false,
     radius: 1,
     falloff: 'smooth',
+    strength: 1,
+    connectedOnly: false,
+    projected: false,
+    showOverlay: true,
   });
   const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
     segments: 2,
@@ -768,6 +886,15 @@ export default function App() {
   const [slideSession, setSlideSession] = useState<SlideSession | null>(null);
   const slideSessionRef = useRef<SlideSession | null>(slideSession);
   useEffect(() => { slideSessionRef.current = slideSession; }, [slideSession]);
+  const [pieSettings, setPieSettings] = useState<PieToolSettings>({
+    innerEdges: 4,
+    sideEdgesOnly: false,
+  });
+  const pieSettingsRef = useRef<PieToolSettings>(pieSettings);
+  useEffect(() => { pieSettingsRef.current = pieSettings; }, [pieSettings]);
+  const [pieSession, setPieSession] = useState<ActivePieSession | null>(null);
+  const pieSessionRef = useRef<ActivePieSession | null>(pieSession);
+  useEffect(() => { pieSessionRef.current = pieSession; }, [pieSession]);
   const [insetAmount, setInsetAmount] = useState(0.15);
   const [vertexDisplay, setVertexDisplay] = useState<VertexDisplaySettings>(() => {
     try {
@@ -790,6 +917,7 @@ export default function App() {
   const [loopCutPickMode, setLoopCutPickMode] = useState<boolean>(false);
   const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
   const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
+  const [editTransformPoint, setEditTransformPoint] = useState<boolean>(false);
   const [addonsState, setAddonsState] = useState<EditorAddonsState>(() => {
     try {
       const raw = localStorage.getItem(ADDONS_STORAGE_KEY);
@@ -838,12 +966,12 @@ export default function App() {
 
   // Persist reference images, including their source data and placement settings.
   useEffect(() => {
-    if (!referenceImagesLoaded) return;
+    if (!referenceImagesLoaded || suppressPersistAfterResetRef.current || persistSuppressed) return;
     saveReferenceImages(referenceImages).catch((error) => {
       console.warn('Could not save reference images:', error);
       showToast('Gambar referensi gagal disimpan. Periksa ruang penyimpanan browser.');
     });
-  }, [referenceImages, referenceImagesLoaded, showToast]);
+  }, [referenceImages, referenceImagesLoaded, persistSuppressed, showToast]);
 
 
   // Restore the latest complete Zeliya snapshot before enabling autosave.
@@ -894,7 +1022,18 @@ export default function App() {
       if (Array.isArray(state.referenceImages)) setReferenceImages(state.referenceImages);
       if (state.paintSettings) setPaintSettings(state.paintSettings);
       if (state.smearSettings) setSmearSettings(state.smearSettings);
-      if (state.proportionalEditing) setProportionalEditing(state.proportionalEditing);
+      if (state.proportionalEditing) {
+        setProportionalEditing({
+          enabled: false,
+          radius: 1,
+          falloff: 'smooth',
+          strength: 1,
+          connectedOnly: false,
+          projected: false,
+          showOverlay: true,
+          ...state.proportionalEditing,
+        });
+      }
       if (state.bridgeSettings) setBridgeSettings(state.bridgeSettings);
       if (state.loopCutSettings) setLoopCutSettings(state.loopCutSettings);
       if (state.subdivSettings) setSubdivSettings(state.subdivSettings);
@@ -956,11 +1095,12 @@ export default function App() {
   // Camera orbit does not trigger React state updates, so camera state is captured on tab
   // background/page lifecycle events rather than during pointer movement.
   useEffect(() => {
-    if (!autoSaveReady) return;
+    if (!autoSaveReady || suppressPersistAfterResetRef.current || persistSuppressed) return;
     let writing = false;
     let saveAgain = false;
     let disposed = false;
     const saveSnapshot = () => {
+      if (suppressPersistAfterResetRef.current) return;
       if (writing) {
         saveAgain = true;
         return;
@@ -1012,11 +1152,13 @@ export default function App() {
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
-    loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, addonsState, history, historyIndex, dataBlocks]);
+    loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, addonsState, history, historyIndex, dataBlocks, persistSuppressed]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
     const t = window.setTimeout(() => {
+      if (suppressPersistAfterResetRef.current) return;
       try {
         localStorage.setItem(
           STORAGE_KEY,
@@ -1027,21 +1169,32 @@ export default function App() {
       }
     }, 450);
     return () => window.clearTimeout(t);
-  }, [objects, collections, objectGroups, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties]);
+  }, [objects, collections, objectGroups, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, persistSuppressed]);
 
-  // Auto-promote any legacy armature IK target/pole handles into real Empty objects
+  // Auto-promote any legacy armature IK target/pole handles into real Empty objects parented to the root bone
   useEffect(() => {
     if (!autoSaveReady || armatures.length === 0) return;
-    const needsSync = armatures.some((arm) =>
-      arm.ikChains.some(
-        (ik) =>
-          !ik.targetObjectId ||
-          !objects.some((o) => o.id === ik.targetObjectId && isEmptyObject(o)) ||
-          (Boolean(ik.polePos) &&
-            (!ik.poleObjectId ||
-              !objects.some((o) => o.id === ik.poleObjectId && isEmptyObject(o))))
-      )
-    );
+    const needsSync = armatures.some((arm) => {
+      const rootBoneId = arm.bones.find((b) => !b.parentId)?.id ?? arm.bones[0]?.id;
+      return arm.ikChains.some((ik) => {
+        const tObj = ik.targetObjectId
+          ? objects.find((o) => o.id === ik.targetObjectId && isEmptyObject(o))
+          : undefined;
+        const pObj = ik.poleObjectId
+          ? objects.find((o) => o.id === ik.poleObjectId && isEmptyObject(o))
+          : undefined;
+        const tMissingParent =
+          !tObj ||
+          tObj.parentArmatureId !== arm.id ||
+          (Boolean(rootBoneId) && !tObj.parentBoneId);
+        const pMissingParent =
+          Boolean(ik.polePos) &&
+          (!pObj ||
+            pObj.parentArmatureId !== arm.id ||
+            (Boolean(rootBoneId) && !pObj.parentBoneId));
+        return tMissingParent || pMissingParent;
+      });
+    });
     if (!needsSync) return;
     const synced = ensureIKControllerEmpties(armatures, objects, objectGroups, {
       createGroupIfMissing: true,
@@ -1057,6 +1210,7 @@ export default function App() {
   }, [autoSaveReady, armatures, objects, objectGroups]);
 
   useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
     try {
       localStorage.setItem(
         VERTEX_DISPLAY_STORAGE_KEY,
@@ -1065,9 +1219,10 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  }, [vertexDisplay]);
+  }, [vertexDisplay, persistSuppressed]);
 
   useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
     try {
       localStorage.setItem(
         SELECTION_SETTINGS_STORAGE_KEY,
@@ -1082,15 +1237,16 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
-  }, [selectionToolMode, cursorSelectionSettings, selectionOnlyVisible, selectionHighlightMode, fixedViewportController]);
+  }, [selectionToolMode, cursorSelectionSettings, selectionOnlyVisible, selectionHighlightMode, fixedViewportController, persistSuppressed]);
 
   useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
     try {
       localStorage.setItem(ADDONS_STORAGE_KEY, JSON.stringify(addonsState));
     } catch {
       // Ignore storage errors
     }
-  }, [addonsState]);
+  }, [addonsState, persistSuppressed]);
 
   const projectFingerprint = useMemo(() => JSON.stringify({
     objects, sceneCustomProperties, activeObjectId, selectionMode, transformMode, selectionToolMode,
@@ -1108,6 +1264,22 @@ export default function App() {
     loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, addonsState, dataBlocks]);
   useEffect(() => {
     if (!dataBlocksReady) return;
+    if (resetAwaitingBaselineRef.current) {
+      resetAwaitingBaselineRef.current = false;
+      resetBaselineFingerprintRef.current = projectFingerprint;
+      savedFingerprintRef.current = projectFingerprint;
+      hasUnsavedChangesRef.current = false;
+      return;
+    }
+    if (
+      suppressPersistAfterResetRef.current &&
+      resetBaselineFingerprintRef.current !== null &&
+      projectFingerprint !== resetBaselineFingerprintRef.current
+    ) {
+      suppressPersistAfterResetRef.current = false;
+      resetBaselineFingerprintRef.current = null;
+      setPersistSuppressed(false);
+    }
     if (savedFingerprintRef.current === null) savedFingerprintRef.current = projectFingerprint;
     hasUnsavedChangesRef.current = savedFingerprintRef.current !== projectFingerprint;
   }, [projectFingerprint, dataBlocksReady]);
@@ -1320,6 +1492,8 @@ export default function App() {
     setBevelGesturePhase('idle');
     slideSessionRef.current = null;
     setSlideSession(null);
+    pieSessionRef.current = null;
+    setPieSession(null);
     setOpenToolSettings(null);
     setLoopCutPickMode(false);
     if (historyIndex <= 0) return;
@@ -1337,6 +1511,8 @@ export default function App() {
     setBevelGesturePhase('idle');
     slideSessionRef.current = null;
     setSlideSession(null);
+    pieSessionRef.current = null;
+    setPieSession(null);
     setOpenToolSettings(null);
     if (historyIndex >= history.length - 1) return;
     const nextIdx = historyIndex + 1;
@@ -1358,6 +1534,11 @@ export default function App() {
       if (loopCutSession) {
         pushHistory(objects);
         setLoopCutSession(null);
+      }
+      if (pieSessionRef.current) {
+        pushHistory(objects);
+        pieSessionRef.current = null;
+        setPieSession(null);
       }
       setSelectedVerts(verts);
       setSelectedEdges(edges);
@@ -1470,6 +1651,16 @@ export default function App() {
     (mode: SelectionMode) => {
       setBridgeSession(null);
       setLoopCutSession(null);
+      if (pieSessionRef.current) {
+        const curPie = pieSessionRef.current;
+        setObjects((prev) =>
+          prev.map((o) =>
+            o.id === curPie.objectId ? { ...o, mesh: cloneMeshData(curPie.baseMesh) } : o
+          )
+        );
+        pieSessionRef.current = null;
+        setPieSession(null);
+      }
       if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
       setOpenToolSettings(null);
@@ -2375,8 +2566,25 @@ export default function App() {
   }, []);
 
   const handleStartSlide = useCallback(() => {
-    if (slideSessionRef.current) {
-      handleCancelSlide();
+    const curSlide = slideSessionRef.current;
+    if (curSlide) {
+      if (Math.abs(curSlide.factor) > 0.001) {
+        const finalMesh = applySlideSession(curSlide);
+        slideSessionRef.current = null;
+        setSlideSession(null);
+        setOpenToolSettings((tab) => (tab === 'slide' ? null : tab));
+        const next = objects.map((o) =>
+          o.id === curSlide.objectId ? { ...o, mesh: finalMesh } : o
+        );
+        pushHistory(next);
+        showToast(
+          curSlide.mode === 'vertex'
+            ? `Slide Vertex diterapkan (${Math.round(curSlide.factor * 100)}%)`
+            : `Slide Edge diterapkan (${Math.round(curSlide.factor * 100)}%)`
+        );
+      } else {
+        handleCancelSlide();
+      }
       return;
     }
     if (!activeObject || (selectionMode !== 'vertex' && selectionMode !== 'edge')) {
@@ -2411,17 +2619,19 @@ export default function App() {
     }
     slideSessionRef.current = sess;
     setSlideSession(sess);
-    setOpenToolSettings('slide');
+    setOpenToolSettings((tab) => (tab === 'slide' ? null : tab));
     showToast(
       selectionMode === 'vertex'
-        ? 'Slide Vertex aktif · Geser kiri/kanan di viewport'
-        : 'Slide Edge aktif · Geser kiri/kanan di viewport'
+        ? 'Slide Vertex aktif · Geser kiri/kanan di viewport · Tahan untuk opsi'
+        : 'Slide Edge aktif · Geser kiri/kanan di viewport · Tahan untuk opsi'
     );
   }, [
     activeObject,
     selectionMode,
     selectedVerts,
     selectedEdges,
+    objects,
+    pushHistory,
     handleCancelSlide,
     restoreBevelSession,
     showToast,
@@ -2469,6 +2679,213 @@ export default function App() {
     );
   }, [objects, pushHistory, showToast]);
 
+  // Pie Tool (single-side hinged wedge extrude) handlers
+  const applyPiePreview = useCallback((sess: ActivePieSession) => {
+    const res = buildPieExtrudeMesh(sess);
+    setObjects((prev) =>
+      prev.map((o) => (o.id === sess.objectId ? { ...o, mesh: res.mesh } : o))
+    );
+    return res;
+  }, []);
+
+  const handleCancelPie = useCallback(() => {
+    const cur = pieSessionRef.current;
+    if (cur) {
+      setObjects((prev) =>
+        prev.map((o) =>
+          o.id === cur.objectId ? { ...o, mesh: cloneMeshData(cur.baseMesh) } : o
+        )
+      );
+    }
+    pieSessionRef.current = null;
+    setPieSession(null);
+    setOpenToolSettings((tab) => (tab === 'pie' ? null : tab));
+    setTransformMode((m) => (m === 'pie' ? 'select' : m));
+  }, []);
+
+  const handleStartPie = useCallback(() => {
+    const curPie = pieSessionRef.current;
+    if (curPie) {
+      if (Math.abs(curPie.angleDeg) > 0.5) {
+        const res = buildPieExtrudeMesh(curPie);
+        const next = objects.map((o) =>
+          o.id === curPie.objectId ? { ...o, mesh: res.mesh } : o
+        );
+        pieSessionRef.current = null;
+        setPieSession(null);
+        setOpenToolSettings((tab) => (tab === 'pie' ? null : tab));
+        pushHistory(next);
+        if (res.endCapFaceId !== null) {
+          setSelectedFaces([res.endCapFaceId]);
+        }
+        showToast(`Pie diterapkan (${Math.round(curPie.angleDeg)}°)`);
+      } else {
+        handleCancelPie();
+      }
+      return;
+    }
+    if (
+      !activeObject ||
+      isEmptyObject(activeObject) ||
+      selectionMode !== 'face' ||
+      selectedFaces.length === 0
+    ) {
+      setTransformMode('select');
+      showToast('Pilih face terlebih dahulu untuk Pie');
+      return;
+    }
+    handleCancelSlide();
+    restoreBevelSession();
+    setBevelGesturePhase('idle');
+    setBridgeSession(null);
+    setLoopCutSession(null);
+    setLoopCutPickMode(false);
+    setActiveDrawer(null);
+    setEditMirrorPlane(false);
+    setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+
+    const sess = createPieSession(
+      activeObject.id,
+      activeObject.mesh,
+      selectedFaces[0],
+      pieSettingsRef.current,
+      0,
+      0
+    );
+    if (!sess) {
+      showToast('Tidak dapat membuat engsel pie pada face ini');
+      return;
+    }
+    pieSessionRef.current = sess;
+    setPieSession(sess);
+    applyPiePreview(sess);
+    setTransformMode('rotate');
+    setOpenToolSettings((tab) => (tab === 'pie' ? null : tab));
+    showToast('Pie Tool aktif · Putar gizmo X/Y · Engsel otomatis keluar');
+  }, [
+    activeObject,
+    selectionMode,
+    selectedFaces,
+    objects,
+    pushHistory,
+    handleCancelPie,
+    handleCancelSlide,
+    restoreBevelSession,
+    applyPiePreview,
+    showToast,
+  ]);
+
+  const handlePieRotate = useCallback(
+    (axisMode: 'x' | 'y', signedAngleDeg: number) => {
+      const cur = pieSessionRef.current;
+      if (!cur) return;
+      const clampedSigned = Math.max(-180, Math.min(180, signedAngleDeg));
+      const resolved = resolvePieHingeForRotation(
+        cur.baseMesh,
+        cur.faceId,
+        {
+          center: cur.faceCenter,
+          normal: cur.faceNormal,
+          tangent: cur.faceTangent,
+          bitangent: cur.faceBitangent,
+        },
+        axisMode,
+        clampedSigned,
+        cur.hingeIndex
+      );
+      if (!resolved) return;
+      const updated: ActivePieSession = {
+        ...cur,
+        activeAxisMode: axisMode,
+        signedAngleDeg: clampedSigned,
+        hingeIndex: resolved.hinge.hingeIndex,
+        pivot: resolved.hinge.pivot,
+        axis: resolved.hinge.axis,
+        hingeA: resolved.hinge.hingeA,
+        hingeB: resolved.hinge.hingeB,
+        angleDeg: resolved.angleDeg,
+      };
+      pieSessionRef.current = updated;
+      setPieSession(updated);
+      applyPiePreview(updated);
+    },
+    [applyPiePreview]
+  );
+
+  const handleUpdatePieAngle = useCallback(
+    (signedAngleDeg: number) => {
+      const cur = pieSessionRef.current;
+      if (!cur) return;
+      handlePieRotate(cur.activeAxisMode, signedAngleDeg);
+    },
+    [handlePieRotate]
+  );
+
+  const handleUpdatePieSettings = useCallback(
+    (patch: Partial<PieToolSettings>) => {
+      const nextSettings: PieToolSettings = {
+        innerEdges:
+          patch.innerEdges !== undefined
+            ? Math.max(0, Math.min(24, Math.round(patch.innerEdges)))
+            : pieSettingsRef.current.innerEdges,
+        sideEdgesOnly:
+          patch.sideEdgesOnly !== undefined
+            ? Boolean(patch.sideEdgesOnly)
+            : pieSettingsRef.current.sideEdgesOnly,
+      };
+      pieSettingsRef.current = nextSettings;
+      setPieSettings(nextSettings);
+
+      const cur = pieSessionRef.current;
+      if (!cur) return;
+      const updated: ActivePieSession = {
+        ...cur,
+        innerEdges: nextSettings.innerEdges,
+        sideEdgesOnly: nextSettings.sideEdgesOnly,
+      };
+      pieSessionRef.current = updated;
+      setPieSession(updated);
+      applyPiePreview(updated);
+    },
+    [applyPiePreview]
+  );
+
+  const handleCyclePieHinge = useCallback(() => {
+    const cur = pieSessionRef.current;
+    if (!cur) return;
+    const nextIdx = cur.hingeIndex + 1;
+    const hinge = computePieHinge(cur.baseMesh, cur.faceId, nextIdx);
+    if (!hinge) return;
+    const updated: ActivePieSession = {
+      ...cur,
+      hingeIndex: hinge.hingeIndex,
+      pivot: hinge.pivot,
+      axis: hinge.axis,
+      hingeA: hinge.hingeA,
+      hingeB: hinge.hingeB,
+    };
+    pieSessionRef.current = updated;
+    setPieSession(updated);
+    applyPiePreview(updated);
+  }, [applyPiePreview]);
+
+  const handleApplyPie = useCallback(() => {
+    const cur = pieSessionRef.current;
+    if (!cur) return;
+    const res = buildPieExtrudeMesh(cur);
+    const next = objects.map((o) =>
+      o.id === cur.objectId ? { ...o, mesh: res.mesh } : o
+    );
+    pieSessionRef.current = null;
+    setPieSession(null);
+    setOpenToolSettings(null);
+    pushHistory(next);
+    if (res.endCapFaceId !== null) {
+      setSelectedFaces([res.endCapFaceId]);
+    }
+    showToast(`Pie diterapkan (${Math.round(cur.angleDeg)}°)`);
+  }, [objects, pushHistory, showToast]);
+
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
     (tab: ToolSettingsTab | null) => {
@@ -2503,6 +2920,9 @@ export default function App() {
       }
       if (tab !== 'slide' && slideSessionRef.current) {
         handleCancelSlide();
+      }
+      if (tab !== 'pie' && pieSessionRef.current) {
+        handleCancelPie();
       }
       setActiveDrawer(null);
       setEditMirrorPlane(false);
@@ -2628,6 +3048,57 @@ export default function App() {
         return;
       }
 
+      if (tab === 'pie') {
+        if (
+          !pieSessionRef.current &&
+          activeObject &&
+          !isEmptyObject(activeObject) &&
+          selectionMode === 'face' &&
+          selectedFaces.length > 0
+        ) {
+          const sess = createPieSession(
+            activeObject.id,
+            activeObject.mesh,
+            selectedFaces[0],
+            pieSettingsRef.current,
+            0,
+            0
+          );
+          if (sess) {
+            pieSessionRef.current = sess;
+            setPieSession(sess);
+            applyPiePreview(sess);
+            setTransformMode('rotate');
+          }
+        }
+        setOpenToolSettings('pie');
+        return;
+      }
+
+      if (tab === 'slide') {
+        if (
+          !slideSessionRef.current &&
+          activeObject &&
+          (selectionMode === 'vertex' || selectionMode === 'edge')
+        ) {
+          const sess = startSlideSession(
+            activeObject.id,
+            activeObject.mesh,
+            selectionMode,
+            selectedVerts,
+            selectedEdges,
+            0
+          );
+          if (sess) {
+            slideSessionRef.current = sess;
+            setSlideSession(sess);
+            setTransformMode('select');
+          }
+        }
+        setOpenToolSettings('slide');
+        return;
+      }
+
       if (tab === 'subdivide') {
         setOpenToolSettings('subdivide');
       }
@@ -2639,11 +3110,14 @@ export default function App() {
       loopCutSession,
       loopCutSettings,
       selectionMode,
+      selectedVerts,
       selectedEdges,
       selectedFaces,
       restoreBevelSession,
       applyBevelPreview,
+      applyPiePreview,
       handleCancelSlide,
+      handleCancelPie,
       showToast,
     ]
   );
@@ -3000,6 +3474,7 @@ export default function App() {
   const handleToggleEditMirrorPlane = useCallback(() => {
     if (!activeObject || !activeObject.mirror.enabled) return;
     setLoopCutPickMode(false);
+    setEditTransformPoint(false);
     setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
     setEditMirrorPlane((prev) => {
       const next = !prev;
@@ -3007,6 +3482,48 @@ export default function App() {
       return next;
     });
   }, [activeObject, showToast]);
+
+  const handleToggleEditTransformPoint = useCallback(() => {
+    if (!activeObject) return;
+    setEditTransformPoint((prev) => {
+      const next = !prev;
+      if (next) {
+        setEditMirrorPlane(false);
+        setLoopCutPickMode(false);
+        setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+        handleCancelSlide();
+        handleCancelPie();
+        showToast('Edit Transform Point aktif · Seret panah gizmo untuk memindah origin');
+      }
+      return next;
+    });
+  }, [activeObject, handleCancelSlide, handleCancelPie, showToast]);
+
+  const handleLiveObjectOrigin = useCallback((objectId: string, origin: Vec3) => {
+    setObjects((prev) =>
+      prev.map((o) => (o.id === objectId ? { ...o, origin: [...origin] as Vec3 } : o))
+    );
+  }, []);
+
+  const handleCommitObjectOrigin = useCallback(
+    (objectId: string, origin: Vec3) => {
+      const next = objects.map((o) =>
+        o.id === objectId ? { ...o, origin: [...origin] as Vec3 } : o
+      );
+      pushHistory(next);
+    },
+    [objects, pushHistory]
+  );
+
+  const handleCenterTransformPoint = useCallback(() => {
+    if (!activeObject) return;
+    const centered = computeMeshOrigin(activeObject.mesh);
+    const next = objects.map((o) =>
+      o.id === activeObject.id ? { ...o, origin: [...centered] as Vec3 } : o
+    );
+    pushHistory(next);
+    showToast('Transform Point dikembalikan ke tengah mesh');
+  }, [activeObject, objects, pushHistory, showToast]);
 
   const handleLiveMirrorOffset = useCallback(
     (objectId: string, offset: [number, number, number]) => {
@@ -3622,6 +4139,75 @@ export default function App() {
     [activeObject, objects, pushHistory, selectedEdges, selectedFaces, selectedVerts, showToast]
   );
 
+  const handleSelectObject = useCallback(
+    (id: string, options?: { multi?: boolean }) => {
+      const targetObj = objects.find((o) => o.id === id);
+      if (!targetObj) return;
+      const isMulti = Boolean(options?.multi || multiSelect);
+      if (isMulti && selectedObjectIds.length > 0) {
+        setSelectedObjectIds((prev) => {
+          const valid = prev.filter((x) => objects.some((o) => o.id === x));
+          const existsIdx = valid.indexOf(id);
+          if (existsIdx >= 0) {
+            if (valid.length <= 1) return valid;
+            const next = valid.filter((x) => x !== id);
+            if (existsIdx === 0) {
+              setActiveObjectId(next[0] ?? '');
+            }
+            return next;
+          }
+          const next = [...valid, id];
+          // Keep the first selected object as activeObjectId (#1 Parent)
+          setActiveObjectId(next[0]);
+          return next;
+        });
+      } else {
+        setSelectedObjectIds([id]);
+        setActiveObjectId(id);
+      }
+      setRigSelection(null);
+      if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
+        setSelectionMode('object');
+        setTransformMode((current) =>
+          current === 'extrude' || current === 'smear' ? 'translate' : current
+        );
+      }
+      setSelectedVerts([]);
+      setSelectedEdges([]);
+      setSelectedFaces([]);
+      if (pendingTransformMode && selectionToolMode !== 'cursor') {
+        setTransformMode(pendingTransformMode);
+        setPendingTransformMode(null);
+      }
+    },
+    [
+      objects,
+      multiSelect,
+      selectedObjectIds.length,
+      selectionMode,
+      pendingTransformMode,
+      selectionToolMode,
+    ]
+  );
+
+  const handleDeselectObject = useCallback(() => {
+    setActiveObjectId('');
+    setSelectedObjectIds([]);
+    if (selectionMode === 'object') {
+      setRigSelection(null);
+    }
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    if (
+      selectionToolMode === 'cursor' &&
+      (transformMode === 'translate' || transformMode === 'rotate' || transformMode === 'scale')
+    ) {
+      setPendingTransformMode(transformMode);
+      setTransformMode('select');
+    }
+  }, [selectionMode, selectionToolMode, transformMode]);
+
   const handleSetObjectParent = useCallback(
     (childId: string, parentId: string | undefined) => {
       if (wouldCreateObjectCycle(objects, childId, parentId)) {
@@ -3629,12 +4215,81 @@ export default function App() {
         return;
       }
       const next = objects.map((o) =>
-        o.id === childId ? { ...o, parentId } : o
+        o.id === childId
+          ? {
+              ...o,
+              parentId,
+              ...(parentId ? { parentArmatureId: undefined, parentBoneId: undefined } : {}),
+            }
+          : o
       );
       pushHistory(next);
     },
     [objects, pushHistory, showToast]
   );
+
+  const handleMakeSelectedChildren = useCallback(() => {
+    if (selectedObjectIds.length < 2) {
+      showToast('Pilih minimal 2 objek terlebih dahulu');
+      return;
+    }
+    const parentId = selectedObjectIds[0];
+    const parentObj = objects.find((o) => o.id === parentId);
+    if (!parentObj) return;
+    const childIds = new Set(selectedObjectIds.slice(1));
+    let skipped = 0;
+    let applied = 0;
+    const next = objects.map((o) => {
+      if (!childIds.has(o.id)) return o;
+      if (wouldCreateObjectCycle(objects, o.id, parentId)) {
+        skipped += 1;
+        return o;
+      }
+      applied += 1;
+      return {
+        ...o,
+        parentId,
+        parentArmatureId: undefined,
+        parentBoneId: undefined,
+      };
+    });
+    if (applied === 0) {
+      showToast('Tidak bisa menjadikan anak (mencegah loop parent-child)');
+      return;
+    }
+    pushHistory(next);
+    showToast(
+      skipped > 0
+        ? `${applied} objek menjadi anak "${parentObj.name}" (${skipped} dilewati)`
+        : `${applied} objek dijadikan anak "${parentObj.name}"`
+    );
+  }, [selectedObjectIds, objects, pushHistory, showToast]);
+
+  const handleClearSelectedParent = useCallback(() => {
+    const targetIds = new Set(
+      selectedObjectIds.length > 0
+        ? selectedObjectIds
+        : activeObjectId
+          ? [activeObjectId]
+          : []
+    );
+    if (targetIds.size === 0) return;
+    let cleared = 0;
+    const next = objects.map((o) => {
+      if (!targetIds.has(o.id)) return o;
+      if (!o.parentId && !o.parentArmatureId && !o.parentBoneId) return o;
+      cleared += 1;
+      return {
+        ...o,
+        parentId: undefined,
+        parentArmatureId: undefined,
+        parentBoneId: undefined,
+      };
+    });
+    if (cleared === 0) return;
+    pushHistory(next);
+    showToast(`Parent dilepas dari ${cleared} objek`);
+  }, [selectedObjectIds, activeObjectId, objects, pushHistory, showToast]);
 
   const handleMoveObjectToCollection = useCallback(
     (objectId: string, collectionId: string | undefined) => {
@@ -4067,8 +4722,115 @@ export default function App() {
           });
         }
       }
-      setArmatures((prev) => prev.map((a) => (a.id === committed.id ? committed : a)));
-      setConstraints((prev) => upsertIKConstraintsForArmature(prev, committed));
+      // Propagate bone world-matrix deltas to bone-parented children (e.g. IK Empties) and linked IK targets
+      let finalArm = committed;
+      const curObjects = objectsRef.current;
+      const boneKids = curObjects.filter(
+        (o) => o.parentArmatureId === committed.id && !o.parentId
+      );
+      if (boneKids.length > 0) {
+        const useRest = selectionModeRef.current === 'bone';
+        const preEval = evaluateArmaturePose(
+          useRest ? buildRestArmatureSnapshot(_beforeArm) : _beforeArm
+        );
+        const postEval = evaluateArmaturePose(
+          useRest ? buildRestArmatureSnapshot(committed) : committed
+        );
+        const deltaByBoneId = new Map<string, Matrix4>();
+        for (const b of committed.bones) {
+          const bPre = preEval.bonesById.get(b.id);
+          const bPost = postEval.bonesById.get(b.id);
+          if (!bPre || !bPost) continue;
+          const delta = bPost.worldMatrix
+            .clone()
+            .multiply(bPre.worldMatrix.clone().invert());
+          let differs = false;
+          const e = delta.elements;
+          const id = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+          for (let i = 0; i < 16; i++) {
+            if (Math.abs(e[i] - id[i]) > 1e-5) {
+              differs = true;
+              break;
+            }
+          }
+          if (differs) deltaByBoneId.set(b.id, delta);
+        }
+        if (deltaByBoneId.size > 0) {
+          const rootBoneId =
+            committed.bones.find((b) => !b.parentId)?.id ?? committed.bones[0]?.id;
+          const movedObjDelta = new Map<string, Matrix4>();
+          const movedIKByKey = new Map<string, Vec3>();
+          const tmpPos = new Vector3();
+          const tmpQuat = new Quaternion();
+          const tmpScale = new Vector3();
+          const zeroPos = new Vector3();
+          const baseQuat = new Quaternion();
+          const baseEuler = new Euler(0, 0, 0, 'XYZ');
+          const outEuler = new Euler(0, 0, 0, 'XYZ');
+
+          for (const kid of boneKids) {
+            const delta =
+              (kid.parentBoneId && deltaByBoneId.get(kid.parentBoneId)) ||
+              (rootBoneId ? deltaByBoneId.get(rootBoneId) : undefined);
+            if (!delta) continue;
+            movedObjDelta.set(kid.id, delta);
+          }
+
+          if (movedObjDelta.size > 0) {
+            const nextObjects = curObjects.map((o) => {
+              const delta = movedObjDelta.get(o.id);
+              if (!delta) return o;
+              const orig = o.origin ?? [0, 0, 0];
+              tmpPos.set(orig[0], orig[1], orig[2]).applyMatrix4(delta);
+              const nextOrigin: Vec3 = [tmpPos.x, tmpPos.y, tmpPos.z];
+              if (o.ikLink && o.ikLink.armatureId === committed.id) {
+                movedIKByKey.set(`${o.ikLink.ikId}:${o.ikLink.role}`, [...nextOrigin] as Vec3);
+              }
+              if (isEmptyObject(o)) {
+                delta.decompose(zeroPos, tmpQuat, tmpScale);
+                const br = o.emptyRotation ?? [0, 0, 0];
+                baseEuler.set(br[0], br[1], br[2], 'XYZ');
+                baseQuat.setFromEuler(baseEuler);
+                outEuler.setFromQuaternion(tmpQuat.multiply(baseQuat), 'XYZ');
+                return {
+                  ...o,
+                  origin: nextOrigin,
+                  emptyRotation: [outEuler.x, outEuler.y, outEuler.z] as Vec3,
+                };
+              }
+              const nextMesh = cloneMeshData(o.mesh);
+              for (const v of nextMesh.vertices) {
+                tmpPos.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(delta);
+                v.pos = [tmpPos.x, tmpPos.y, tmpPos.z];
+              }
+              return {
+                ...o,
+                origin: nextOrigin,
+                mesh: nextMesh,
+              };
+            });
+            setObjects(nextObjects);
+            if (movedIKByKey.size > 0) {
+              finalArm = {
+                ...committed,
+                ikChains: committed.ikChains.map((ik) => {
+                  const tPos = movedIKByKey.get(`${ik.id}:target`);
+                  const pPos = movedIKByKey.get(`${ik.id}:pole`);
+                  if (!tPos && !pPos) return ik;
+                  return {
+                    ...ik,
+                    targetPos: tPos ?? ik.targetPos,
+                    polePos: pPos ?? ik.polePos,
+                  };
+                }),
+              };
+            }
+          }
+        }
+      }
+
+      setArmatures((prev) => prev.map((a) => (a.id === finalArm.id ? finalArm : a)));
+      setConstraints((prev) => upsertIKConstraintsForArmature(prev, finalArm));
     },
     []
   );
@@ -5306,31 +6068,127 @@ export default function App() {
     [activeDrawer, activeObject]
   );
 
-  const handleResetScene = useCallback(() => {
+  const handleResetScene = useCallback(async () => {
+    // Block all persistence effects synchronously so nothing writes back to DB/localStorage during reset.
+    suppressPersistAfterResetRef.current = true;
+    resetAwaitingBaselineRef.current = true;
+    resetBaselineFingerprintRef.current = null;
+    setPersistSuppressed(true);
+
     const init = createInitialObjects();
+    setObjects(init);
+    setHistory([cloneSceneObjects(init)]);
+    setHistoryIndex(0);
+    setActiveObjectId(init[0].id);
+    setSelectedObjectIds([init[0].id]);
+    setCollections([]);
+    setObjectGroups([]);
+    setSceneCustomProperties([]);
+    setArmatures([]);
+    setActiveArmatureId(null);
+    setRigSelection(null);
+    setConstraints([]);
     setSceneAnimPlaying(false);
     setSceneAnimTime(0);
     setSceneAnimation(createDefaultSceneAnimation());
     viewportRef.current?.resetAnimationPreview();
-    setArmatures([]);
-    setConstraints([]);
-    setActiveArmatureId(null);
-    setRigSelection(null);
-    setBridgeSession(null);
-    setLoopCutSession(null);
-    setLoopCutPickMode(false);
-    setEditMirrorPlane(false);
-    setPaintSettings((ps) => ({ ...ps, enabled: false }));
-    setCollections([]);
-    setObjectGroups([]);
-    pushHistory(init);
-    setActiveObjectId(init[0].id);
+
+    setSelectionMode('face');
+    setTransformMode('translate');
+    setGizmoOrientation('default');
+    setFixedViewportController(true);
+    setPendingTransformMode(null);
+    setComboTransformModes([]);
+    setSelectionToolMode('single');
+    setCursorSelectionSettings({
+      trackingMode: 'mouse',
+      radius: 38,
+      magnet: false,
+      magnetMultiSelect: false,
+      hideMouse: false,
+    });
+    setSelectionOnlyVisible(false);
+    setSelectionHighlightMode('edges');
+    setPanelOpacity(1);
+    document.documentElement.style.setProperty('--panel-alpha', '1');
+    document.documentElement.style.setProperty('--panel-card-alpha', '1');
+    setShadingMode('solid');
+    setCameraProjection('perspective');
+    setOrbitLocked(false);
+    setNavigationOnly(false);
+    setDeleteBrushMode(false);
+    selectionToolModeBeforeDeleteBrushRef.current = null;
     setSelectedVerts([]);
     setSelectedEdges([]);
     setSelectedFaces([3]);
+    setMultiSelect(false);
+    setLoopSelect(false);
+    setAddIntoActiveMesh(false);
+    setDrawMode(false);
+    setDrawPrimitiveType('cube');
+    setDrawOrientation('camera');
+    setDrawModeType('free');
+    setDrawSequenceStep(1);
+    setFpsVisible(false);
+    setActiveDrawer(null);
+    setMaterialWorkspaceOpen(false);
+    setGeometryWorkspaceOpen(false);
+    setHelpOpen(false);
     setReferenceImages([]);
-    showToast('Scene di-reset');
-  }, [pushHistory, showToast]);
+    setPaintSettings({
+      enabled: false,
+      tool: 'brush',
+      color: '#f59e0b',
+      size: 24,
+      opacity: 1,
+      showUvOverlay: true,
+    });
+    setSmearSettings({
+      radius: 85,
+      strength: 0.65,
+      affectBackfaces: false,
+      constantScreenSize: true,
+    });
+    setProportionalEditing({
+      enabled: false,
+      radius: 1,
+      falloff: 'smooth',
+      strength: 1,
+      connectedOnly: false,
+      projected: false,
+      showOverlay: true,
+    });
+    setBridgeSettings({ segments: 2, twist: 0, bulge: 0 });
+    setLoopCutSettings({ cuts: 1, slide: 0.5 });
+    setSubdivSettings({ levels: 1 });
+    setBevelAmount(0.12);
+    setBevelSegments(1);
+    setBevelGesturePhase('idle');
+    bevelSessionRef.current = null;
+    setSlideSession(null);
+    slideSessionRef.current = null;
+    setPieSettings({ innerEdges: 4, sideEdgesOnly: false });
+    setPieSession(null);
+    pieSessionRef.current = null;
+    setInsetAmount(0.15);
+    setVertexDisplay({ size: 1, constantScreenSize: false });
+    setOpenToolSettings(null);
+    setBridgeSession(null);
+    setLoopCutPickMode(false);
+    setLoopCutSession(null);
+    setEditMirrorPlane(false);
+    setEditTransformPoint(false);
+    setVertexGroupNewVertexTarget('__auto__');
+    setAddonsState(createDefaultAddonsState());
+    setAddonGuidedStep(null);
+
+    hasUnsavedChangesRef.current = false;
+    savedFingerprintRef.current = null;
+    lastSavedCameraRef.current = null;
+
+    await clearAllBrowserStorage();
+    showToast('Scene, data block & DB browser berhasil di-reset');
+  }, [showToast]);
 
   const handleLoadProjectFile = useCallback(async (file: File) => {
     const currentCamera = JSON.stringify(viewportRef.current?.getCameraState() ?? null);
@@ -6073,6 +6931,7 @@ export default function App() {
           ref={viewportRef}
           objects={viewportObjects}
           activeObjectId={activeObjectId}
+          selectedObjectIds={selectedObjectIds}
           selectionMode={selectionMode}
           selectionToolMode={selectionToolMode}
           cursorSelectionSettings={cursorSelectionSettings}
@@ -6091,6 +6950,7 @@ export default function App() {
           navigationOnly={navigationOnly}
           loopCutPickMode={loopCutPickMode}
           editMirrorPlane={editMirrorPlane}
+          editTransformPoint={editTransformPoint}
           selectedVerts={selectedVerts}
           selectedEdges={selectedEdges}
           selectedFaces={selectedFaces}
@@ -6110,44 +6970,15 @@ export default function App() {
           onBevelGestureStepComplete={handleBevelGestureStepComplete}
           slideActive={Boolean(slideSession)}
           onSlideDragDelta={handleSlideDragDelta}
+          pieSession={pieSession}
+          onLivePieRotate={handlePieRotate}
+          onCommitPieRotate={handlePieRotate}
           smearSettings={smearSettings}
           proportionalEditing={proportionalEditing}
           vertexDisplay={vertexDisplay}
           referenceImages={referenceImages}
-          onSelectObject={(id) => {
-            const targetObj = objects.find((o) => o.id === id);
-            setActiveObjectId(id);
-            setRigSelection(null);
-            if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
-              setSelectionMode('object');
-              setTransformMode((current) =>
-                current === 'extrude' || current === 'smear' ? 'translate' : current
-              );
-            }
-            setSelectedVerts([]);
-            setSelectedEdges([]);
-            setSelectedFaces([]);
-            if (pendingTransformMode && selectionToolMode !== 'cursor') {
-              setTransformMode(pendingTransformMode);
-              setPendingTransformMode(null);
-            }
-          }}
-          onDeselectObject={() => {
-            setActiveObjectId('');
-            if (selectionMode === 'object') {
-              setRigSelection(null);
-            }
-            setSelectedVerts([]);
-            setSelectedEdges([]);
-            setSelectedFaces([]);
-            if (
-              selectionToolMode === 'cursor' &&
-              (transformMode === 'translate' || transformMode === 'rotate' || transformMode === 'scale')
-            ) {
-              setPendingTransformMode(transformMode);
-              setTransformMode('select');
-            }
-          }}
+          onSelectObject={handleSelectObject}
+          onDeselectObject={handleDeselectObject}
           onUpdateSelection={handleUpdateSelection}
           onBrushDelete={handleBrushDelete}
           onPickLoopCutEdge={handlePickLoopCutEdge}
@@ -6155,6 +6986,8 @@ export default function App() {
           onCommitMeshTransform={handleCommitMeshTransform}
           onLiveMirrorOffset={handleLiveMirrorOffset}
           onCommitMirrorOffset={handleCommitMirrorOffset}
+          onLiveObjectOrigin={handleLiveObjectOrigin}
+          onCommitObjectOrigin={handleCommitObjectOrigin}
           onCommitTexture={handleCommitTexture}
           onDrawObject={handleDrawObject}
           armatures={armatures}
@@ -6193,8 +7026,12 @@ export default function App() {
         {/* Quiet top-left selection readout */}
         {selectionSummary && (
           <div className="pointer-events-none absolute top-2.5 left-3 z-10 text-xs font-medium text-slate-300 font-mono-num">
-            {editMirrorPlane
+            {editTransformPoint
+              ? 'Edit Transform Point · Seret panah gizmo untuk memindah origin lokal'
+              : editMirrorPlane
               ? 'Geser Bidang Mirror · Seret panah gizmo 3D'
+              : pieSession
+              ? `Pie Tool · ${Math.round(pieSession.angleDeg)}° · Engsel #${pieSession.hingeIndex + 1}`
               : slideSession
               ? `${slideSession.mode === 'vertex' ? 'Slide Vertex' : 'Slide Edge'} · ${Math.round(slideSession.factor * 100)}%`
               : bevelGesturePhase !== 'idle'
@@ -6377,6 +7214,14 @@ export default function App() {
         onUpdateSlide={handleUpdateSlide}
         onCommitSlide={handleCommitSlide}
         onCancelSlide={handleCancelSlide}
+        pieSettings={pieSettings}
+        pieSession={pieSession}
+        onStartPie={handleStartPie}
+        onUpdatePieSettings={handleUpdatePieSettings}
+        onUpdatePieAngle={handleUpdatePieAngle}
+        onCyclePieHinge={handleCyclePieHinge}
+        onApplyPie={handleApplyPie}
+        onCancelPie={handleCancelPie}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
@@ -6612,22 +7457,15 @@ export default function App() {
         objectGroups={objectGroups}
         armatures={armatures}
         activeObjectId={activeObject?.id}
+        selectedObjectIds={selectedObjectIds}
         activeArmatureId={activeArmatureId}
         addonsState={addonsState}
-        onSelectObject={(id) => {
-          const targetObj = objects.find((o) => o.id === id);
-          setActiveObjectId(id);
-          setRigSelection(null);
-          if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
-            setSelectionMode('object');
-            setTransformMode((current) =>
-              current === 'extrude' || current === 'smear' ? 'translate' : current
-            );
-          }
-          setSelectedVerts([]);
-          setSelectedEdges([]);
-          setSelectedFaces([]);
-        }}
+        onSelectObject={handleSelectObject}
+        onMakeSelectedChildren={handleMakeSelectedChildren}
+        onClearSelectedParent={handleClearSelectedParent}
+        editTransformPoint={editTransformPoint}
+        onToggleEditTransformPoint={handleToggleEditTransformPoint}
+        onCenterTransformPoint={handleCenterTransformPoint}
         onUpdateObject={handleUpdateObject}
         onDeleteObjectById={handleDeleteObject}
         onSelectArmature={(id) => {
@@ -6787,20 +7625,8 @@ export default function App() {
             onCreateImageDatablockForObject={handleCreateImageDatablockForObject}
             onResetTexture={handleResetTexture}
             onDownloadTexture={handleDownloadTexture}
-            onSelectObject={(id) => {
-              const targetObj = objects.find((o) => o.id === id);
-              setActiveObjectId(id);
-              setRigSelection(null);
-              if (selectionMode === 'bone' || isEmptyObject(targetObj)) {
-                setSelectionMode('object');
-                setTransformMode((current) =>
-                  current === 'extrude' || current === 'smear' ? 'translate' : current
-                );
-              }
-              setSelectedVerts([]);
-              setSelectedEdges([]);
-              setSelectedFaces([]);
-            }}
+            selectedObjectIds={selectedObjectIds}
+            onSelectObject={handleSelectObject}
             onUpdateObject={handleUpdateObject}
             onDeleteObject={handleDeleteObject}
             onResetScene={handleResetScene}
@@ -6905,6 +7731,8 @@ export default function App() {
             onToggleFps={() => setFpsVisible((visible) => !visible)}
             selectionHighlightMode={selectionHighlightMode}
             onChangeSelectionHighlightMode={setSelectionHighlightMode}
+            panelOpacity={panelOpacity}
+            onChangePanelOpacity={setPanelOpacity}
           />
         )}
       </BottomDock>

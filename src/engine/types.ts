@@ -65,7 +65,7 @@ export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
 export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
 
 export type BasicTransformMode = 'translate' | 'rotate' | 'scale';
-export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'smear';
+export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'pie' | 'smear';
 export type PendingTransformMode = 'translate' | 'rotate' | 'scale' | 'extrude';
 export type ShadingMode = 'solid' | 'wireframe' | 'xray';
 export type CameraProjection = 'perspective' | 'orthographic';
@@ -82,12 +82,28 @@ export interface VertexDisplaySettings {
   constantScreenSize: boolean;
 }
 
-export type ProportionalFalloff = 'smooth' | 'linear' | 'sharp' | 'root' | 'constant';
+export type ProportionalFalloff =
+  | 'smooth'
+  | 'sphere'
+  | 'root'
+  | 'inverseSquare'
+  | 'sharp'
+  | 'linear'
+  | 'constant'
+  | 'random';
 
 export interface ProportionalEditingSettings {
   enabled: boolean;
   radius: number;
   falloff: ProportionalFalloff;
+  /** Multiplier applied to non-selected influenced vertices [0..2], default 1. */
+  strength?: number;
+  /** Propagate falloff strictly along connected mesh edges (geodesic distance). */
+  connectedOnly?: boolean;
+  /** Measure falloff distance on the camera view plane (2D cylinder). */
+  projected?: boolean;
+  /** Show the falloff radius ring/sphere and affected-vertex heatmap in viewport. */
+  showOverlay?: boolean;
 }
 
 export interface MirrorConfig {
@@ -1012,3 +1028,32 @@ export interface ActiveLoopCutSession {
   slide: number;
   cuts: number;
 }
+
+export interface PieToolSettings {
+  /** Number of intermediate radial edges created between start and end of the pie sweep. */
+  innerEdges: number;
+  /** When true, keeps subdivision edges only on the pie side walls (no cross-edges on top/bottom arc). */
+  sideEdgesOnly: boolean;
+}
+
+export interface ActivePieSession {
+  objectId: string;
+  baseMesh: MeshData;
+  faceId: number;
+  hingeIndex: number;
+  pivot: Vec3;
+  axis: Vec3;
+  hingeA: Vec3;
+  hingeB: Vec3;
+  faceCenter: Vec3;
+  faceNormal: Vec3;
+  faceTangent: Vec3;
+  faceBitangent: Vec3;
+  activeAxisMode: 'x' | 'y';
+  signedAngleDeg: number;
+  /** Always >= 0 outward opening angle magnitude in degrees. */
+  angleDeg: number;
+  innerEdges: number;
+  sideEdgesOnly: boolean;
+}
+

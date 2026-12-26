@@ -23,6 +23,7 @@ import {
   MousePointer,
   Move,
   MoveHorizontal,
+  PieChart,
   Plus,
   Puzzle,
   RotateCw,
@@ -44,6 +45,7 @@ import {
 import {
   ActiveBridgeSession,
   ActiveLoopCutSession,
+  ActivePieSession,
   ArmatureData,
   BasicTransformMode,
   BridgeSettings,
@@ -51,6 +53,7 @@ import {
   CursorTrackingMode,
   LoopCutSettings,
   ObjectGroup,
+  PieToolSettings,
   SceneCollection,
   SceneObject,
   SelectionMode,
@@ -63,6 +66,7 @@ import {
   VertexGroup,
   VertexGroupCollection,
 } from '../engine/types';
+import { PROPORTIONAL_FALLOFF_META } from '../engine/proportionalEditing';
 import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
@@ -72,7 +76,7 @@ import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
 
-export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'vertex' | 'delete' | 'more';
+export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'vertex' | 'delete' | 'more';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -117,6 +121,14 @@ interface BottomDockProps {
   bevelSegments: number;
   bevelGesturePhase: 'idle' | 'width' | 'segments';
   insetAmount: number;
+  pieSettings?: PieToolSettings;
+  pieSession?: ActivePieSession | null;
+  onStartPie?: () => void;
+  onUpdatePieSettings?: (patch: Partial<PieToolSettings>) => void;
+  onUpdatePieAngle?: (angleDeg: number) => void;
+  onCyclePieHinge?: () => void;
+  onApplyPie?: () => void;
+  onCancelPie?: () => void;
   smearSettings: SmearSettings;
   proportionalEditing: ProportionalEditingSettings;
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
@@ -159,6 +171,9 @@ interface BottomDockProps {
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMakeSelectedChildren?: () => void;
   onClearSelectedParent?: () => void;
+  editTransformPoint?: boolean;
+  onToggleEditTransformPoint?: () => void;
+  onCenterTransformPoint?: () => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
   onToggleObjectCollection: (objectId: string, collectionId: string) => void;
   onToggleObjectMultiCollection: (objectId: string) => void;
@@ -268,6 +283,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateSlide,
   onCommitSlide,
   onCancelSlide,
+  pieSettings,
+  pieSession,
+  onStartPie,
+  onUpdatePieSettings,
+  onUpdatePieAngle,
+  onCyclePieHinge,
+  onApplyPie,
+  onCancelPie,
   smearSettings,
   proportionalEditing,
   onUpdateProportionalEditing,
@@ -310,6 +333,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onSetObjectParent,
   onMakeSelectedChildren,
   onClearSelectedParent,
+  editTransformPoint = false,
+  onToggleEditTransformPoint,
+  onCenterTransformPoint,
   onMoveObjectToCollection,
   onToggleObjectCollection,
   onToggleObjectMultiCollection,
@@ -461,9 +487,153 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       }
     : loopCutSettings;
 
+  const renderProportionalEditingCard = () => {
+    const strength = proportionalEditing.strength ?? 1;
+    const connectedOnly = Boolean(proportionalEditing.connectedOnly);
+    const projected = Boolean(proportionalEditing.projected);
+    const showOverlay = proportionalEditing.showOverlay ?? true;
+    return (
+      <div className="rounded-xl border border-violet-400/30 bg-violet-500/8 p-2.5 space-y-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={proportionalEditing.enabled}
+          onClick={() => onUpdateProportionalEditing({ enabled: !proportionalEditing.enabled })}
+          className={`w-full min-h-[36px] flex items-center justify-between text-xs font-semibold ${
+            proportionalEditing.enabled ? 'text-violet-200' : 'text-slate-200'
+          }`}
+        >
+          <span>Proportional Editing</span>
+          <span
+            className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+              proportionalEditing.enabled ? 'bg-violet-500' : 'bg-slate-600'
+            }`}
+          >
+            <span
+              className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                proportionalEditing.enabled ? 'translate-x-4' : ''
+              }`}
+            />
+          </span>
+        </button>
+
+        <div className={`space-y-2 ${proportionalEditing.enabled ? '' : 'opacity-45 pointer-events-none'}`}>
+          <label className="flex items-center gap-2 text-xs text-slate-200">
+            <span className="w-16 shrink-0">Radius</span>
+            <input
+              type="range"
+              min={0.05}
+              max={8}
+              step={0.05}
+              value={proportionalEditing.radius}
+              onChange={(e) => onUpdateProportionalEditing({ radius: Number(e.target.value) })}
+              className="touch-slider flex-1"
+            />
+            <span className="w-12 text-right font-mono-num">
+              {proportionalEditing.radius.toFixed(2)}
+            </span>
+          </label>
+
+          <label className="flex items-center gap-2 text-xs text-slate-200">
+            <span className="w-16 shrink-0">Strength</span>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.05}
+              value={strength}
+              onChange={(e) => onUpdateProportionalEditing({ strength: Number(e.target.value) })}
+              className="touch-slider flex-1"
+            />
+            <span className="w-12 text-right font-mono-num">
+              {Math.round(strength * 100)}%
+            </span>
+          </label>
+
+          <div className="space-y-1">
+            <span className="text-[11px] font-medium text-slate-300">Kurva Falloff</span>
+            <div className="grid grid-cols-4 gap-1">
+              {PROPORTIONAL_FALLOFF_META.map((item) => {
+                const active = proportionalEditing.falloff === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdateProportionalEditing({ falloff: item.id })}
+                    className={`min-h-[42px] px-1 py-1 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                      active
+                        ? 'bg-violet-500/30 border-violet-400 text-violet-100'
+                        : 'bg-[#262b38] border-white/10 text-slate-300 hover:bg-[#303746]'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 18" className="w-7 h-3.5" aria-hidden="true">
+                      <line x1="2" y1="15" x2="26" y2="15" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1" />
+                      <path
+                        d={item.svgPath}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="text-[9px] leading-none font-semibold">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              aria-pressed={connectedOnly}
+              onClick={() => onUpdateProportionalEditing({ connectedOnly: !connectedOnly })}
+              className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-semibold transition-colors ${
+                connectedOnly
+                  ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                  : 'bg-[#262b38] border-white/10 text-slate-300'
+              }`}
+            >
+              Connected
+            </button>
+            <button
+              type="button"
+              aria-pressed={projected}
+              onClick={() => onUpdateProportionalEditing({ projected: !projected })}
+              className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-semibold transition-colors ${
+                projected
+                  ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                  : 'bg-[#262b38] border-white/10 text-slate-300'
+              }`}
+            >
+              Projected 2D
+            </button>
+            <button
+              type="button"
+              aria-pressed={showOverlay}
+              onClick={() => onUpdateProportionalEditing({ showOverlay: !showOverlay })}
+              className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-semibold transition-colors ${
+                showOverlay
+                  ? 'bg-violet-500/25 border-violet-400 text-violet-100'
+                  : 'bg-[#262b38] border-white/10 text-slate-300'
+              }`}
+            >
+              Area Overlay
+            </button>
+          </div>
+          <p className="text-[10px] text-slate-400 leading-snug">
+            Lingkaran & titik warna di viewport menandai area pengaruh (biru lemah → oranye/kuning kuat).
+          </p>
+        </div>
+      </div>
+    );
+  };
+
   return (
-    <div className="w-full z-30 shrink-0 flex flex-col max-h-[100dvh] min-h-0 overflow-hidden">
-      <div className="min-h-0 max-h-[calc(100dvh-112px)] overflow-y-auto overscroll-y-contain touch-pan-y">
+    <div className="relative w-full z-30 shrink-0 flex flex-col">
+      <div className="dock-panel-overlay absolute bottom-full left-0 right-0 z-30 min-h-0 max-h-[calc(100dvh-168px)] overflow-y-auto overscroll-y-contain touch-pan-y">
       {openToolSettings === 'select' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
@@ -646,7 +816,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <Spline className="w-4 h-4" />
               Edge Loop Selection
             </button>
-            {selectionMode !== 'object' && selectionMode !== 'bone' && (
+            {selectionMode !== 'bone' && (
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -698,41 +868,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 />
               </span>
             </button>
-            <div className="rounded-xl border border-violet-400/25 bg-violet-500/5 p-2.5 space-y-2">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={proportionalEditing.enabled}
-                onClick={() => onUpdateProportionalEditing({ enabled: !proportionalEditing.enabled })}
-                className={`w-full min-h-[40px] flex items-center justify-between text-xs font-semibold ${proportionalEditing.enabled ? 'text-violet-200' : 'text-slate-200'}`}
-              >
-                <span>Proportional Editing</span>
-                <span className={`w-9 h-5 rounded-full p-0.5 ${proportionalEditing.enabled ? 'bg-violet-500' : 'bg-slate-600'}`}>
-                  <span className={`block w-4 h-4 rounded-full bg-white transition-transform ${proportionalEditing.enabled ? 'translate-x-4' : ''}`} />
-                </span>
-              </button>
-              <label className="flex items-center gap-2 text-xs text-slate-200">
-                <span className="w-16 shrink-0">Radius</span>
-                <input type="range" min={0.1} max={5} step={0.05} value={proportionalEditing.radius}
-                  onChange={(e) => onUpdateProportionalEditing({ radius: Number(e.target.value) })}
-                  disabled={!proportionalEditing.enabled} className="touch-slider flex-1 disabled:opacity-40" />
-                <span className="w-12 text-right font-mono-num">{proportionalEditing.radius.toFixed(2)}</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-slate-200">
-                <span className="w-16 shrink-0">Falloff</span>
-                <select value={proportionalEditing.falloff}
-                  onChange={(e) => onUpdateProportionalEditing({ falloff: e.target.value as ProportionalEditingSettings['falloff'] })}
-                  disabled={!proportionalEditing.enabled}
-                  className="min-h-[36px] flex-1 rounded-lg bg-[#262b38] border border-white/10 px-2 text-xs disabled:opacity-40">
-                  <option value="smooth">Smooth</option>
-                  <option value="linear">Linear</option>
-                  <option value="sharp">Sharp</option>
-                  <option value="root">Root</option>
-                  <option value="constant">Constant</option>
-                </select>
-              </label>
-              <p className="text-[10px] text-slate-400">Menggerakkan vertex di sekitar seleksi dengan pengaruh yang melemah sesuai jarak.</p>
-            </div>
+            {renderProportionalEditingCard()}
           </div>
         </div>
       )}
@@ -793,6 +929,59 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {onToggleEditTransformPoint && (() => {
+              const activeObj = activeObjectId
+                ? objects.find((o) => o.id === activeObjectId)
+                : undefined;
+              const origin = activeObj?.origin ?? [0, 0, 0];
+              return (
+                <div
+                  className={`rounded-lg border p-2 space-y-1.5 transition-colors ${
+                    editTransformPoint
+                      ? 'border-amber-400/60 bg-amber-500/15'
+                      : 'border-white/10 bg-[#222630]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-2.5 min-h-[36px] flex-1 min-w-0 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={editTransformPoint}
+                        disabled={!activeObj}
+                        onChange={onToggleEditTransformPoint}
+                        className="w-4 h-4 rounded accent-amber-400 shrink-0"
+                      />
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-100 truncate">
+                        <Crosshair className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>Edit Gizmo Transform Point</span>
+                      </span>
+                    </label>
+                    {onCenterTransformPoint && (
+                      <button
+                        type="button"
+                        disabled={!activeObj}
+                        onClick={onCenterTransformPoint}
+                        title="Kembalikan titik transform ke tengah mesh"
+                        className="shrink-0 min-h-[32px] px-2.5 rounded-lg border border-white/15 bg-[#262b38] hover:bg-[#303746] disabled:opacity-35 text-[11px] font-semibold text-amber-200"
+                      >
+                        Pusat
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300/90">
+                    <span className="leading-snug">
+                      Acuan lokal objek untuk rotasi, skala, mirror modifier, & flip.
+                    </span>
+                    {activeObj && (
+                      <span className="shrink-0 font-mono-num text-amber-200/90">
+                        {origin[0].toFixed(2)}, {origin[1].toFixed(2)}, {origin[2].toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {onMakeSelectedChildren && (
               <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 space-y-1.5">
@@ -960,33 +1149,36 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Transform Tool Settings Panel (shown ONLY on long-press hold) */}
       {openToolSettings === 'transform' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
-          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-sky-300">Pengaturan Gizmo Transformasi</div>
-              <p className="text-[11px] text-slate-400 mt-0.5">Aktif pada tampilan Front, Back, Left, Right, Top, atau Bottom. Rotate: seret titik pusat sekali untuk menetapkan garis 0°, lalu seret melingkar.</p>
+          <div className="max-w-3xl mx-auto space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-sky-300">Pengaturan Gizmo Transformasi</div>
+                <p className="text-[11px] text-slate-400 mt-0.5">Aktif pada tampilan Front, Back, Left, Right, Top, atau Bottom. Rotate: seret titik pusat sekali untuk menetapkan garis 0°, lalu seret melingkar.</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onToggleFixedViewportController}
+                  aria-pressed={fixedViewportController}
+                  className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
+                    fixedViewportController
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#262b38] border-white/10 text-slate-300'
+                  }`}
+                >
+                  Gizmo sederhana: {fixedViewportController ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenToolSettings(null)}
+                  aria-label="Tutup pengaturan gizmo"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={onToggleFixedViewportController}
-                aria-pressed={fixedViewportController}
-                className={`min-h-[38px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
-                  fixedViewportController
-                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                    : 'bg-[#262b38] border-white/10 text-slate-300'
-                }`}
-              >
-                Gizmo sederhana: {fixedViewportController ? 'ON' : 'OFF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenToolSettings(null)}
-                aria-label="Tutup pengaturan gizmo"
-                className="min-w-[36px] min-h-[36px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            {selectionMode !== 'object' && selectionMode !== 'bone' && renderProportionalEditingCard()}
           </div>
         </div>
       )}
@@ -1114,6 +1306,134 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </span>
               </label>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pie Tool Settings Panel (single-side hinged wedge extrude with Rotate gizmo) */}
+      {openToolSettings === 'pie' && !activeDrawer && !paintEnabled && pieSettings && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-fuchsia-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-fuchsia-300 flex items-center gap-1.5">
+                <PieChart className="w-3.5 h-3.5" />
+                Pie Tool · Extrude 1 Sisi (Putar)
+              </span>
+              <div className="flex items-center gap-1.5">
+                {pieSession && onCyclePieHinge && (
+                  <button
+                    type="button"
+                    onClick={onCyclePieHinge}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#262b38] hover:bg-[#313849] border border-white/10 text-[11px] font-semibold text-cyan-200"
+                    title="Ganti sisi engsel (pivot) pada face"
+                  >
+                    Engsel #{pieSession.hingeIndex + 1}
+                  </button>
+                )}
+                {pieSession ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCancelPie?.();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[#262b38] text-xs font-medium text-slate-300"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyPie?.();
+                        onOpenToolSettings(null);
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-fuchsia-400 text-slate-950 text-xs font-bold"
+                    >
+                      Terapkan
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenToolSettings(null)}
+                    aria-label="Tutup panel Pie Tool"
+                    className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {pieSession && (
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs text-slate-200">
+                  <span className="w-28 shrink-0">Sudut Pie</span>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={Math.round(pieSession.signedAngleDeg)}
+                    onChange={(e) => onUpdatePieAngle?.(Number(e.target.value))}
+                    className="touch-slider flex-1"
+                  />
+                  <span className="w-10 text-right font-mono-num">
+                    {Math.round(pieSession.angleDeg)}°
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-slate-200">
+                  <span className="w-28 shrink-0">Edge Antara</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={24}
+                    step={1}
+                    value={pieSettings.innerEdges}
+                    onChange={(e) =>
+                      onUpdatePieSettings?.({ innerEdges: Number(e.target.value) })
+                    }
+                    className="touch-slider flex-1"
+                  />
+                  <span className="w-10 text-right font-mono-num">
+                    {pieSettings.innerEdges}
+                  </span>
+                </label>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pieSettings.sideEdgesOnly}
+                  onClick={() =>
+                    onUpdatePieSettings?.({ sideEdgesOnly: !pieSettings.sideEdgesOnly })
+                  }
+                  className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#151922] border border-white/10 flex items-center justify-between gap-2 text-xs text-slate-200"
+                >
+                  <span>Hanya edge sisi samping (bukan atas/bawah)</span>
+                  <span
+                    className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 ${
+                      pieSettings.sideEdgesOnly ? 'bg-fuchsia-400' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                        pieSettings.sideEdgesOnly ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                </button>
+                <p className="text-[10px] text-slate-400 leading-snug">
+                  Ketuk <strong>Pie</strong> untuk memutar langsung dengan 2 ring gizmo (<strong className="text-red-300">X</strong> / <strong className="text-emerald-300">Y</strong>) di tengah face. Arah putar otomatis menentukan engsel agar pie selalu keluar.
+                </p>
+              </div>
+            )}
+            {!pieSession && (
+              <p className="text-[11px] text-slate-400">
+                Pilih satu <strong className="text-slate-200">Face</strong> di mode Edit lalu ketuk tombol <strong>Pie</strong> untuk membuka irisan 1 sisi langsung di viewport.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -1406,77 +1726,94 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </div>
         </div>
       )}
-      {slideSession && !activeDrawer && !paintEnabled && (
+      {openToolSettings === 'slide' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-teal-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-teal-300">
-                  {slideSession.mode === 'vertex' ? 'Slide Vertex' : 'Slide Edge'}
+                  {slideSession
+                    ? slideSession.mode === 'vertex'
+                      ? 'Slide Vertex'
+                      : 'Slide Edge'
+                    : 'Pengaturan Slide'}
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Geser kiri/kanan di viewport atau pakai slider di bawah
+                  {slideSession
+                    ? 'Geser kiri/kanan di viewport atau atur slider di bawah'
+                    : 'Pilih vertex atau edge, lalu ketuk Slide untuk menggeser langsung di viewport.'}
                 </div>
               </div>
-              <button type="button" onClick={onCancelSlide} aria-label="Batalkan Slide" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-slate-200">
-              <span className="w-14 shrink-0">Factor</span>
-              <input
-                type="range"
-                min={slideSession.clamp ? -0.98 : -1.5}
-                max={slideSession.clamp ? 0.98 : 1.5}
-                step={0.01}
-                value={slideSession.factor}
-                onChange={(e) => onUpdateSlide({ factor: parseFloat(e.target.value) })}
-                className="touch-slider flex-1"
-              />
-              <span className="w-12 text-right font-mono-num">{Math.round(slideSession.factor * 100)}%</span>
-            </label>
-            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => onUpdateSlide({ clamp: !slideSession.clamp })}
-                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
-                  slideSession.clamp
-                    ? 'bg-teal-500/20 border-teal-400 text-teal-200'
-                    : 'bg-[#262b38] border-white/10 text-slate-300'
-                }`}
+                onClick={() => (slideSession ? onCancelSlide() : onOpenToolSettings(null))}
+                aria-label={slideSession ? 'Batalkan Slide' : 'Tutup panel Slide'}
+                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"
               >
-                Clamp: {slideSession.clamp ? 'ON' : 'OFF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onUpdateSlide({ even: !slideSession.even })}
-                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
-                  slideSession.even
-                    ? 'bg-teal-500/20 border-teal-400 text-teal-200'
-                    : 'bg-[#262b38] border-white/10 text-slate-300'
-                }`}
-              >
-                Even: {slideSession.even ? 'ON' : 'OFF'}
-              </button>
-              {slideSession.mode === 'vertex' && slideSession.maxRailCount > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateSlide({ railIndex: (slideSession.railIndex + 1) % slideSession.maxRailCount })}
-                  className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] border border-white/10 text-[11px] font-semibold text-amber-200"
-                >
-                  Arah Rail {(slideSession.railIndex % slideSession.maxRailCount) + 1}/{slideSession.maxRailCount}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onUpdateSlide({ factor: 0 })}
-                className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
-              >
-                0%
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={onCancelSlide} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
-              <button type="button" onClick={onCommitSlide} className="flex-1 min-h-[38px] rounded-lg bg-teal-500 text-slate-950 text-xs font-bold">Terapkan Slide</button>
-            </div>
+            {slideSession && (
+              <>
+                <label className="flex items-center gap-2 text-xs text-slate-200">
+                  <span className="w-14 shrink-0">Factor</span>
+                  <input
+                    type="range"
+                    min={slideSession.clamp ? -0.98 : -1.5}
+                    max={slideSession.clamp ? 0.98 : 1.5}
+                    step={0.01}
+                    value={slideSession.factor}
+                    onChange={(e) => onUpdateSlide({ factor: parseFloat(e.target.value) })}
+                    className="touch-slider flex-1"
+                  />
+                  <span className="w-12 text-right font-mono-num">{Math.round(slideSession.factor * 100)}%</span>
+                </label>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSlide({ clamp: !slideSession.clamp })}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                      slideSession.clamp
+                        ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                        : 'bg-[#262b38] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    Clamp: {slideSession.clamp ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSlide({ even: !slideSession.even })}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border ${
+                      slideSession.even
+                        ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                        : 'bg-[#262b38] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    Even: {slideSession.even ? 'ON' : 'OFF'}
+                  </button>
+                  {slideSession.mode === 'vertex' && slideSession.maxRailCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSlide({ railIndex: (slideSession.railIndex + 1) % slideSession.maxRailCount })}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] border border-white/10 text-[11px] font-semibold text-amber-200"
+                    >
+                      Arah Rail {(slideSession.railIndex % slideSession.maxRailCount) + 1}/{slideSession.maxRailCount}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSlide({ factor: 0 })}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
+                  >
+                    0%
+                  </button>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={onCancelSlide} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
+                  <button type="button" onClick={onCommitSlide} className="flex-1 min-h-[38px] rounded-lg bg-teal-500 text-slate-950 text-xs font-bold">Terapkan Slide</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1628,18 +1965,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       </div>
 
       {/* Primary Thumb-Friendly Tool Bar */}
-      <div
-        className={`w-full bg-[#161920] px-2 pb-0.5 ${
-          activeDrawer || openToolSettings === 'vertex'
-            ? 'pt-0 sm:pt-0.5 sm:border-t sm:border-white/10'
-            : 'pt-0.5 border-t border-white/10'
-        }`}
-      >
-        <div
-          className={`${
-            activeDrawer || openToolSettings === 'vertex' ? 'hidden sm:flex' : 'flex'
-          } items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto`}
-        >
+      <div className="w-full bg-[#161920] px-2 pb-0.5 pt-0.5 border-t border-white/10">
+        <div className="flex items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
           {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
@@ -1727,7 +2054,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 ? () => onOpenToolSettings('select')
                 : undefined
             );
-            return (
+            const btn = (
               <button
                 key={tool.id}
                 type="button"
@@ -1761,6 +2088,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </span>
               </button>
             );
+            if (tool.id === 'extrude' && selectionMode !== 'bone' && onStartPie) {
+              return (
+                <React.Fragment key="extrude-pie-pair">
+                  {btn}
+                  <button
+                    type="button"
+                    title="Ketuk untuk Pie Tool langsung di viewport · Tahan untuk opsi"
+                    disabled={selectionMode !== 'face' || (!hasSelection && !pieSession)}
+                    {...makeHoldHandlers(onStartPie, () => onOpenToolSettings('pie'))}
+                    className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${
+                      pieSession || openToolSettings === 'pie'
+                        ? 'bg-fuchsia-400 text-slate-950 font-semibold'
+                        : 'bg-[#222630] hover:bg-fuchsia-500/20 text-fuchsia-200'
+                    }`}
+                  >
+                    <PieChart className="w-4 h-4" />
+                    <span className="text-[10px] leading-tight whitespace-nowrap">Pie</span>
+                  </button>
+                </React.Fragment>
+              );
+            }
+            return btn;
           })}
 
           {selectionMode === 'bone' ? (
@@ -1862,11 +2211,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
               <button
                 type="button"
-                title="Slide Vertex / Edge sepanjang arah edge"
-                onClick={onStartSlide}
+                title="Ketuk untuk Slide langsung di viewport · Tahan untuk pengaturan"
+                {...makeHoldHandlers(onStartSlide, () => onOpenToolSettings('slide'))}
                 disabled={(selectionMode !== 'vertex' && selectionMode !== 'edge') || (!hasSelection && !slideSession)}
                 className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${
-                  slideSession ? 'bg-teal-500 text-slate-950 font-semibold' : 'bg-[#222630] text-teal-200 hover:bg-[#2a2f3b]'
+                  slideSession || openToolSettings === 'slide' ? 'bg-teal-500 text-slate-950 font-semibold' : 'bg-[#222630] text-teal-200 hover:bg-[#2a2f3b]'
                 }`}
               >
                 <MoveHorizontal className="w-4 h-4" />
@@ -1892,6 +2241,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           ) : (
             <>
               <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+              <button
+                type="button"
+                aria-pressed={multiSelect}
+                onClick={onToggleMultiSelect}
+                title="Pilih lebih dari satu objek (pilihan #1 menjadi Parent pada Jadikan Anak)"
+                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors border ${
+                  multiSelect
+                    ? 'bg-amber-400 text-slate-950 border-amber-200 font-semibold'
+                    : 'bg-[#222630] text-slate-200 border-white/10 hover:bg-[#2a2f3b]'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
+              </button>
               <button
                 type="button"
                 onClick={onDeleteObject}
