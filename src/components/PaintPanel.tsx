@@ -25,6 +25,7 @@ import {
   Pipette,
   RotateCcw,
   Sparkles,
+  Shapes,
   Undo2,
   Upload,
   X,
@@ -45,6 +46,8 @@ import {
   loadImportedBrushTips,
   saveImportedBrushTips,
 } from '../engine/photoshopBrush';
+
+type PaintLayer = { id: string; name: string; dataUrl: string; visible: boolean; opacity: number; kind?: 'raster' | 'vector'; svgContent?: string };
 
 interface PaintPanelProps {
   activeObject: SceneObject | undefined;
@@ -109,12 +112,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onDownloadTexture,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
-  const [openTabs, setOpenTabs] = useState<Array<{
-    id: string;
-    name: string;
-    layers: { id: string; name: string; dataUrl: string; visible: boolean; opacity: number }[];
-    selectedLayerId: string;
-  }>>([]);
+  const [openTabs, setOpenTabs] = useState<Array<{ id: string; name: string; layers: PaintLayer[]; selectedLayerId: string }>>([]);
   const [paintSwatches, setPaintSwatches] = useState<string[]>(PAINT_SWATCHES);
   const [selectedSwatchIndex, setSelectedSwatchIndex] = useState<number>(() => {
     const idx = PAINT_SWATCHES.findIndex(hex => hex.toLowerCase() === paintSettings.color.toLowerCase());
@@ -127,7 +125,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'pan' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape'>('brush');
+  const [shapeType, setShapeType] = useState<'rectangle' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'arrow'>('rectangle');
+  const [shapeMode, setShapeMode] = useState<'vector' | 'raster'>('vector');
+  const [shapeFill, setShapeFill] = useState(true);
+  const [shapeStroke, setShapeStroke] = useState(true);
+  const [shapeStrokeWidth, setShapeStrokeWidth] = useState(5);
+  const shapeDragRef = useRef<{ pointerId: number; start: {x:number;y:number}; end: {x:number;y:number} } | null>(null);
+  const shapePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const [smearGroupTool, setSmearGroupTool] = useState<'smear' | 'blur'>('smear');
   const [smearPickerOpen, setSmearPickerOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState<'freehand' | 'polygon'>('freehand');
@@ -290,7 +295,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [warpSourceUrl, setWarpSourceUrl] = useState<string | null>(null);
   const warpPreviewRef = useRef<HTMLCanvasElement | null>(null);
   const warpDragRef = useRef<number|null>(null);
-  const [layers, setLayers] = useState<{id:string;name:string;dataUrl:string;visible:boolean;opacity:number}[]>([]);
+  const [layers, setLayers] = useState<PaintLayer[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState('base');
   const [layersObjectId, setLayersObjectId] = useState<string | null>(null);
   const [imageBlocks, setImageBlocks] = useImageDataBlocks();
@@ -493,7 +498,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [editorOpen]);
 
   const loadLayersFromStorage = (storageKey: string, fallbackUrl: string, legacyKey?: string) => {
-    let stored: typeof layers = [];
+    let stored: PaintLayer[] = [];
     try {
       const raw = localStorage.getItem('uv-editor-layers-' + storageKey) ||
         (legacyKey ? localStorage.getItem('uv-editor-layers-' + legacyKey) : null);
@@ -732,7 +737,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     drawStack(above, index < 0 ? [] : layers.slice(index + 1), 'above');
   }, [surroundingLayerSignature, selectedLayerIndex, selectedLayerId, editorOpen]);
 
-  const switchToTab = (tabId: string, newTab?: { id: string; name: string; layers: typeof layers; selectedLayerId: string }) => {
+  const switchToTab = (tabId: string, newTab?: { id: string; name: string; layers: PaintLayer[]; selectedLayerId: string }) => {
     flushPendingLayerSave();
     const outgoingId = selectedImageBlockId;
     if (outgoingId && outgoingId !== tabId) {
@@ -2038,6 +2043,87 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const isStrokeTool = (tool: typeof activeTool) =>
     tool === 'brush' || tool === 'eraser' || tool === 'smear' || tool === 'blur';
 
+  const getShapeGeometry = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+    const left = Math.min(start.x, end.x), right = Math.max(start.x, end.x);
+    const top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y);
+    const width = Math.max(0.5, right - left), height = Math.max(0.5, bottom - top);
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    if (shapeType === 'line') return { tag: 'line', attrs: `x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}"` };
+    if (shapeType === 'rectangle') return { tag: 'rect', attrs: `x="${left}" y="${top}" width="${width}" height="${height}" rx="0"` };
+    if (shapeType === 'ellipse') return { tag: 'ellipse', attrs: `cx="${cx}" cy="${cy}" rx="${width/2}" ry="${height/2}"` };
+    const points = shapeType === 'triangle'
+      ? [[cx,top],[right,bottom],[left,bottom]]
+      : shapeType === 'arrow'
+        ? [[left,cy-height*.16],[right-width*.34,cy-height*.16],[right-width*.34,top],[right,bottom===top?top:cy],[right-width*.34,bottom],[right-width*.34,cy+height*.16],[left,cy+height*.16]]
+        : shapeType === 'star'
+          ? Array.from({length:10},(_,i)=>{const a=-Math.PI/2+i*Math.PI/5;const r=i%2===0?0.5:0.22;return [cx+Math.cos(a)*width*r,cy+Math.sin(a)*height*r];})
+          : Array.from({length:6},(_,i)=>{const a=-Math.PI/2+i*Math.PI/3;return [cx+Math.cos(a)*width*.5,cy+Math.sin(a)*height*.5];});
+    return { tag: 'polygon', attrs: `points="${points.map(p=>p.join(',')).join(' ')}"` };
+  };
+
+  const shapeSvgElement = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+    const geometry = getShapeGeometry(start, end);
+    const fill = shapeFill && shapeType !== 'line' ? paintSettings.color : 'none';
+    const stroke = shapeStroke ? paintSettings.color : 'none';
+    return `<${geometry.tag} ${geometry.attrs} fill="${fill}" stroke="${stroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
+  };
+
+  const drawShapePreview = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+    const canvas = shapePreviewRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${shapeSvgElement(start,end)}</svg>`;
+    const image = new Image();
+    image.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(image,0,0); };
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  };
+
+  const clearShapePreview = () => {
+    const ctx = shapePreviewRef.current?.getContext('2d');
+    ctx?.clearRect(0,0,1024,1024);
+  };
+
+  const commitShape = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+    const canvas = paintCanvasRef.current;
+    if (!canvas || !canvasReadyRef.current || !selectedLayer) return;
+    if (Math.hypot(end.x-start.x,end.y-start.y) < 1) return;
+    const element = shapeSvgElement(start,end);
+    if (shapeMode === 'vector') {
+      const existingVector = selectedLayer.kind === 'vector';
+      const id = existingVector ? selectedLayer.id : 'vector-' + Date.now();
+      const name = existingVector ? selectedLayer.name : 'Vector Layer';
+      const content = (existingVector ? selectedLayer.svgContent || '' : '') + element;
+      const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${content}</svg>`;
+      const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
+      const nextLayer: PaintLayer = { id, name, dataUrl, visible: true, opacity: 1, kind: 'vector', svgContent: content };
+      const next = existingVector
+        ? layers.map(layer => layer.id === id ? nextLayer : layer)
+        : [...layers.slice(0, Math.max(0,layers.findIndex(layer=>layer.id===selectedLayerId)+1)), nextLayer, ...layers.slice(Math.max(0,layers.findIndex(layer=>layer.id===selectedLayerId)+1))];
+      if (isLayerDirtyRef.current) saveActiveLayer(true);
+      setLayers(next);
+      setSelectedLayerId(id);
+      resetPaintHistory();
+      return;
+    }
+    const ctx = getCachedCtx(canvas, paintCtxRef);
+    if (!ctx) return;
+    ensureUndoSnapshot();
+    const image = new Image();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${element}</svg>`;
+    image.onload = () => {
+      ctx.drawImage(image,0,0);
+      if (selectedLayerId) pushPaintHistoryRect(selectedLayerId,Math.min(start.x,end.x)-shapeStrokeWidth,Math.min(start.y,end.y)-shapeStrokeWidth,Math.max(start.x,end.x)+shapeStrokeWidth,Math.max(start.y,end.y)+shapeStrokeWidth);
+      eraserBackupDirtyRef.current = true;
+      isLayerDirtyRef.current = true;
+      if (selectedLayer.kind === 'vector') {
+        setLayers(current=>current.map(layer=>layer.id===selectedLayerId?{...layer,kind:'raster',svgContent:undefined}:layer));
+      }
+      saveActiveLayer(true);
+    };
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  };
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) {
       e.preventDefault();
@@ -2064,6 +2150,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       pickerDragRef.current = { pointerId: e.pointerId, color };
       setPickerPreview({ color: color ?? paintSettings.color, x: e.clientX, y: e.clientY });
       e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (activeTool === 'shape') {
+      const pt = getCanvasPoint(e);
+      shapeDragRef.current = { pointerId: e.pointerId, start: pt, end: pt };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drawShapePreview(pt, pt);
       return;
     }
     if (activeTool === 'move') {
@@ -2150,6 +2243,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const color = sampleCanvasColor(pt);
       if (color) pickerDragRef.current.color = color;
       setPickerPreview({ color: pickerDragRef.current.color ?? paintSettings.color, x: e.clientX, y: e.clientY });
+      return;
+    }
+    if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
+      const pt = getCanvasPoint(e);
+      shapeDragRef.current.end = pt;
+      drawShapePreview(shapeDragRef.current.start, pt);
+      return;
+    }
+    if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
+      const drag = shapeDragRef.current;
+      shapeDragRef.current = null;
+      clearShapePreview();
+      if (e.type !== 'pointercancel') commitShape(drag.start, getCanvasPoint(e));
       return;
     }
     if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
@@ -2749,6 +2855,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <canvas ref={strokePreviewRef} width={1024} height={1024}
                   style={{ opacity: selectedLayer?.opacity ?? 1 }}
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
+                <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-35 w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
@@ -3180,7 +3287,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                             }} className="h-9 px-3 rounded-lg bg-sky-500 text-slate-950 font-bold disabled:opacity-40 flex items-center gap-2"><Clipboard className="w-4 h-4"/> Paste as New Layer</button>
                             <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
                           </div>}
-                          {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
+                          {activeTool === 'shape' && <div className="space-y-3 text-xs text-slate-300">
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                  {([{id:'rectangle',label:'Rect',icon:'▭'},{id:'ellipse',label:'Ellipse',icon:'◯'},{id:'line',label:'Line',icon:'╱'},{id:'triangle',label:'Triangle',icon:'△'},{id:'polygon',label:'Polygon',icon:'⬡'},{id:'star',label:'Star',icon:'☆'},{id:'arrow',label:'Arrow',icon:'➜'}] as const).map(item => <button key={item.id} type="button" onClick={() => setShapeType(item.id)} className={`min-h-12 rounded-lg border flex flex-col items-center justify-center gap-0.5 ${shapeType===item.id?'bg-amber-500 text-slate-950 border-amber-400':'bg-white/5 border-white/10 text-slate-200'}`}><span className="text-lg leading-none">{item.icon}</span><span className="text-[10px]">{item.label}</span></button>)}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400">Mode</span>
+                  <button type="button" onClick={() => setShapeMode('vector')} className={`h-9 px-3 rounded-lg border ${shapeMode==='vector'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10'}`}>Vector</button>
+                  <button type="button" onClick={() => setShapeMode('raster')} className={`h-9 px-3 rounded-lg border ${shapeMode==='raster'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10'}`}>Raster</button>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={shapeFill} onChange={e=>setShapeFill(e.target.checked)}/> Fill</label>
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={shapeStroke} onChange={e=>setShapeStroke(e.target.checked)}/> Stroke</label>
+                  <label className="flex items-center gap-2 flex-1 min-w-[150px]"><span>Stroke</span><input className="touch-slider flex-1" type="range" min="1" max="40" value={shapeStrokeWidth} onChange={e=>setShapeStrokeWidth(Number(e.target.value))}/><span className="font-mono">{shapeStrokeWidth}px</span></label>
+                </div>
+                <p className="text-[10px] text-slate-500">Drag pada canvas untuk membuat shape. Vector otomatis membuat Vector Layer bila layer terpilih bukan vector.</p>
+              </div>}
+              {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
                             <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
                             <p className="font-semibold text-slate-100 pt-2">Image Data Blocks ({imageBlocks.length})</p>
                             <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto">
@@ -3305,6 +3428,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 },
                 { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
                 { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
+                { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
                 { id: 'pan', label: 'Pan', icon: <Move className="w-4 h-4" /> },
                 { id: 'select', label: selectionMode === 'polygon' ? 'Polygon Select' : 'Freehand Select', icon: <Lasso className="w-4 h-4" />, isSelectGroup: true },
                 { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
