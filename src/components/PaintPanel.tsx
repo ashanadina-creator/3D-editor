@@ -133,6 +133,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [shapeStrokeWidth, setShapeStrokeWidth] = useState(5);
   const shapeDragRef = useRef<{ pointerId: number; start: {x:number;y:number}; end: {x:number;y:number} } | null>(null);
   const shapePreviewRef = useRef<HTMLCanvasElement | null>(null);
+  const shapePreviewSequenceRef = useRef(0);
   const [smearGroupTool, setSmearGroupTool] = useState<'smear' | 'blur'>('smear');
   const [smearPickerOpen, setSmearPickerOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState<'freehand' | 'polygon'>('freehand');
@@ -2074,12 +2075,18 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (!canvas || !ctx) return;
     ctx.clearRect(0,0,canvas.width,canvas.height);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${shapeSvgElement(start,end)}</svg>`;
+    const sequence = ++shapePreviewSequenceRef.current;
     const image = new Image();
-    image.onload = () => { ctx.clearRect(0,0,1024,1024); ctx.drawImage(image,0,0); };
+    image.onload = () => {
+      if (sequence !== shapePreviewSequenceRef.current) return;
+      ctx.clearRect(0,0,1024,1024);
+      ctx.drawImage(image,0,0);
+    };
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   };
 
   const clearShapePreview = () => {
+    shapePreviewSequenceRef.current++;
     const ctx = shapePreviewRef.current?.getContext('2d');
     ctx?.clearRect(0,0,1024,1024);
   };
@@ -2855,7 +2862,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <canvas ref={strokePreviewRef} width={1024} height={1024}
                   style={{ opacity: selectedLayer?.opacity ?? 1 }}
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
-                <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-35 w-full h-full" />
+                <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
