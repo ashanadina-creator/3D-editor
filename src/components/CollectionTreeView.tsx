@@ -36,10 +36,12 @@ interface CollectionTreeViewProps {
   armatures?: ArmatureData[];
   activeObjectId: string | undefined;
   selectedObjectIds?: string[];
+  selectedGroupId?: string | null;
   activeArmatureId?: string | null;
   addonsState: EditorAddonsState;
   compact?: boolean;
   onSelectObject: (id: string, options?: { multi?: boolean }) => void;
+  onSelectGroup?: (groupId: string) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
   onSelectArmature?: (id: string) => void;
@@ -68,10 +70,12 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   armatures = [],
   activeObjectId,
   selectedObjectIds,
+  selectedGroupId = null,
   activeArmatureId,
   addonsState,
   compact = false,
   onSelectObject,
+  onSelectGroup,
   onUpdateObject,
   onDeleteObject,
   onSelectArmature,
@@ -669,15 +673,29 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
           const rows = buildObjectTreeRows(memberObjs);
           const grpHidden = !group.visible;
 
+          const isGroupSelected = selectedGroupId === group.id;
+
           return (
             <div
               key={group.id}
-              className="rounded-xl border border-emerald-500/30 bg-[#151d20]/90 overflow-hidden"
+              className={`rounded-xl border overflow-hidden transition-colors ${
+                isGroupSelected
+                  ? 'border-emerald-400 bg-emerald-950/35 ring-1 ring-emerald-400/60'
+                  : 'border-emerald-500/30 bg-[#151d20]/90'
+              }`}
             >
-              <div className="flex items-center gap-1.5 px-2 py-1.5 bg-[#1b272a]">
+              <div
+                onClick={() => onSelectGroup?.(group.id)}
+                className={`flex items-center gap-1.5 px-2 py-1.5 cursor-pointer transition-colors ${
+                  isGroupSelected ? 'bg-emerald-500/20' : 'bg-[#1b272a] hover:bg-[#203033]'
+                }`}
+              >
                 <button
                   type="button"
-                  onClick={() => onToggleObjectGroupCollapsed?.(group.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleObjectGroupCollapsed?.(group.id);
+                  }}
                   className="w-6 h-6 rounded flex items-center justify-center text-emerald-300/80 hover:text-emerald-100"
                   aria-label={group.collapsed ? `Buka group ${group.name}` : `Tutup group ${group.name}`}
                 >
@@ -687,8 +705,8 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                     <ChevronDown className="w-3.5 h-3.5" />
                   )}
                 </button>
-                <Boxes className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                <span className="text-xs font-semibold text-emerald-50 truncate flex-1">
+                <Boxes className={`w-3.5 h-3.5 shrink-0 ${isGroupSelected ? 'text-emerald-400' : 'text-emerald-300'}`} />
+                <span className={`text-xs font-semibold truncate flex-1 ${isGroupSelected ? 'text-emerald-200' : 'text-emerald-50'}`}>
                   {group.name}
                 </span>
                 <span className="text-[10px] text-emerald-200/75 font-mono-num shrink-0">
@@ -697,7 +715,10 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 {onToggleObjectGroupVisibility && (
                   <button
                     type="button"
-                    onClick={() => onToggleObjectGroupVisibility(group.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleObjectGroupVisibility(group.id);
+                    }}
                     aria-label={group.visible ? `Sembunyikan group ${group.name}` : `Tampilkan group ${group.name}`}
                     className={`min-w-[26px] min-h-[26px] rounded flex items-center justify-center ${
                       grpHidden ? 'bg-slate-800 text-slate-500' : 'bg-white/5 text-slate-200'
@@ -713,7 +734,10 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 {onDeleteObjectGroup && (
                   <button
                     type="button"
-                    onClick={() => onDeleteObjectGroup(group.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteObjectGroup(group.id);
+                    }}
                     aria-label={`Hapus group ${group.name}`}
                     title="Hapus group (objek tetap ada di Scene Root)"
                     className="min-w-[26px] min-h-[26px] rounded bg-red-500/15 hover:bg-red-500/25 text-red-300 flex items-center justify-center"

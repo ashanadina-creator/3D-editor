@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Sparkles,
   Undo2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
@@ -33,6 +34,17 @@ import {
 import { MaterialNode, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
 import { useImageDataBlocks } from '../engine/dataBlocks';
+import {
+  BrushDynamicsSettings,
+  BrushTipShape,
+  DEFAULT_BRUSH_DYNAMICS,
+  applyColorJitter,
+  getBuiltinBrushTips,
+  importPhotoshopBrushFile,
+  isParametricRoundTip,
+  loadImportedBrushTips,
+  saveImportedBrushTips,
+} from '../engine/photoshopBrush';
 
 interface PaintPanelProps {
   activeObject: SceneObject | undefined;
@@ -121,11 +133,153 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [smearStrength, setSmearStrength] = useState(72);
   const [blurStrength, setBlurStrength] = useState(65);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
-  const [brushHardness, setBrushHardness] = useState(85);
-  const [brushFlow, setBrushFlow] = useState(100);
-  const [brushSpacing, setBrushSpacing] = useState(18);
-  const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>('source-over');
+  const [brushHardness, setBrushHardness] = useState(DEFAULT_BRUSH_DYNAMICS.hardness);
+  const [brushFlow, setBrushFlow] = useState(DEFAULT_BRUSH_DYNAMICS.flow);
+  const [brushSpacing, setBrushSpacing] = useState(DEFAULT_BRUSH_DYNAMICS.spacing);
+  const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>(DEFAULT_BRUSH_DYNAMICS.blend);
   const [brushPreset, setBrushPreset] = useState<'hard' | 'soft' | 'airbrush' | 'pencil'>('hard');
+  const [brushSettingsTab, setBrushSettingsTab] = useState<'tip' | 'dynamics' | 'scatter'>('tip');
+  const [brushDynamics, setBrushDynamics] = useState<Omit<BrushDynamicsSettings, 'hardness' | 'flow' | 'spacing' | 'blend'>>({
+    roundness: DEFAULT_BRUSH_DYNAMICS.roundness,
+    angle: DEFAULT_BRUSH_DYNAMICS.angle,
+    flipX: DEFAULT_BRUSH_DYNAMICS.flipX,
+    flipY: DEFAULT_BRUSH_DYNAMICS.flipY,
+    sizeJitter: DEFAULT_BRUSH_DYNAMICS.sizeJitter,
+    angleJitter: DEFAULT_BRUSH_DYNAMICS.angleJitter,
+    roundnessJitter: DEFAULT_BRUSH_DYNAMICS.roundnessJitter,
+    followStrokeAngle: DEFAULT_BRUSH_DYNAMICS.followStrokeAngle,
+    pressureSize: DEFAULT_BRUSH_DYNAMICS.pressureSize,
+    pressureOpacity: DEFAULT_BRUSH_DYNAMICS.pressureOpacity,
+    scatter: DEFAULT_BRUSH_DYNAMICS.scatter,
+    scatterCount: DEFAULT_BRUSH_DYNAMICS.scatterCount,
+    hueJitter: DEFAULT_BRUSH_DYNAMICS.hueJitter,
+    saturationJitter: DEFAULT_BRUSH_DYNAMICS.saturationJitter,
+    brightnessJitter: DEFAULT_BRUSH_DYNAMICS.brightnessJitter,
+    smoothing: DEFAULT_BRUSH_DYNAMICS.smoothing,
+    wetEdges: DEFAULT_BRUSH_DYNAMICS.wetEdges,
+  });
+  const [builtinBrushTips] = useState<BrushTipShape[]>(() => getBuiltinBrushTips());
+  const [importedBrushTips, setImportedBrushTips] = useState<BrushTipShape[]>([]);
+  const [activeBrushTipId, setActiveBrushTipId] = useState<string>('builtin-hard');
+  const [brushImportStatus, setBrushImportStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const brushImportInputRef = useRef<HTMLInputElement | null>(null);
+  const brushPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const brushTipImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const brushTintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const brushStrokePressureRef = useRef(1);
+  const allBrushTips = React.useMemo(
+    () => [...builtinBrushTips, ...importedBrushTips],
+    [builtinBrushTips, importedBrushTips]
+  );
+  const activeBrushTip = React.useMemo(
+    () => allBrushTips.find((t) => t.id === activeBrushTipId) ?? builtinBrushTips[0],
+    [allBrushTips, activeBrushTipId, builtinBrushTips]
+  );
+  const activeBrushTipImageRef = useRef<HTMLImageElement | null>(null);
+  const [tipImageVersion, setTipImageVersion] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadImportedBrushTips().then((saved) => {
+      if (!cancelled && saved.length > 0) setImportedBrushTips(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeBrushTip) {
+      activeBrushTipImageRef.current = null;
+      return;
+    }
+    const cached = brushTipImgCacheRef.current.get(activeBrushTip.id);
+    if (cached && cached.complete) {
+      activeBrushTipImageRef.current = cached;
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      brushTipImgCacheRef.current.set(activeBrushTip.id, img);
+      if (activeBrushTipId === activeBrushTip.id) {
+        activeBrushTipImageRef.current = img;
+        setTipImageVersion((v) => v + 1);
+      }
+    };
+    img.src = activeBrushTip.dataUrl;
+  }, [activeBrushTip, activeBrushTipId]);
+
+  const updateBrushDynamics = (patch: Partial<typeof brushDynamics>) => {
+    setBrushDynamics((curr) => ({ ...curr, ...patch }));
+  };
+
+  const selectBrushTip = (tip: BrushTipShape) => {
+    setActiveBrushTipId(tip.id);
+    if (tip.id === 'builtin-hard') setBrushPreset('hard');
+    else if (tip.id === 'builtin-soft') setBrushPreset('soft');
+    else if (tip.id === 'builtin-airbrush') setBrushPreset('airbrush');
+    else if (tip.id === 'builtin-pencil') setBrushPreset('pencil');
+    if (tip.defaults) {
+      if (typeof tip.defaults.hardness === 'number') setBrushHardness(tip.defaults.hardness);
+      if (typeof tip.defaults.flow === 'number') setBrushFlow(tip.defaults.flow);
+      if (typeof tip.defaults.spacing === 'number') setBrushSpacing(tip.defaults.spacing);
+      if (typeof tip.defaults.size === 'number') onUpdatePaintSettings({ size: tip.defaults.size });
+      if (typeof tip.defaults.opacity === 'number') onUpdatePaintSettings({ opacity: tip.defaults.opacity });
+      setBrushDynamics((curr) => ({
+        ...curr,
+        ...(tip.defaults!.roundness !== undefined ? { roundness: tip.defaults!.roundness } : {}),
+        ...(tip.defaults!.angle !== undefined ? { angle: tip.defaults!.angle } : {}),
+        ...(tip.defaults!.flipX !== undefined ? { flipX: tip.defaults!.flipX } : {}),
+        ...(tip.defaults!.flipY !== undefined ? { flipY: tip.defaults!.flipY } : {}),
+        ...(tip.defaults!.sizeJitter !== undefined ? { sizeJitter: tip.defaults!.sizeJitter } : {}),
+        ...(tip.defaults!.angleJitter !== undefined ? { angleJitter: tip.defaults!.angleJitter } : {}),
+        ...(tip.defaults!.roundnessJitter !== undefined ? { roundnessJitter: tip.defaults!.roundnessJitter } : {}),
+        ...(tip.defaults!.followStrokeAngle !== undefined ? { followStrokeAngle: tip.defaults!.followStrokeAngle } : {}),
+        ...(tip.defaults!.scatter !== undefined ? { scatter: tip.defaults!.scatter } : {}),
+        ...(tip.defaults!.scatterCount !== undefined ? { scatterCount: tip.defaults!.scatterCount } : {}),
+        ...(tip.defaults!.hueJitter !== undefined ? { hueJitter: tip.defaults!.hueJitter } : {}),
+        ...(tip.defaults!.saturationJitter !== undefined ? { saturationJitter: tip.defaults!.saturationJitter } : {}),
+        ...(tip.defaults!.brightnessJitter !== undefined ? { brightnessJitter: tip.defaults!.brightnessJitter } : {}),
+        ...(tip.defaults!.smoothing !== undefined ? { smoothing: tip.defaults!.smoothing } : {}),
+        ...(tip.defaults!.wetEdges !== undefined ? { wetEdges: tip.defaults!.wetEdges } : {}),
+      }));
+    }
+  };
+
+  const handleImportBrushFile = async (file?: File) => {
+    if (!file) return;
+    setBrushImportStatus(null);
+    try {
+      const result = await importPhotoshopBrushFile(file);
+      const next = [...importedBrushTips, ...result.tips];
+      setImportedBrushTips(next);
+      await saveImportedBrushTips(next);
+      if (result.tips[0]) {
+        selectBrushTip(result.tips[0]);
+      }
+      const warnText = result.warnings.length > 0 ? ` (${result.warnings[0]})` : '';
+      setBrushImportStatus({
+        kind: 'ok',
+        text: `${result.tips.length} brush diimpor dari ${result.formatLabel}${warnText}`,
+      });
+    } catch (err) {
+      setBrushImportStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengimpor file brush.',
+      });
+    }
+  };
+
+  const handleDeleteImportedBrush = async (tipId: string) => {
+    const next = importedBrushTips.filter((t) => t.id !== tipId);
+    setImportedBrushTips(next);
+    await saveImportedBrushTips(next);
+    brushTipImgCacheRef.current.delete(tipId);
+    if (activeBrushTipId === tipId) {
+      setActiveBrushTipId('builtin-hard');
+      setBrushPreset('hard');
+    }
+  };
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const moveDragRef = useRef<{pointerId:number;startX:number;startY:number;dx:number;dy:number;source:HTMLCanvasElement;cutout:HTMLCanvasElement;hasSelection:boolean}|null>(null);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
@@ -914,18 +1068,37 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const getEffectiveHardness = () => (
-    brushPreset === 'hard'
-      ? Math.max(brushHardness, 92)
-      : brushPreset === 'soft'
-        ? Math.min(brushHardness, 45)
-        : brushPreset === 'airbrush'
-          ? Math.min(brushHardness, 12)
-          : 100
+    isParametricRoundTip(activeBrushTipId) ? brushHardness : 100
   );
+
+  const tintBrushMask = (mask: HTMLImageElement, color: string, dim: number): HTMLCanvasElement => {
+    let tc = brushTintCanvasRef.current;
+    if (!tc) {
+      tc = document.createElement('canvas');
+      brushTintCanvasRef.current = tc;
+    }
+    const size = Math.max(8, Math.ceil(dim));
+    if (tc.width !== size || tc.height !== size) {
+      tc.width = size;
+      tc.height = size;
+    }
+    const tctx = tc.getContext('2d');
+    if (tctx) {
+      tctx.clearRect(0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-over';
+      tctx.drawImage(mask, 0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-in';
+      tctx.fillStyle = color;
+      tctx.fillRect(0, 0, size, size);
+      tctx.globalCompositeOperation = 'source-over';
+    }
+    return tc;
+  };
 
   const getBrushStamp = (size: number, hardness: number, color: string, isEraser: boolean) => {
     const stampColor = isEraser ? '#000000' : color;
-    const key = `${size}|${hardness}|${brushPreset}|${stampColor}`;
+    const isRound = isParametricRoundTip(activeBrushTipId);
+    const key = `${activeBrushTipId}|${size}|${hardness}|${stampColor}|${isRound ? 'r' : 'm'}`;
     const cached = brushStampRef.current;
     if (cached && cached.key === key) return cached;
     const radius = Math.max(0.5, size * 0.5);
@@ -940,22 +1113,165 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const sctx = stampCanvas.getContext('2d');
     if (sctx) {
       sctx.clearRect(0, 0, dim, dim);
-      sctx.beginPath();
-      sctx.arc(half, half, radius, 0, Math.PI * 2);
-      if (hardness >= 99 || brushPreset === 'pencil') {
+      const maskImg = activeBrushTipImageRef.current;
+      if (!isRound && maskImg && maskImg.complete && maskImg.naturalWidth > 0) {
+        sctx.globalCompositeOperation = 'source-over';
+        sctx.drawImage(maskImg, pad, pad, radius * 2, radius * 2);
+        sctx.globalCompositeOperation = 'source-in';
         sctx.fillStyle = stampColor;
+        sctx.fillRect(0, 0, dim, dim);
+        sctx.globalCompositeOperation = 'source-over';
       } else {
-        const gradient = sctx.createRadialGradient(half, half, radius * hardness / 100, half, half, radius);
-        gradient.addColorStop(0, stampColor);
-        gradient.addColorStop(1, 'rgba(0,0,0,0)');
-        sctx.fillStyle = gradient;
+        sctx.beginPath();
+        sctx.arc(half, half, radius, 0, Math.PI * 2);
+        if (hardness >= 99) {
+          sctx.fillStyle = stampColor;
+        } else {
+          const gradient = sctx.createRadialGradient(half, half, radius * hardness / 100, half, half, radius);
+          gradient.addColorStop(0, stampColor);
+          gradient.addColorStop(1, 'rgba(0,0,0,0)');
+          sctx.fillStyle = gradient;
+        }
+        sctx.fill();
       }
-      sctx.fill();
     }
     const next = { key, canvas: stampCanvas, half };
     brushStampRef.current = next;
     return next;
   };
+
+  const hasPhotoshopDynamics = () => (
+    brushDynamics.roundness < 99.5 ||
+    Math.abs(brushDynamics.angle % 360) > 0.5 ||
+    brushDynamics.flipX ||
+    brushDynamics.flipY ||
+    brushDynamics.sizeJitter > 0 ||
+    brushDynamics.angleJitter > 0 ||
+    brushDynamics.roundnessJitter > 0 ||
+    brushDynamics.followStrokeAngle ||
+    brushDynamics.scatter > 0 ||
+    brushDynamics.scatterCount > 1 ||
+    brushDynamics.hueJitter > 0 ||
+    brushDynamics.saturationJitter > 0 ||
+    brushDynamics.brightnessJitter > 0 ||
+    brushDynamics.wetEdges ||
+    (brushDynamics.pressureSize && brushStrokePressureRef.current < 0.99) ||
+    (brushDynamics.pressureOpacity && brushStrokePressureRef.current < 0.99)
+  );
+
+  // Live Photoshop-style S-curve stroke preview inside Brush Settings panel
+  useEffect(() => {
+    if (!toolSettingsOpen || (activeTool !== 'brush' && activeTool !== 'eraser')) return;
+    const canvas = brushPreviewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle dark checkerboard/grid backdrop
+    ctx.fillStyle = '#0f131b';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 16) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+
+    const previewColor = activeTool === 'eraser' ? '#cbd5e1' : paintSettings.color;
+    const baseSize = Math.max(4, Math.min(34, paintSettings.size * 0.55));
+    const step = Math.max(1.5, baseSize * (brushSpacing / 100));
+    const maskImg = activeBrushTipImageRef.current;
+    const isRound = isParametricRoundTip(activeBrushTipId);
+    const roundHardness = getEffectiveHardness();
+
+    // Sample S-curve points
+    const pts: Array<{ x: number; y: number; t: number; ang: number }> = [];
+    const samples = 64;
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const x = 22 + t * (w - 44);
+      const y = h * 0.5 + Math.sin(t * Math.PI * 2) * (h * 0.24);
+      pts.push({ x, y, t, ang: 0 });
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)];
+      const b = pts[Math.min(pts.length - 1, i + 1)];
+      pts[i].ang = Math.atan2(b.y - a.y, b.x - a.x);
+    }
+
+    let acc = 0;
+    const drawDab = (px: number, py: number, t: number, moveAng: number, seed: number) => {
+      const taper = Math.sin(t * Math.PI); // Simulate natural pressure taper along preview curve
+      const rand = (n: number) => {
+        const v = Math.sin(seed * 127.1 + n * 311.7) * 43758.5453;
+        return v - Math.floor(v);
+      };
+      const sizeScale = (0.35 + 0.65 * taper) * (1 - (brushDynamics.sizeJitter / 100) * rand(1) * 0.85);
+      const dSize = Math.max(2, baseSize * sizeScale);
+      const roundScale = Math.max(0.08, (brushDynamics.roundness / 100) * (1 - (brushDynamics.roundnessJitter / 100) * rand(2) * 0.8));
+      const baseAngleRad = (brushDynamics.angle * Math.PI) / 180;
+      const angleRad =
+        (brushDynamics.followStrokeAngle ? moveAng : 0) +
+        baseAngleRad +
+        (rand(3) - 0.5) * Math.PI * 2 * (brushDynamics.angleJitter / 100);
+      const scat = (brushDynamics.scatter / 100) * baseSize * 0.45;
+      const count = Math.max(1, Math.min(4, brushDynamics.scatterCount));
+      const dabAlpha = Math.max(0.06, Math.min(1, paintSettings.opacity * (brushFlow / 100) * (brushDynamics.wetEdges ? 0.68 : 1)));
+
+      for (let c = 0; c < count; c++) {
+        const ox = scat > 0 ? (rand(10 + c * 3) - 0.5) * scat * 2 : 0;
+        const oy = scat > 0 ? (rand(11 + c * 3) - 0.5) * scat * 2 : 0;
+        ctx.save();
+        ctx.translate(px + ox, py + oy);
+        ctx.rotate(angleRad);
+        ctx.scale(brushDynamics.flipX ? -1 : 1, (brushDynamics.flipY ? -1 : 1) * roundScale);
+        ctx.globalAlpha = dabAlpha;
+        if (!isRound && maskImg && maskImg.complete && maskImg.naturalWidth > 0) {
+          ctx.drawImage(tintBrushMask(maskImg, previewColor, Math.max(8, dSize * 2)), -dSize * 0.5, -dSize * 0.5, dSize, dSize);
+        } else {
+          const r = dSize * 0.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          if (roundHardness >= 99) {
+            ctx.fillStyle = previewColor;
+          } else {
+            const g = ctx.createRadialGradient(0, 0, r * (roundHardness / 100), 0, 0, r);
+            g.addColorStop(0, previewColor);
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
+          }
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    };
+
+    drawDab(pts[0].x, pts[0].y, 0, pts[0].ang, 1);
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      acc += d;
+      if (acc >= step) {
+        acc = 0;
+        drawDab(pts[i].x, pts[i].y, pts[i].t, pts[i].ang, i + 1);
+      }
+    }
+  }, [
+    toolSettingsOpen,
+    activeTool,
+    brushSettingsTab,
+    activeBrushTipId,
+    activeBrushTip,
+    tipImageVersion,
+    paintSettings.size,
+    paintSettings.opacity,
+    paintSettings.color,
+    brushHardness,
+    brushFlow,
+    brushSpacing,
+    brushDynamics,
+  ]);
 
   const expandDirtyRect = (x: number, y: number, radius: number) => {
     const pad = Math.ceil(radius) + 3;
@@ -1325,6 +1641,103 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (!stamp) return;
     const stampCanvas = stamp.canvas;
     const half = stamp.half;
+    const useDynamicDab = hasPhotoshopDynamics();
+    const pressure = Math.max(0.05, Math.min(1, brushStrokePressureRef.current));
+    const baseSize = paintSettings.size;
+    const baseAngleRad = (brushDynamics.angle * Math.PI) / 180;
+    const maskImg = activeBrushTipImageRef.current;
+    const isRound = isParametricRoundTip(activeBrushTipId);
+
+    const drawBrushDab = (px: number, py: number, moveAngle: number) => {
+      if (!useDynamicDab) {
+        ctx.drawImage(stampCanvas, px - half, py - half);
+        return;
+      }
+      const count = Math.max(1, Math.min(6, brushDynamics.scatterCount));
+      const scatterRange = (brushDynamics.scatter / 100) * baseSize * 0.5;
+      const pSizeFactor = brushDynamics.pressureSize ? 0.15 + 0.85 * pressure : 1;
+      const pAlphaFactor = brushDynamics.pressureOpacity ? 0.08 + 0.92 * pressure : 1;
+      const hasColorJitter =
+        !isEraser &&
+        (brushDynamics.hueJitter > 0 || brushDynamics.saturationJitter > 0 || brushDynamics.brightnessJitter > 0);
+      const baseDabAlpha = ctx.globalAlpha;
+
+      for (let c = 0; c < count; c++) {
+        const ox = scatterRange > 0 ? (Math.random() * 2 - 1) * scatterRange : 0;
+        const oy = scatterRange > 0 ? (Math.random() * 2 - 1) * scatterRange : 0;
+        const sizeRand = brushDynamics.sizeJitter > 0 ? 1 - Math.random() * (brushDynamics.sizeJitter / 100) * 0.9 : 1;
+        const dSize = Math.max(1, baseSize * pSizeFactor * sizeRand);
+        const roundScale = Math.max(
+          0.05,
+          (brushDynamics.roundness / 100) *
+            (brushDynamics.roundnessJitter > 0 ? 1 - Math.random() * (brushDynamics.roundnessJitter / 100) * 0.85 : 1)
+        );
+        const angleRand =
+          brushDynamics.angleJitter > 0 ? (Math.random() * 2 - 1) * Math.PI * (brushDynamics.angleJitter / 100) : 0;
+        const angleRad = (brushDynamics.followStrokeAngle ? moveAngle : 0) + baseAngleRad + angleRand;
+
+        let drawSrc: HTMLCanvasElement = stampCanvas;
+        let srcHalf = half;
+        let drawDim = half * 2;
+        const scaleRatio = dSize / Math.max(1, baseSize);
+        if (hasColorJitter) {
+          const jitterHex = applyColorJitter(
+            paintSettings.color,
+            brushDynamics.hueJitter,
+            brushDynamics.saturationJitter,
+            brushDynamics.brightnessJitter
+          );
+          if (!isRound && maskImg && maskImg.complete && maskImg.naturalWidth > 0) {
+            drawSrc = tintBrushMask(maskImg, jitterHex, Math.max(8, Math.ceil(dSize)));
+            drawDim = dSize;
+            srcHalf = dSize * 0.5;
+          } else {
+            const jCanvas = brushTintCanvasRef.current ?? document.createElement('canvas');
+            brushTintCanvasRef.current = jCanvas;
+            const dim = stampCanvas.width;
+            if (jCanvas.width !== dim || jCanvas.height !== dim) {
+              jCanvas.width = dim;
+              jCanvas.height = dim;
+            }
+            const jCtx = jCanvas.getContext('2d');
+            if (jCtx) {
+              jCtx.clearRect(0, 0, dim, dim);
+              jCtx.globalCompositeOperation = 'source-over';
+              jCtx.drawImage(stampCanvas, 0, 0);
+              jCtx.globalCompositeOperation = 'source-in';
+              jCtx.fillStyle = jitterHex;
+              jCtx.fillRect(0, 0, dim, dim);
+              jCtx.globalCompositeOperation = 'source-over';
+            }
+            drawSrc = jCanvas;
+            drawDim = dim * scaleRatio;
+            srcHalf = drawDim * 0.5;
+          }
+        } else {
+          drawDim = stampCanvas.width * scaleRatio;
+          srcHalf = drawDim * 0.5;
+        }
+
+        ctx.save();
+        ctx.translate(px + ox, py + oy);
+        ctx.rotate(angleRad);
+        ctx.scale(brushDynamics.flipX ? -1 : 1, (brushDynamics.flipY ? -1 : 1) * roundScale);
+        ctx.globalAlpha = Math.max(0.01, Math.min(1, baseDabAlpha * pAlphaFactor * (brushDynamics.wetEdges ? 0.72 : 1)));
+        ctx.drawImage(drawSrc, -srcHalf, -srcHalf, drawDim, drawDim);
+        if (brushDynamics.wetEdges && !isEraser) {
+          // Subtle outer edge pooling ring to emulate Photoshop Wet Edges
+          ctx.globalAlpha = Math.max(0.01, Math.min(1, baseDabAlpha * pAlphaFactor * 0.16));
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = Math.max(1, dSize * 0.06);
+          ctx.beginPath();
+          ctx.arc(0, 0, dSize * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        expandDirtyRect(px + ox, py + oy, dSize * 0.65 + 2);
+      }
+    };
 
     let minX = x0;
     let maxX = x0;
@@ -1335,8 +1748,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (y1 < minY) minY = y1;
     if (y1 > maxY) maxY = y1;
 
+    const segAngle = Math.hypot(x1 - x0, y1 - y0) > 0.001 ? Math.atan2(y1 - y0, x1 - x0) : 0;
+
     if (includeStart) {
-      ctx.drawImage(stampCanvas, x0 - half, y0 - half);
+      drawBrushDab(x0, y0, segAngle);
       mode.distRemainder = 0;
     }
 
@@ -1351,7 +1766,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const ux = dx * inv;
         const uy = dy * inv;
         while (d <= dist) {
-          ctx.drawImage(stampCanvas, x0 + ux * d - half, y0 + uy * d - half);
+          drawBrushDab(x0 + ux * d, y0 + uy * d, segAngle);
           d += spacing;
         }
         mode.distRemainder = dist - (d - spacing);
@@ -1360,8 +1775,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       }
     }
 
-    expandDirtyRect(minX, minY, radius);
-    expandDirtyRect(maxX, maxY, radius);
+    const dirtyPadRadius = useDynamicDab ? radius + (brushDynamics.scatter / 100) * baseSize * 0.5 + 4 : radius;
+    expandDirtyRect(minX, minY, dirtyPadRadius);
+    expandDirtyRect(maxX, maxY, dirtyPadRadius);
 
     if (isEraser) {
       const pad = Math.ceil(radius) + 3;
@@ -1427,9 +1843,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       return;
     }
 
-    // Fast path: opaque source-over brush with no lasso clip draws directly
+    // Fast path: opaque source-over brush with no lasso clip and no Photoshop dynamics draws directly
     // onto paintCanvas with zero preview blit or clear on pointerup.
-    const canDrawDirect = !isEraser && !hasClip && brushBlend === 'source-over' && opacity >= 0.999 && flowAlpha >= 0.999;
+    const canDrawDirect =
+      !isEraser &&
+      !hasClip &&
+      brushBlend === 'source-over' &&
+      opacity >= 0.999 &&
+      flowAlpha >= 0.999 &&
+      !hasPhotoshopDynamics();
     const target: 'direct' | 'buffered' | 'eraser' = isEraser ? 'eraser' : canDrawDirect ? 'direct' : 'buffered';
 
     getBrushStamp(paintSettings.size, hardness, paintSettings.color, isEraser);
@@ -1696,6 +2118,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       return;
     }
 
+    brushStrokePressureRef.current = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
     e.currentTarget.setPointerCapture(e.pointerId);
     beginBufferedStroke(pt.x, pt.y);
   };
@@ -1730,6 +2153,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if(activeTool==='select' && selectionDraftRef.current.length){const pt=getCanvasPoint(e);const next=[...selectionDraftRef.current,pt];selectionDraftRef.current=next;setSelection(next);return;}
     if(activeTool==='warp' && warpDragRef.current!==null){const pt=getCanvasPoint(e);setWarpPoints(current=>current.map((p,i)=>i===warpDragRef.current?pt:p));return;}
     if (!drawingRef.current.active || activeTool === 'pan') return;
+    const smoothFactor = 1 - Math.min(0.88, (brushDynamics.smoothing / 100) * 0.88);
+    const applyPt = (rawX: number, rawY: number, pressure: number, lx: number, ly: number) => {
+      brushStrokePressureRef.current = pressure;
+      const sx = brushDynamics.smoothing > 0 ? lx + (rawX - lx) * smoothFactor : rawX;
+      const sy = brushDynamics.smoothing > 0 ? ly + (rawY - ly) * smoothFactor : rawY;
+      stampSegment(lx, ly, sx, sy, false);
+      return [sx, sy] as const;
+    };
     const coalesced = typeof e.nativeEvent.getCoalescedEvents === 'function'
       ? e.nativeEvent.getCoalescedEvents()
       : null;
@@ -1737,18 +2168,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       let lx = drawingRef.current.lastX;
       let ly = drawingRef.current.lastY;
       for (let i = 0; i < coalesced.length; i++) {
-        const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
-        stampSegment(lx, ly, pt.x, pt.y, false);
-        lx = pt.x;
-        ly = pt.y;
+        const ce = coalesced[i];
+        const pt = clientToCanvas(ce.clientX, ce.clientY);
+        const p = ce.pointerType === 'pen' && ce.pressure > 0 ? ce.pressure : 1;
+        [lx, ly] = applyPt(pt.x, pt.y, p, lx, ly);
       }
       drawingRef.current.lastX = lx;
       drawingRef.current.lastY = ly;
     } else {
       const pt = clientToCanvas(e.clientX, e.clientY);
-      stampSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, false);
-      drawingRef.current.lastX = pt.x;
-      drawingRef.current.lastY = pt.y;
+      const p = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
+      const [nx, ny] = applyPt(pt.x, pt.y, p, drawingRef.current.lastX, drawingRef.current.lastY);
+      drawingRef.current.lastX = nx;
+      drawingRef.current.lastY = ny;
     }
   };
 
@@ -2374,49 +2806,305 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
                           {(activeTool === 'brush' || activeTool === 'eraser') && (
                             <div className="space-y-2.5">
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2">
-                                <label className="flex items-center gap-3 text-xs text-slate-300">
-                                  <span className="w-14 shrink-0">Size</span>
-                                  <input type="range" min={4} max={64} step={2} value={paintSettings.size}
-                                    onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
-                                  <span className="w-10 text-right font-mono-num">{paintSettings.size}px</span>
-                                </label>
-                                <label className="flex items-center gap-3 text-xs text-slate-300">
-                                  <span className="w-14 shrink-0">Opacity</span>
-                                  <input type="range" min={0.1} max={1} step={0.05} value={paintSettings.opacity}
-                                    onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
-                                  <span className="w-10 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
-                                </label>
+                              {/* Live Photoshop-style stroke preview strip */}
+                              <div className="flex items-center gap-2">
+                                <canvas
+                                  ref={brushPreviewCanvasRef}
+                                  width={320}
+                                  height={56}
+                                  className="w-full h-14 rounded-lg border border-white/10 bg-[#0f131b]"
+                                />
                               </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
-                                <label className="flex items-center gap-3 text-xs text-slate-300">
-                                  <span className="w-14 shrink-0">Hardness</span>
-                                  <input type="range" min={0} max={100} step={1} value={brushHardness} onChange={e => setBrushHardness(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                                  <span className="w-10 text-right font-mono-num">{brushHardness}%</span>
-                                </label>
-                                <label className="flex items-center gap-3 text-xs text-slate-300">
-                                  <span className="w-14 shrink-0">Flow</span>
-                                  <input type="range" min={1} max={100} step={1} value={brushFlow} onChange={e => setBrushFlow(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                                  <span className="w-10 text-right font-mono-num">{brushFlow}%</span>
-                                </label>
-                                <label className="flex items-center gap-3 text-xs text-slate-300">
-                                  <span className="w-14 shrink-0">Spacing</span>
-                                  <input type="range" min={1} max={100} step={1} value={brushSpacing} onChange={e => setBrushSpacing(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
-                                  <span className="w-10 text-right font-mono-num">{brushSpacing}%</span>
-                                </label>
-                                <label className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-                                  <span className="shrink-0">Preset</span>
-                                  <select value={brushPreset} onChange={e => setBrushPreset(e.target.value as typeof brushPreset)} className="min-w-0 flex-1 h-9 rounded-lg bg-[#171d27] border border-white/10 px-2">
-                                    <option value="hard">Hard Round</option><option value="soft">Soft Brush</option><option value="airbrush">Airbrush</option><option value="pencil">Pencil</option>
-                                  </select>
-                                </label>
-                                <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
-                                  <span className="shrink-0">Blend</span>
-                                  <select value={brushBlend} onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)} className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2">
-                                    <option value="source-over">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="darken">Darken</option><option value="lighten">Lighten</option><option value="color-dodge">Color Dodge</option><option value="color-burn">Color Burn</option><option value="hard-light">Hard Light</option><option value="soft-light">Soft Light</option><option value="difference">Difference</option><option value="exclusion">Exclusion</option>
-                                  </select>
-                                </label>
+
+                              {/* Section tabs + Import .abr/.pbr */}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="inline-flex rounded-lg bg-[#141923] border border-white/10 p-0.5 text-[11px] font-semibold">
+                                  {([
+                                    { id: 'tip', label: 'Tip & Shape' },
+                                    { id: 'dynamics', label: 'Dynamics' },
+                                    { id: 'scatter', label: 'Scatter & Color' },
+                                  ] as const).map((tab) => (
+                                    <button
+                                      key={tab.id}
+                                      type="button"
+                                      onClick={() => setBrushSettingsTab(tab.id)}
+                                      className={`h-8 px-2.5 rounded-md transition-colors ${
+                                        brushSettingsTab === tab.id
+                                          ? 'bg-sky-500 text-slate-950'
+                                          : 'text-slate-300 hover:text-white'
+                                      }`}
+                                    >
+                                      {tab.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => brushImportInputRef.current?.click()}
+                                    className="h-8 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold flex items-center gap-1.5"
+                                    title="Import Photoshop Brush (.abr / .pbr) atau gambar tip PNG/WebP"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    Import .abr / .pbr
+                                  </button>
+                                  <input
+                                    ref={brushImportInputRef}
+                                    type="file"
+                                    accept=".abr,.pbr,.png,.jpg,.jpeg,.webp,.json"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      void handleImportBrushFile(e.target.files?.[0]);
+                                      e.currentTarget.value = '';
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBrushHardness(DEFAULT_BRUSH_DYNAMICS.hardness);
+                                      setBrushFlow(DEFAULT_BRUSH_DYNAMICS.flow);
+                                      setBrushSpacing(DEFAULT_BRUSH_DYNAMICS.spacing);
+                                      setBrushBlend(DEFAULT_BRUSH_DYNAMICS.blend);
+                                      setBrushDynamics({
+                                        roundness: DEFAULT_BRUSH_DYNAMICS.roundness,
+                                        angle: DEFAULT_BRUSH_DYNAMICS.angle,
+                                        flipX: false,
+                                        flipY: false,
+                                        sizeJitter: 0,
+                                        angleJitter: 0,
+                                        roundnessJitter: 0,
+                                        followStrokeAngle: false,
+                                        pressureSize: true,
+                                        pressureOpacity: false,
+                                        scatter: 0,
+                                        scatterCount: 1,
+                                        hueJitter: 0,
+                                        saturationJitter: 0,
+                                        brightnessJitter: 0,
+                                        smoothing: 18,
+                                        wetEdges: false,
+                                      });
+                                    }}
+                                    className="h-8 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[10px] flex items-center gap-1"
+                                    title="Reset Dynamics"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                  </button>
+                                </div>
                               </div>
+
+                              {brushImportStatus && (
+                                <p className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                                  brushImportStatus.kind === 'ok'
+                                    ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-200'
+                                    : 'bg-red-500/10 border-red-400/35 text-red-200'
+                                }`}>
+                                  {brushImportStatus.text}
+                                </p>
+                              )}
+
+                              {brushSettingsTab === 'tip' && (
+                                <div className="space-y-2.5">
+                                  {/* Brush Tip Library Grid */}
+                                  <div className="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 gap-1.5 max-h-32 overflow-y-auto pr-1">
+                                    {allBrushTips.map((tip) => {
+                                      const active = tip.id === activeBrushTipId;
+                                      const isImported = tip.source !== 'builtin';
+                                      return (
+                                        <div key={tip.id} className="relative group">
+                                          <button
+                                            type="button"
+                                            onClick={() => selectBrushTip(tip)}
+                                            title={tip.name}
+                                            className={`w-full aspect-square rounded-lg border p-1 flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                                              active
+                                                ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                                                : 'bg-[#151a24] border-white/10 text-slate-300 hover:border-white/25'
+                                            }`}
+                                          >
+                                            <img
+                                              src={tip.dataUrl}
+                                              alt={tip.name}
+                                              className="w-7 h-7 object-contain pointer-events-none"
+                                            />
+                                            <span className="text-[8px] leading-none truncate w-full text-center">
+                                              {tip.name}
+                                            </span>
+                                          </button>
+                                          {isImported && (
+                                            <button
+                                              type="button"
+                                              aria-label={`Hapus ${tip.name}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleDeleteImportedBrush(tip.id);
+                                              }}
+                                              className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100"
+                                            >
+                                              <X className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Size</span>
+                                      <input type="range" min={1} max={250} step={1} value={paintSettings.size}
+                                        onChange={(e) => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{paintSettings.size}px</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Opacity</span>
+                                      <input type="range" min={0.05} max={1} step={0.05} value={paintSettings.opacity}
+                                        onChange={(e) => onUpdatePaintSettings({ opacity: parseFloat(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{Math.round(paintSettings.opacity * 100)}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Flow</span>
+                                      <input type="range" min={1} max={100} step={1} value={brushFlow} onChange={e => setBrushFlow(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{brushFlow}%</span>
+                                    </label>
+                                    <label className={`flex items-center gap-3 text-xs text-slate-300 ${isParametricRoundTip(activeBrushTipId) ? '' : 'opacity-45'}`}>
+                                      <span className="w-16 shrink-0">Hardness</span>
+                                      <input type="range" min={0} max={100} step={1} value={brushHardness} onChange={e => setBrushHardness(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{brushHardness}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Spacing</span>
+                                      <input type="range" min={1} max={200} step={1} value={brushSpacing} onChange={e => setBrushSpacing(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{brushSpacing}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Roundness</span>
+                                      <input type="range" min={5} max={100} step={1} value={brushDynamics.roundness} onChange={e => updateBrushDynamics({ roundness: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{brushDynamics.roundness}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-16 shrink-0">Angle</span>
+                                      <input type="range" min={0} max={360} step={1} value={brushDynamics.angle} onChange={e => updateBrushDynamics({ angle: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-12 text-right font-mono-num">{brushDynamics.angle}°</span>
+                                    </label>
+                                    <div className="flex items-center gap-2 text-xs text-slate-300">
+                                      <button
+                                        type="button"
+                                        aria-pressed={brushDynamics.flipX}
+                                        onClick={() => updateBrushDynamics({ flipX: !brushDynamics.flipX })}
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushDynamics.flipX ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                      >
+                                        Flip X
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-pressed={brushDynamics.flipY}
+                                        onClick={() => updateBrushDynamics({ flipY: !brushDynamics.flipY })}
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushDynamics.flipY ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                      >
+                                        Flip Y
+                                      </button>
+                                    </div>
+                                    <label className="flex items-center gap-2 text-xs text-slate-300 sm:col-span-2">
+                                      <span className="w-16 shrink-0">Blend</span>
+                                      <select value={brushBlend} onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)} className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2">
+                                        <option value="source-over">Normal</option><option value="multiply">Multiply</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="darken">Darken</option><option value="lighten">Lighten</option><option value="color-dodge">Color Dodge</option><option value="color-burn">Color Burn</option><option value="hard-light">Hard Light</option><option value="soft-light">Soft Light</option><option value="difference">Difference</option><option value="exclusion">Exclusion</option>
+                                      </select>
+                                    </label>
+                                  </div>
+                                </div>
+                              )}
+
+                              {brushSettingsTab === 'dynamics' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Size Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.sizeJitter} onChange={e => updateBrushDynamics({ sizeJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.sizeJitter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Angle Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.angleJitter} onChange={e => updateBrushDynamics({ angleJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.angleJitter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Round Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.roundnessJitter} onChange={e => updateBrushDynamics({ roundnessJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.roundnessJitter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Smoothing</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.smoothing} onChange={e => updateBrushDynamics({ smoothing: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.smoothing}%</span>
+                                  </label>
+                                  <div className="flex flex-wrap items-center gap-2 sm:col-span-2 pt-1">
+                                    <button
+                                      type="button"
+                                      aria-pressed={brushDynamics.followStrokeAngle}
+                                      onClick={() => updateBrushDynamics({ followStrokeAngle: !brushDynamics.followStrokeAngle })}
+                                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushDynamics.followStrokeAngle ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                    >
+                                      Arah Goresan (Direction)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={brushDynamics.pressureSize}
+                                      onClick={() => updateBrushDynamics({ pressureSize: !brushDynamics.pressureSize })}
+                                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushDynamics.pressureSize ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                    >
+                                      Pen Pressure → Size
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={brushDynamics.pressureOpacity}
+                                      onClick={() => updateBrushDynamics({ pressureOpacity: !brushDynamics.pressureOpacity })}
+                                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushDynamics.pressureOpacity ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                    >
+                                      Pen Pressure → Opacity
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {brushSettingsTab === 'scatter' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 border-t border-white/10 pt-2">
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Scatter</span>
+                                    <input type="range" min={0} max={400} step={5} value={brushDynamics.scatter} onChange={e => updateBrushDynamics({ scatter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.scatter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Count</span>
+                                    <input type="range" min={1} max={6} step={1} value={brushDynamics.scatterCount} onChange={e => updateBrushDynamics({ scatterCount: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.scatterCount}×</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Hue Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.hueJitter} onChange={e => updateBrushDynamics({ hueJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.hueJitter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Sat Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.saturationJitter} onChange={e => updateBrushDynamics({ saturationJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.saturationJitter}%</span>
+                                  </label>
+                                  <label className="flex items-center gap-3 text-xs text-slate-300">
+                                    <span className="w-24 shrink-0">Bright Jitter</span>
+                                    <input type="range" min={0} max={100} step={1} value={brushDynamics.brightnessJitter} onChange={e => updateBrushDynamics({ brightnessJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                    <span className="w-10 text-right font-mono-num">{brushDynamics.brightnessJitter}%</span>
+                                  </label>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      aria-pressed={brushDynamics.wetEdges}
+                                      onClick={() => updateBrushDynamics({ wetEdges: !brushDynamics.wetEdges })}
+                                      className={`h-8 px-3 rounded-lg border text-[11px] font-semibold ${brushDynamics.wetEdges ? 'bg-violet-500/25 border-violet-400 text-violet-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                    >
+                                      Wet Edges
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
                           {activeTool === 'fill' && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">

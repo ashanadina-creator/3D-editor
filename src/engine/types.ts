@@ -51,7 +51,7 @@ export interface MeshData {
 
 export type EdgeKey = string; // canonical `${minVertId}:${maxVertId}`
 
-export type SelectionMode = 'object' | 'vertex' | 'edge' | 'face' | 'bone';
+export type SelectionMode = 'object' | 'group' | 'vertex' | 'edge' | 'face' | 'bone';
 export type SelectionToolMode = 'single' | 'rectangle' | 'brush' | 'shortestPath' | 'cursor';
 export type CursorTrackingMode = 'mouse' | 'fixed';
 export interface CursorSelectionSettings {
@@ -320,6 +320,7 @@ export interface ArmatureData {
 }
 
 export type RigSelection =
+  | { kind: 'armature'; armatureId: string }
   | { kind: 'bone'; armatureId: string; boneId: string }
   | { kind: 'ikTarget'; armatureId: string; ikId: string }
   | { kind: 'ikPole'; armatureId: string; ikId: string }

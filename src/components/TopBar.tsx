@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   Bone,
   Box,
+  Boxes,
   Save,
   FolderOpen,
   Download,
@@ -21,6 +22,7 @@ import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
 interface TopBarProps {
   selectionMode: SelectionMode;
   boneModeActive?: boolean;
+  groupModeActive?: boolean;
   emptyModeActive?: boolean;
   shadingMode: ShadingMode;
   gizmoOrientation: GizmoOrientation;
@@ -58,6 +60,7 @@ const EMPTY_MODES: { id: SelectionMode; label: string; icon: React.ReactNode }[]
 export const TopBar: React.FC<TopBarProps> = ({
   selectionMode,
   boneModeActive = false,
+  groupModeActive = false,
   emptyModeActive = false,
   shadingMode,
   gizmoOrientation,
@@ -128,14 +131,25 @@ export const TopBar: React.FC<TopBarProps> = ({
         aria-label="Selection Mode"
         className="flex items-center bg-[#111318] p-1 rounded-xl border border-white/10 gap-0.5 shrink-0"
       >
-        {(boneModeActive || selectionMode === 'bone'
-          ? BONE_MODES
-          : emptyModeActive
-          ? EMPTY_MODES
-          : MODES
-        ).map((m) => {
+        {(() => {
+          const baseModes =
+            boneModeActive || selectionMode === 'bone'
+              ? BONE_MODES
+              : emptyModeActive
+              ? EMPTY_MODES
+              : MODES;
+          if (groupModeActive || selectionMode === 'group') {
+            return [
+              baseModes[0],
+              { id: 'group' as SelectionMode, label: 'Group', icon: <Boxes className="w-4 h-4" /> },
+              ...baseModes.slice(1),
+            ];
+          }
+          return baseModes;
+        })().map((m) => {
           const active = selectionMode === m.id;
           const isVertex = m.id === 'vertex';
+          const isGroup = m.id === 'group';
           return (
             <button
               key={m.id}
@@ -196,7 +210,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               }}
               className={`select-none min-h-[36px] px-2.5 sm:px-3.5 rounded-lg flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 active
-                  ? 'bg-amber-500 text-slate-950'
+                  ? isGroup
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-amber-500 text-slate-950'
+                  : isGroup
+                  ? 'text-emerald-300 hover:text-emerald-100 hover:bg-emerald-500/15'
                   : 'text-slate-300 hover:text-white hover:bg-white/5'
               }`}
             >

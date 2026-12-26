@@ -139,6 +139,8 @@ interface DrawerPanelsProps {
   onToggleObjectGroupVisibility?: (groupId: string) => void;
   onToggleObjectGroupCollapsed?: (groupId: string) => void;
   onDeleteObjectGroup?: (groupId: string) => void;
+  selectedGroupId?: string | null;
+  onSelectGroup?: (groupId: string) => void;
   onAssignObjectToGroup?: (objectId: string, groupId: string | undefined) => void;
   onAssignArmatureToGroup?: (armatureId: string, groupId: string | undefined) => void;
   onToggleArmatureVisibility?: (armatureId: string) => void;
@@ -307,6 +309,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onToggleObjectGroupVisibility,
   onToggleObjectGroupCollapsed,
   onDeleteObjectGroup,
+  selectedGroupId,
+  onSelectGroup,
   onAssignObjectToGroup,
   onAssignArmatureToGroup,
   onToggleArmatureVisibility,
@@ -1847,9 +1851,11 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             armatures={armatures}
             activeObjectId={activeObject?.id}
             selectedObjectIds={selectedObjectIds}
+            selectedGroupId={selectedGroupId}
             activeArmatureId={activeArmatureId}
             addonsState={addonsState}
             onSelectObject={onSelectObject}
+            onSelectGroup={onSelectGroup}
             onUpdateObject={onUpdateObject}
             onDeleteObject={onDeleteObject}
             onSelectArmature={onSelectArmature}

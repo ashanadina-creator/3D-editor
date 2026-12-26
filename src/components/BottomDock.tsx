@@ -185,6 +185,8 @@ interface BottomDockProps {
   onToggleObjectGroupVisibility?: (groupId: string) => void;
   onToggleObjectGroupCollapsed?: (groupId: string) => void;
   onDeleteObjectGroup?: (groupId: string) => void;
+  selectedGroupId?: string | null;
+  onSelectGroup?: (groupId: string) => void;
   onAssignObjectToGroup?: (objectId: string, groupId: string | undefined) => void;
   onAssignArmatureToGroup?: (armatureId: string, groupId: string | undefined) => void;
   onChangeTransformMode: (m: TransformMode) => void;
@@ -347,6 +349,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleObjectGroupVisibility,
   onToggleObjectGroupCollapsed,
   onDeleteObjectGroup,
+  selectedGroupId,
+  onSelectGroup,
   onAssignObjectToGroup,
   onAssignArmatureToGroup,
   onChangeTransformMode,
@@ -1178,7 +1182,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </button>
               </div>
             </div>
-            {selectionMode !== 'object' && selectionMode !== 'bone' && renderProportionalEditingCard()}
+            {selectionMode !== 'object' && selectionMode !== 'group' && selectionMode !== 'bone' && renderProportionalEditingCard()}
           </div>
         </div>
       )}
@@ -1891,10 +1895,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   armatures={armatures}
                   activeObjectId={activeObjectId}
                   selectedObjectIds={selectedObjectIds}
+                  selectedGroupId={selectedGroupId}
                   activeArmatureId={activeArmatureId}
                   addonsState={addonsState}
                   compact
                   onSelectObject={onSelectObject}
+                  onSelectGroup={onSelectGroup}
                   onUpdateObject={onUpdateObject}
                   onDeleteObject={onDeleteObjectById}
                   onSelectArmature={onSelectArmature}
@@ -1979,7 +1985,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             ] as const
           ).map((tool) => {
             if (
-              selectionMode === 'object' &&
+              (selectionMode === 'object' || selectionMode === 'group') &&
               (tool.id === 'extrude' || tool.id === 'smear')
             ) {
               return null;
@@ -2138,7 +2144,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
               </button>
             </>
-          ) : selectionMode !== 'object' ? (
+          ) : selectionMode !== 'object' && selectionMode !== 'group' ? (
             <>
               <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
 

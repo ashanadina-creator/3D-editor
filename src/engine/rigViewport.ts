@@ -59,17 +59,22 @@ export function syncRigGroupVisuals(
   rigSelection: RigSelection,
   rigMode: boolean,
   evaluatedCache?: Map<string, EvaluatedArmature>,
-  options?: { useRestPose?: boolean; highlightExtrudeTail?: boolean }
+  options?: { useRestPose?: boolean; highlightExtrudeTail?: boolean; selectedGroupId?: string | null; wholeGroupOutline?: boolean }
 ): { pickables: RigPickableEntry[]; evaluatedById: Map<string, EvaluatedArmature> } {
   disposeThreeGroup(rigGroup);
   const pickables: RigPickableEntry[] = [];
   const evaluatedById = new Map<string, EvaluatedArmature>();
   const useRestPose = Boolean(options?.useRestPose);
   const highlightExtrudeTail = Boolean(options?.highlightExtrudeTail);
+  const selectedGroupId = options?.selectedGroupId ?? null;
+  const wholeGroupOutline = Boolean(options?.wholeGroupOutline);
 
   for (const arm of armatures) {
     if (!arm.visible || arm.bones.length === 0) continue;
     const isActiveArm = arm.id === activeArmatureId;
+    const isArmSelectedWhole =
+      rigSelection?.kind === 'armature' && rigSelection.armatureId === arm.id;
+    const isArmInSelectedGroup = Boolean(selectedGroupId && arm.groupId === selectedGroupId);
     const evalArm = evaluatedCache?.get(arm.id) ?? evaluateArmaturePose(arm);
     evaluatedById.set(arm.id, evalArm);
 
@@ -93,21 +98,27 @@ export function syncRigGroupVisuals(
     armGroup.userData.armatureId = arm.id;
 
     for (const eb of evalArm.orderedBones) {
-      const isSelected =
+      const isBoneSelected =
         rigSelection?.kind === 'bone' &&
         rigSelection.armatureId === arm.id &&
         rigSelection.boneId === eb.bone.id;
+      const isSelected = isBoneSelected || isArmSelectedWhole;
+      const isGroupHighlighted = isArmInSelectedGroup && !isSelected && (wholeGroupOutline || !isActiveArm);
       const isIkDriven = ikDrivenSet.has(eb.bone.id);
 
-      const boneColor = isSelected
+      const boneColor = isArmInSelectedGroup && wholeGroupOutline && !isBoneSelected
+        ? 0x22c55e
+        : isSelected
         ? 0xf59e0b
+        : isGroupHighlighted
+        ? 0x22c55e
         : isIkDriven
         ? 0x34d399
         : isActiveArm
         ? 0x60a5fa
         : 0x64748b;
 
-      const opacity = isSelected ? 0.95 : rigMode ? 0.78 : 0.45;
+      const opacity = isSelected || (isArmInSelectedGroup && wholeGroupOutline) ? 0.95 : rigMode ? 0.78 : 0.45;
       _dir.subVectors(eb.tail, eb.head);
       const len = Math.max(0.02, _dir.length());
       _dir.multiplyScalar(1 / len);
@@ -116,8 +127,14 @@ export function syncRigGroupVisuals(
         color: boneColor,
         roughness: 0.35,
         metalness: 0.15,
-        emissive: isSelected ? 0x7c4300 : isIkDriven ? 0x064e3b : 0x0c2747,
-        emissiveIntensity: isSelected ? 0.65 : 0.35,
+        emissive: isArmInSelectedGroup && wholeGroupOutline && !isBoneSelected
+          ? 0x14532d
+          : isSelected
+          ? 0x7c4300
+          : isIkDriven || isGroupHighlighted
+          ? 0x064e3b
+          : 0x0c2747,
+        emissiveIntensity: isSelected || (isArmInSelectedGroup && wholeGroupOutline) ? 0.65 : 0.35,
         transparent: true,
         opacity,
         depthTest,
@@ -139,12 +156,17 @@ export function syncRigGroupVisuals(
 
       // Clean wireframe outline on selected / active bones for Blender-like crispness
       const edgeGeo = new THREE.EdgesGeometry(boneMesh.geometry);
+      const edgeColor = isArmInSelectedGroup && (wholeGroupOutline || isGroupHighlighted) && !isBoneSelected
+        ? 0x4ade80
+        : isSelected
+        ? 0xfef3c7
+        : 0xe2e8f0;
       const edgeLine = new THREE.LineSegments(
         edgeGeo,
         new THREE.LineBasicMaterial({
-          color: isSelected ? 0xfef3c7 : 0xe2e8f0,
+          color: edgeColor,
           transparent: true,
-          opacity: isSelected ? 1.0 : 0.5,
+          opacity: isSelected || isArmInSelectedGroup ? 1.0 : 0.5,
           depthTest,
         })
       );
@@ -158,7 +180,11 @@ export function syncRigGroupVisuals(
       const jointMesh = new THREE.Mesh(
         sharedJointGeo.clone(),
         new THREE.MeshBasicMaterial({
-          color: isSelected ? 0xfde68a : 0xf1f5f9,
+          color: isArmInSelectedGroup && wholeGroupOutline && !isBoneSelected
+            ? 0x86efac
+            : isSelected
+            ? 0xfde68a
+            : 0xf1f5f9,
           depthTest,
           transparent: true,
           opacity: rigMode ? 0.95 : 0.6,
