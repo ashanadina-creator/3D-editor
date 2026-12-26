@@ -158,12 +158,45 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const touchDrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const strokeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localStorageSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLocalStorageRef = useRef<{ key: string; snapshot: typeof layers } | null>(null);
+  const pendingAsyncSaveRef = useRef(false);
+  const openTabsRef = useRef(openTabs);
+  openTabsRef.current = openTabs;
   const saveSeqRef = useRef(0);
   const isLayerDirtyRef = useRef(false);
   const lastCommittedDataUrlRef = useRef<string | null>(null);
   const layerRevMapRef = useRef<Map<string, number>>(new Map());
   const dataUrlRevCacheRef = useRef<Map<string, { url: string; rev: number }>>(new Map());
   const saveActiveLayerRef = useRef<(immediate?: boolean) => void>(() => {});
+  const finishBufferedStrokeRef = useRef<() => void>(() => {});
+  const flushLocalStorageSave = () => {
+    if (localStorageSaveTimerRef.current) {
+      clearTimeout(localStorageSaveTimerRef.current);
+      localStorageSaveTimerRef.current = null;
+    }
+    const pending = pendingLocalStorageRef.current;
+    pendingLocalStorageRef.current = null;
+    if (!pending) return;
+    try {
+      localStorage.setItem(pending.key, JSON.stringify(pending.snapshot));
+    } catch {
+      // Remove any older stale snapshot if storage quota is exceeded so IndexedDB remains authoritative.
+      try {
+        localStorage.removeItem(pending.key);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+  const flushPendingLayerSave = () => {
+    if (drawingRef.current.active) {
+      finishBufferedStrokeRef.current();
+    }
+    if (isLayerDirtyRef.current || strokeSaveTimerRef.current !== null || pendingAsyncSaveRef.current) {
+      saveActiveLayerRef.current(true);
+    }
+    flushLocalStorageSave();
+  };
   const spacePressedRef = useRef(false);
   const panRef = useRef<{ active: boolean; pointerId: number; lastX: number; lastY: number }>({
     active: false, pointerId: -1, lastX: 0, lastY: 0,
@@ -240,7 +273,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       let changed = false;
       const next = [...current];
       existing.forEach(object => {
-        const id = 'image-' + object.id;
+        const linkedNode = getSurfaceColorImageNode(object);
+        const linkedId = linkedNode?.imageBlockId;
+        if (linkedId && next.some(block => block.id === linkedId)) {
+          return;
+        }
+        const id = linkedId || ('image-' + object.id);
         const byId = next.findIndex(block => block.id === id);
         if (byId >= 0) {
           if (next[byId].dataUrl !== object.textureDataUrl) {
@@ -278,7 +316,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         return;
       }
       if (event.key === 'Escape') {
-        if (isLayerDirtyRef.current) saveActiveLayerRef.current(true);
+        flushPendingLayerSave();
+        skipNextActiveCanvasRenderRef.current = null;
         setEditorOpen(false);
       }
     };
@@ -305,9 +344,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       if (raw) stored = JSON.parse(raw);
     } catch { stored = []; }
     const valid = stored.length > 0 && stored.every(item => typeof item.id === 'string' && typeof item.dataUrl === 'string');
-    return fallbackUrl
-      ? (valid ? stored : [{ id: 'base', name: 'Base', dataUrl: fallbackUrl, visible: true, opacity: 1 }])
-      : (valid ? stored : []);
+    if (fallbackUrl) {
+      // Single-layer textures stored in IndexedDB/materialNodes are always newer than quota-limited localStorage.
+      if (!valid || (stored.length === 1 && stored[0].dataUrl !== fallbackUrl)) {
+        return [{ id: 'base', name: 'Base', dataUrl: fallbackUrl, visible: true, opacity: 1 }];
+      }
+      return stored;
+    }
+    return valid ? stored : [];
   };
 
   const getLinkedBlockInfo = (obj: SceneObject | undefined) => {
@@ -339,21 +383,36 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const lastInitLinkedRef = useRef<{ objectId: string | null; blockId: string | null }>({ objectId: null, blockId: null });
 
   useEffect(() => {
-    if (!activeObject) return;
+    if (!activeObject || !editorOpen) return;
     const info = getLinkedBlockInfo(activeObject);
-    if (info.blockId && info.dataUrl) {
-      const initialLayers = loadLayersFromStorage(info.blockId, info.dataUrl, activeObject.id);
-      const initialSelected = initialLayers[0]?.id ?? '';
-      setOpenTabs(current => {
-        const existing = current.find(tab => tab.id === info.blockId);
-        if (existing) return current;
-        return [...current, { id: info.blockId!, name: info.name, layers: initialLayers, selectedLayerId: initialSelected }];
-      });
-      setLayers(initialLayers);
-      setLayersObjectId(info.blockId);
-      setSelectedLayerId(initialSelected);
-      setSelectedImageBlockId(info.blockId);
-      lastInitLinkedRef.current = { objectId: activeObject.id, blockId: info.blockId };
+    if (info.blockId) {
+      // Prefer live in-memory tab layers so closing/reopening never overwrites fresh strokes with stale localStorage.
+      const existingTab = openTabsRef.current.find(tab => tab.id === info.blockId && tab.layers.length > 0);
+      if (existingTab) {
+        if (selectedImageBlockId !== existingTab.id || layersObjectId !== existingTab.id) {
+          setLayers(existingTab.layers);
+          setLayersObjectId(existingTab.id);
+          setSelectedLayerId(existingTab.selectedLayerId || existingTab.layers[0]?.id || 'base');
+          setSelectedImageBlockId(existingTab.id);
+        }
+        lastInitLinkedRef.current = { objectId: activeObject.id, blockId: info.blockId };
+      } else {
+        const blockUrl = imageBlocks.find(b => b.id === info.blockId)?.dataUrl || info.dataUrl;
+        if (blockUrl) {
+          const initialLayers = loadLayersFromStorage(info.blockId, blockUrl, activeObject.id);
+          const initialSelected = initialLayers[0]?.id ?? '';
+          setOpenTabs(current => {
+            const existing = current.find(tab => tab.id === info.blockId);
+            if (existing) return current;
+            return [...current, { id: info.blockId!, name: info.name, layers: initialLayers, selectedLayerId: initialSelected }];
+          });
+          setLayers(initialLayers);
+          setLayersObjectId(info.blockId);
+          setSelectedLayerId(initialSelected);
+          setSelectedImageBlockId(info.blockId);
+          lastInitLinkedRef.current = { objectId: activeObject.id, blockId: info.blockId };
+        }
+      }
     } else {
       // Keep any other datablock tabs the user explicitly opened; otherwise clear workspace.
       lastInitLinkedRef.current = { objectId: activeObject.id, blockId: null };
@@ -381,12 +440,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       if (current[idx].layers === snapshot && current[idx].selectedLayerId === selectedLayerId) return current;
       return current.map((tab, i) => i === idx ? { ...tab, layers: snapshot, selectedLayerId } : tab);
     });
+    pendingLocalStorageRef.current = { key, snapshot };
     if (localStorageSaveTimerRef.current) clearTimeout(localStorageSaveTimerRef.current);
     localStorageSaveTimerRef.current = setTimeout(() => {
       localStorageSaveTimerRef.current = null;
       if (drawingRef.current.active) return;
-      try { localStorage.setItem(key, JSON.stringify(snapshot)); } catch { /* storage quota */ }
-    }, 1000);
+      flushLocalStorageSave();
+    }, 350);
     return () => {
       if (localStorageSaveTimerRef.current) {
         clearTimeout(localStorageSaveTimerRef.current);
@@ -423,13 +483,17 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     setSelectedLayerId(firstLayerId);
   }, [activeObject?.id, activeObject?.materialNodes, imageBlocks]);
   useEffect(() => {
+    if (!editorOpen) {
+      skipNextActiveCanvasRenderRef.current = null;
+      return;
+    }
+    const canvas = paintCanvasRef.current;
+    if (!canvas) return;
     if (skipNextActiveCanvasRenderRef.current && skipNextActiveCanvasRenderRef.current === selectedLayerId) {
       skipNextActiveCanvasRenderRef.current = null;
       return;
     }
     skipNextActiveCanvasRenderRef.current = null;
-    const canvas = paintCanvasRef.current;
-    if (!canvas) return;
     const ctx = canvas.getContext('2d'); if (!ctx) return;
     const renderVersion = ++canvasRenderVersionRef.current;
     canvasReadyRef.current = false;
@@ -513,7 +577,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [surroundingLayerSignature, selectedLayerIndex, selectedLayerId, editorOpen]);
 
   const switchToTab = (tabId: string, newTab?: { id: string; name: string; layers: typeof layers; selectedLayerId: string }) => {
-    if (isLayerDirtyRef.current) saveActiveLayer(true);
+    flushPendingLayerSave();
     const outgoingId = selectedImageBlockId;
     if (outgoingId && outgoingId !== tabId) {
       setOpenTabs(current => current.map(tab => tab.id === outgoingId ? { ...tab, layers, selectedLayerId } : tab));
@@ -538,8 +602,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const closeTab = (tabId: string) => {
-    if (tabId === selectedImageBlockId && isLayerDirtyRef.current) {
-      saveActiveLayer(true);
+    if (tabId === selectedImageBlockId) {
+      flushPendingLayerSave();
     }
     const remaining = openTabs.filter(tab => tab.id !== tabId);
     setOpenTabs(remaining);
@@ -566,7 +630,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const createNewImageDatablock = (customDataUrl?: string, customName?: string) => {
     if (!activeObject) return;
-    if (isLayerDirtyRef.current) saveActiveLayer(true);
+    flushPendingLayerSave();
     let dataUrl = customDataUrl;
     if (!dataUrl) {
       const canvas = document.createElement('canvas');
@@ -668,14 +732,28 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     setActiveTool('brush');
   };
 
-  const applySavedDataUrl = (objectId: string, layerId: string, blockId: string, dataUrl: string, objectName: string) => {
+  const applySavedDataUrl = (objectId: string, layerId: string, blockId: string, dataUrl: string, objectName: string, syncLocalStorage = false) => {
     lastCommittedDataUrlRef.current = dataUrl;
-    skipNextActiveCanvasRenderRef.current = layerId;
+    if (paintCanvasRef.current && editorOpen) {
+      skipNextActiveCanvasRenderRef.current = layerId;
+    } else {
+      skipNextActiveCanvasRenderRef.current = null;
+    }
+    const nextLayers = layers.map(item => item.id === layerId ? { ...item, dataUrl } : item);
+    if (nextLayers.length > 0) {
+      openTabsRef.current = openTabsRef.current.map(tab =>
+        tab.id === blockId ? { ...tab, layers: nextLayers, selectedLayerId: layerId } : tab
+      );
+    }
     setLayers(current => {
-      const next = current.map(item => item.id === layerId ? { ...item, dataUrl } : item);
-      setOpenTabs(tabs => tabs.map(tab => tab.id === blockId ? { ...tab, layers: next, selectedLayerId: layerId } : tab));
-      return next;
+      const updated = current.map(item => item.id === layerId ? { ...item, dataUrl } : item);
+      setOpenTabs(tabs => tabs.map(tab => tab.id === blockId ? { ...tab, layers: updated, selectedLayerId: layerId } : tab));
+      return updated;
     });
+    if (syncLocalStorage && nextLayers.length > 0) {
+      pendingLocalStorageRef.current = { key: 'uv-editor-layers-' + blockId, snapshot: nextLayers };
+      flushLocalStorageSave();
+    }
     setImageBlocks(current => {
       const existing = current.find(block => block.id === blockId);
       const record = { id: blockId, name: existing?.name || objectName + ' Image', dataUrl, width: 1024, height: 1024 };
@@ -706,25 +784,40 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const blockId = selectedImageBlockId || 'image-' + objectId;
     if (immediate || typeof canvas.toBlob !== 'function') {
       isLayerDirtyRef.current = false;
+      pendingAsyncSaveRef.current = false;
       const dataUrl = canvas.toDataURL('image/png');
-      applySavedDataUrl(objectId, layerId, blockId, dataUrl, objectName);
+      applySavedDataUrl(objectId, layerId, blockId, dataUrl, objectName, immediate);
       return;
     }
     if (drawingRef.current.active) return;
     isLayerDirtyRef.current = false;
+    pendingAsyncSaveRef.current = true;
     canvas.toBlob((blob) => {
       if (!blob || seq !== saveSeqRef.current || drawingRef.current.active) {
-        if (seq === saveSeqRef.current) isLayerDirtyRef.current = true;
+        if (seq === saveSeqRef.current) {
+          pendingAsyncSaveRef.current = false;
+          isLayerDirtyRef.current = true;
+        }
         return;
       }
       const reader = new FileReader();
       reader.onloadend = () => {
         if (seq !== saveSeqRef.current || drawingRef.current.active) {
-          if (seq === saveSeqRef.current) isLayerDirtyRef.current = true;
+          if (seq === saveSeqRef.current) {
+            pendingAsyncSaveRef.current = false;
+            isLayerDirtyRef.current = true;
+          }
           return;
         }
+        pendingAsyncSaveRef.current = false;
         if (typeof reader.result === 'string') {
-          applySavedDataUrl(objectId, layerId, blockId, reader.result, objectName);
+          applySavedDataUrl(objectId, layerId, blockId, reader.result, objectName, false);
+        }
+      };
+      reader.onerror = () => {
+        if (seq === saveSeqRef.current) {
+          pendingAsyncSaveRef.current = false;
+          isLayerDirtyRef.current = true;
         }
       };
       reader.readAsDataURL(blob);
@@ -733,16 +826,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   saveActiveLayerRef.current = saveActiveLayer;
 
   useEffect(() => {
-    if (!editorOpen && isLayerDirtyRef.current) {
-      saveActiveLayerRef.current(true);
+    if (!editorOpen) {
+      flushPendingLayerSave();
+      skipNextActiveCanvasRenderRef.current = null;
     }
   }, [editorOpen]);
 
   useEffect(() => () => {
     if (touchDrawTimerRef.current) clearTimeout(touchDrawTimerRef.current);
-    if (strokeSaveTimerRef.current) clearTimeout(strokeSaveTimerRef.current);
-    if (localStorageSaveTimerRef.current) clearTimeout(localStorageSaveTimerRef.current);
-    if (isLayerDirtyRef.current) saveActiveLayerRef.current(true);
+    if (strokeSaveTimerRef.current) {
+      clearTimeout(strokeSaveTimerRef.current);
+      strokeSaveTimerRef.current = null;
+    }
+    flushPendingLayerSave();
   }, []);
 
   // Draw UV wireframe overlay on separate non-exported canvas
@@ -914,6 +1010,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       clearTimeout(localStorageSaveTimerRef.current);
       localStorageSaveTimerRef.current = null;
     }
+    pendingAsyncSaveRef.current = false;
     saveSeqRef.current++;
   };
 
@@ -1468,6 +1565,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     isLayerDirtyRef.current = true;
     scheduleActiveLayerSave();
   };
+  finishBufferedStrokeRef.current = finishBufferedStroke;
 
   const scheduleActiveLayerSave = () => {
     if (strokeSaveTimerRef.current) clearTimeout(strokeSaveTimerRef.current);
@@ -1475,7 +1573,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       strokeSaveTimerRef.current = null;
       if (drawingRef.current.active) return;
       saveActiveLayerRef.current(false);
-    }, 700);
+    }, 300);
   };
 
   const sampleCanvasColor = (pt: { x: number; y: number }): string | null => {
@@ -2101,7 +2199,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <Grid className="w-4 h-4" /><span className="hidden sm:inline">UV Lines</span>
               </button>
               <button type="button" onClick={() => {
-                  if (isLayerDirtyRef.current) saveActiveLayer(true);
+                  flushPendingLayerSave();
                   const activeBlock = selectedImageBlockId ? imageBlocks.find(b => b.id === selectedImageBlockId) : undefined;
                   if (activeBlock && !isBlockLinkedToActiveObject(activeBlock.id)) {
                     const a = document.createElement('a');
@@ -2116,7 +2214,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <Download className="w-4 h-4 text-emerald-400" /><span className="hidden sm:inline">Export PNG</span>
               </button>
               <button type="button" onClick={() => {
-                  if (isLayerDirtyRef.current) saveActiveLayer(true);
+                  flushPendingLayerSave();
+                  skipNextActiveCanvasRenderRef.current = null;
                   setEditorOpen(false);
                 }} aria-label="Tutup UV Editor"
                 className="w-9 h-9 rounded-lg bg-white/5 hover:bg-red-500/20 border border-white/10 text-slate-300 flex items-center justify-center">

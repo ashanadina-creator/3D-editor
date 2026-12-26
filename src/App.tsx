@@ -173,7 +173,7 @@ import {
   createPieSession,
   resolvePieHingeForRotation,
 } from './engine/pieTool';
-import { createDefaultMaterialGraph } from './engine/materialGraph';
+import { createDefaultMaterialGraph, createTexturedMaterialGraph } from './engine/materialGraph';
 import { evaluateShapeKeys } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import {
@@ -4551,19 +4551,42 @@ export default function App() {
       const next = objects.map((o) => {
         if (o.id !== objectId) return o;
         const { mesh: unwrapped } = autoUnwrapMesh(o.mesh);
-        const baseGraph =
-          o.materialNodes && o.materialNodes.length > 0
-            ? {
-                materialNodes: [...o.materialNodes],
-                materialLinks: [...(o.materialLinks ?? [])],
-              }
-            : createDefaultMaterialGraph(o.color);
-        let nodes = baseGraph.materialNodes;
-        let links = baseGraph.materialLinks;
+        const existingNodes = o.materialNodes ?? [];
+        const existingLinks = o.materialLinks ?? [];
+        const hasOnlyDefaultGraph =
+          existingNodes.length === 0 ||
+          existingNodes.every(
+            (n) => n.type === 'solidColor' || n.type === 'principled' || n.type === 'output'
+          );
+        const existingPrincipled = existingNodes.find((n) => n.type === 'principled');
+
+        if (hasOnlyDefaultGraph) {
+          const textured = createTexturedMaterialGraph({
+            imageBlockId: block.id,
+            imageName: block.name || 'Image Texture',
+            imageDataUrl: block.dataUrl,
+            roughness: existingPrincipled?.roughness ?? 0.5,
+            metallic: existingPrincipled?.metallic ?? 0,
+            specular: existingPrincipled?.specular ?? 0.5,
+            projection: 'uv',
+          });
+          return {
+            ...o,
+            mesh: unwrapped,
+            textureDataUrl: block.dataUrl,
+            materialNodes: textured.materialNodes,
+            materialLinks: textured.materialLinks,
+          };
+        }
+
+        const stamp = Date.now();
+        let nodes = [...existingNodes];
+        let links = [...existingLinks];
+
         let outputNode = nodes.find((n) => n.type === 'output');
         if (!outputNode) {
           outputNode = { id: 'material-output', type: 'output', name: 'Material Output' };
-          nodes = [...nodes, outputNode];
+          nodes.push(outputNode);
         }
         let principledNode = nodes.find((n) => n.type === 'principled');
         if (!principledNode) {
@@ -4575,8 +4598,80 @@ export default function App() {
             metallic: 0,
             specular: 0.5,
           };
-          nodes = [...nodes, principledNode];
+          nodes.push(principledNode);
         }
+        let coordNode = nodes.find((n) => n.type === 'textureCoordinate');
+        if (!coordNode) {
+          coordNode = {
+            id: `material-tex-coord-${stamp}`,
+            type: 'textureCoordinate',
+            name: 'Texture Coordinate',
+          };
+          nodes.push(coordNode);
+        }
+        let mappingNode = nodes.find((n) => n.type === 'mapping');
+        if (!mappingNode) {
+          mappingNode = {
+            id: `material-mapping-${stamp}`,
+            type: 'mapping',
+            name: 'Mapping',
+            mappingType: 'point',
+            location: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+          };
+          nodes.push(mappingNode);
+        }
+
+        const imgNodeId = `material-image-${stamp}`;
+        const imgNode: NonNullable<SceneObject['materialNodes']>[number] = {
+          id: imgNodeId,
+          type: 'imageTexture',
+          name: block.name || 'Image Texture',
+          imageBlockId: block.id,
+          imageName: block.name,
+          imageDataUrl: block.dataUrl,
+        };
+
+        // Keep exact Blender-style order: Texture Coordinate -> Mapping -> Image Texture -> ... -> Principled BSDF -> Material Output
+        const orderedIds = new Set([coordNode.id, mappingNode.id, imgNodeId, principledNode.id, outputNode.id]);
+        const middleNodes = nodes.filter((n) => !orderedIds.has(n.id));
+        nodes = [coordNode, mappingNode, imgNode, ...middleNodes, principledNode, outputNode];
+
+        const hasCoordToMap = links.some(
+          (l) => l.fromNodeId === coordNode!.id && l.toNodeId === mappingNode!.id && l.toSocket === 'vector'
+        );
+        if (!hasCoordToMap) {
+          links = [
+            ...links.filter((l) => !(l.toNodeId === mappingNode!.id && l.toSocket === 'vector')),
+            {
+              id: `link-coord-map-${stamp}`,
+              fromNodeId: coordNode.id,
+              fromSocket: 'uv',
+              toNodeId: mappingNode.id,
+              toSocket: 'vector',
+            },
+          ];
+        }
+
+        links = [
+          ...links.filter((l) => !(l.toNodeId === principledNode!.id && l.toSocket === 'baseColor')),
+          {
+            id: `link-map-img-${stamp}`,
+            fromNodeId: mappingNode.id,
+            fromSocket: 'vector',
+            toNodeId: imgNodeId,
+            toSocket: 'vector',
+          },
+          {
+            id: `link-img-bsdf-${stamp}`,
+            fromNodeId: imgNodeId,
+            fromSocket: 'color',
+            toNodeId: principledNode.id,
+            toSocket: 'baseColor',
+          },
+        ];
+
         const hasSurfaceLink = links.some(
           (l) =>
             l.fromNodeId === principledNode!.id &&
@@ -4587,7 +4682,7 @@ export default function App() {
           links = [
             ...links.filter((l) => !(l.toNodeId === outputNode!.id && l.toSocket === 'surface')),
             {
-              id: `link-bsdf-out-${Date.now()}`,
+              id: `link-bsdf-out-${stamp}`,
               fromNodeId: principledNode.id,
               fromSocket: 'bsdf',
               toNodeId: outputNode.id,
@@ -4595,29 +4690,7 @@ export default function App() {
             },
           ];
         }
-        const stamp = Date.now();
-        const imgNodeId = `material-image-${stamp}`;
-        const imgNode: NonNullable<SceneObject['materialNodes']>[number] = {
-          id: imgNodeId,
-          type: 'imageTexture',
-          name: block.name || 'Image Texture',
-          imageBlockId: block.id,
-          imageName: block.name,
-          imageDataUrl: block.dataUrl,
-        };
-        nodes = [...nodes, imgNode];
-        links = [
-          ...links.filter(
-            (l) => !(l.toNodeId === principledNode!.id && l.toSocket === 'baseColor')
-          ),
-          {
-            id: `link-img-bsdf-${stamp}`,
-            fromNodeId: imgNodeId,
-            fromSocket: 'color',
-            toNodeId: principledNode.id,
-            toSocket: 'baseColor',
-          },
-        ];
+
         return {
           ...o,
           mesh: unwrapped,
@@ -4627,7 +4700,7 @@ export default function App() {
         };
       });
       pushHistory(next);
-      showToast(`Image "${block.name}" terhubung ke Principled BSDF & Auto Unwrap selesai`);
+      showToast(`Image "${block.name}" terhubung: Texture Coordinate → Mapping → Image Texture → Principled BSDF → Material Output`);
     },
     [objects, pushHistory, showToast]
   );
