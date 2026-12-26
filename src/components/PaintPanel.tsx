@@ -291,6 +291,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const moveDragRef = useRef<{pointerId:number;startX:number;startY:number;dx:number;dy:number;source:HTMLCanvasElement;cutout:HTMLCanvasElement;hasSelection:boolean}|null>(null);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
+  const polygonLastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const polygonConfirmedRef = useRef(false);
   const [warpPoints, setWarpPoints] = useState<{x:number;y:number}[]>(Array.from({length:25},(_,i)=>({x:(i%5)*256,y:Math.floor(i/5)*256})));
   const [warpBounds, setWarpBounds] = useState({ x: 0, y: 0, width: 1024, height: 1024 });
   const [warpSourceUrl, setWarpSourceUrl] = useState<string | null>(null);
@@ -2195,8 +2197,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (activeTool === 'select') {
       const pt = getCanvasPoint(e);
       if (selectionMode === 'polygon') {
+        // Once confirmed, the next canvas tap clears the polygon selection.
+        if (polygonConfirmedRef.current) {
+          polygonConfirmedRef.current = false;
+          polygonLastTapRef.current = null;
+          selectionDraftRef.current = [];
+          setSelection([]);
+          return;
+        }
         const points = selectionDraftRef.current;
-        if (points.length >= 3 && Math.hypot(points[0].x - pt.x, points[0].y - pt.y) < 32) {
+        const now = Date.now();
+        const previousTap = polygonLastTapRef.current;
+        const isDoubleTap = points.length >= 3 && previousTap !== null &&
+          now - previousTap.time <= 350 &&
+          Math.hypot(previousTap.x - pt.x, previousTap.y - pt.y) <= 28;
+        if (isDoubleTap) {
+          polygonConfirmedRef.current = true;
+          polygonLastTapRef.current = null;
           selectionDraftRef.current = [];
           setSelection([...points]);
           return;
@@ -2204,7 +2221,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const next = [...points, pt];
         selectionDraftRef.current = next;
         setSelection(next);
+        polygonLastTapRef.current = { time: now, x: pt.x, y: pt.y };
       } else {
+        polygonConfirmedRef.current = false;
+        polygonLastTapRef.current = null;
         selectionDraftRef.current = [pt];
         setSelection([pt]);
       }
@@ -3265,7 +3285,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           </div>}
                           {activeTool === 'picker' && <p className="text-xs text-slate-300">Ketuk pixel pada gambar untuk mengambil warnanya sebagai warna aktif Brush dan Fill.</p>}
                           {activeTool === 'move' && <p className="text-xs text-slate-300">Seret untuk memindahkan area seleksi. Tanpa seleksi, seluruh isi layer aktif akan dipindahkan.</p>}
-                          {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>{selectionMode === 'polygon' ? 'Ketuk untuk menambah titik polygon. Ketuk titik awal untuk menutup seleksi.' : 'Gambar area bebas untuk membatasi sapuan Brush dan Eraser.'}</span><button type="button" onClick={()=>{selectionDraftRef.current=[];setSelection([]);}} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
+                          {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>{selectionMode === 'polygon' ? (polygonConfirmedRef.current ? 'Polygon terkonfirmasi. Ketuk canvas sekali lagi untuk deselect.' : 'Ketuk untuk menambah titik. Double tap untuk confirm polygon.') : 'Gambar area bebas untuk membatasi sapuan Brush dan Eraser.'}</span><button type="button" onClick={()=>{selectionDraftRef.current=[];polygonLastTapRef.current=null;polygonConfirmedRef.current=false;setSelection([]);}} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
                           {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
                           {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;const blankUrl=c.toDataURL('image/png');eraserBackupDirtyRef.current=true;isLayerDirtyRef.current=false;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:blankUrl,visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>{if(layer.id!==selectedLayerId&&isLayerDirtyRef.current)saveActiveLayer(true);setSelectedLayerId(layer.id);}} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);commitLayers(layers);}} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
                           {activeTool === 'pan' && <p className="text-xs text-slate-300">Seret satu jari untuk menggeser canvas. Cubit dengan dua jari untuk zoom dan pan. Gunakan tombol Brush untuk kembali menggambar.</p>}
