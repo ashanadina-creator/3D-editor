@@ -290,6 +290,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
   };
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
+  const [showTransformControls, setShowTransformControls] = useState(false);
+  const [layerTransformBounds, setLayerTransformBounds] = useState<{x:number;y:number;width:number;height:number} | null>(null);
   const moveDragRef = useRef<{pointerId:number;startX:number;startY:number;dx:number;dy:number;source:HTMLCanvasElement;cutout:HTMLCanvasElement;hasSelection:boolean}|null>(null);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const polygonLastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
@@ -621,6 +623,42 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   }, [layers, layersObjectId, selectedImageBlockId, selectedLayerId]);
 
   const selectedLayer = layers.find(item => item.id === selectedLayerId);
+  useEffect(() => {
+    if (!showTransformControls || !selectedLayer?.visible || !selectedLayer.dataUrl) {
+      setLayerTransformBounds(null);
+      return;
+    }
+    let cancelled = false;
+    const image = new Image();
+    image.onload = () => {
+      if (cancelled) return;
+      const scan = document.createElement('canvas');
+      scan.width = scan.height = 1024;
+      const ctx = scan.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.clearRect(0, 0, 1024, 1024);
+      ctx.drawImage(image, 0, 0, 1024, 1024);
+      const pixels = ctx.getImageData(0, 0, 1024, 1024).data;
+      let minX = 1024, minY = 1024, maxX = -1, maxY = -1;
+      for (let y = 0; y < 1024; y++) {
+        for (let x = 0; x < 1024; x++) {
+          if (pixels[(y * 1024 + x) * 4 + 3] > 8) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (!cancelled) setLayerTransformBounds(maxX >= minX && maxY >= minY
+        ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+        : null);
+    };
+    image.onerror = () => { if (!cancelled) setLayerTransformBounds(null); };
+    image.src = selectedLayer.dataUrl;
+    return () => { cancelled = true; image.onload = null; image.onerror = null; };
+  }, [showTransformControls, selectedLayerId, selectedLayer?.dataUrl, selectedLayer?.visible]);
+
   // A brush stroke is already drawn directly onto the active canvas. Skip the
   // image reload caused by persisting that stroke, otherwise the canvas flashes
   // while the data URL is decoded again.
@@ -2210,8 +2248,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         const now = Date.now();
         const previousTap = polygonLastTapRef.current;
         const isDoubleTap = points.length >= 3 && previousTap !== null &&
-          now - previousTap.time <= 350 &&
-          Math.hypot(previousTap.x - pt.x, previousTap.y - pt.y) <= 28;
+          now - previousTap.time <= 420;
         if (isDoubleTap) {
           polygonConfirmedRef.current = true;
           polygonLastTapRef.current = null;
@@ -2885,6 +2922,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
                 <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-[45] w-full h-full overflow-visible">
+                  <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="none" stroke="#38bdf8" strokeWidth="2.5" />
+                  {[
+                    [layerTransformBounds.x, layerTransformBounds.y],
+                    [layerTransformBounds.x + layerTransformBounds.width / 2, layerTransformBounds.y],
+                    [layerTransformBounds.x + layerTransformBounds.width, layerTransformBounds.y],
+                    [layerTransformBounds.x, layerTransformBounds.y + layerTransformBounds.height / 2],
+                    [layerTransformBounds.x + layerTransformBounds.width, layerTransformBounds.y + layerTransformBounds.height / 2],
+                    [layerTransformBounds.x, layerTransformBounds.y + layerTransformBounds.height],
+                    [layerTransformBounds.x + layerTransformBounds.width / 2, layerTransformBounds.y + layerTransformBounds.height],
+                    [layerTransformBounds.x + layerTransformBounds.width, layerTransformBounds.y + layerTransformBounds.height],
+                  ].map(([x,y], index) => <rect key={index} x={x - 7} y={y - 7} width="14" height="14" rx="1.5" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" />)}
+                </svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
                 <canvas ref={uvOverlayRef} width={1024} height={1024}
@@ -3306,7 +3356,16 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           </div>}
                           {activeTool === 'picker' && <p className="text-xs text-slate-300">Ketuk pixel pada gambar untuk mengambil warnanya sebagai warna aktif Brush dan Fill.</p>}
                           {activeTool === 'move' && <p className="text-xs text-slate-300">Seret untuk memindahkan area seleksi. Tanpa seleksi, seluruh isi layer aktif akan dipindahkan.</p>}
-                          {activeTool === 'select' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>{selectionMode === 'polygon' ? (polygonConfirmedRef.current ? 'Polygon terkonfirmasi. Ketuk canvas sekali lagi untuk deselect.' : 'Ketuk untuk menambah titik. Double tap untuk confirm polygon.') : 'Gambar area bebas untuk membatasi sapuan Brush dan Eraser.'}</span><button type="button" onClick={()=>{selectionDraftRef.current=[];polygonLastTapRef.current=null;polygonConfirmedRef.current=false;setSelection([]);}} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button></div>}
+                          {activeTool === 'select' && <div className="flex flex-col gap-3 text-xs text-slate-300">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span>{selectionMode === 'polygon' ? (polygonConfirmedRef.current ? 'Polygon terkonfirmasi. Ketuk canvas sekali lagi untuk deselect.' : 'Ketuk untuk menambah titik. Double click untuk confirm polygon.') : 'Gambar area bebas untuk membatasi sapuan Brush dan Eraser.'}</span>
+                              <button type="button" onClick={()=>{selectionDraftRef.current=[];polygonLastTapRef.current=null;polygonConfirmedRef.current=false;setSelection([]);}} className="h-9 px-3 rounded-lg bg-white/10">Clear Selection</button>
+                            </div>
+                            <label className="inline-flex min-h-10 items-center gap-2.5 self-start rounded-lg border border-white/10 bg-white/[0.04] px-3">
+                              <input type="checkbox" checked={showTransformControls} onChange={e=>setShowTransformControls(e.target.checked)} className="h-4 w-4 accent-amber-500" />
+                              <span>Tampilkan Transform Controls</span>
+                            </label>
+                          </div>}
                           {activeTool === 'warp' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300"><span>Seret titik kontrol grid untuk mendistorsi gambar seperti mesh warp Live2D.</span><div className="flex gap-2"><button type="button" onClick={()=>setWarpPoints(Array.from({length:25},(_,i)=>({x:warpBounds.x+(i%5)*warpBounds.width/4,y:warpBounds.y+Math.floor(i/5)*warpBounds.height/4})))} className="h-9 px-3 rounded-lg bg-white/10">Reset Mesh</button><button type="button" onClick={applyWarp} className="h-9 px-3 rounded-lg bg-amber-500 text-slate-950 font-bold">Apply Warp</button></div></div>}
                           {activeTool === 'layers' && <div className="space-y-2 text-xs text-slate-300"><div className="flex items-center justify-between"><span className="font-semibold">Texture Layers</span><button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);const id='layer-'+Date.now();const c=document.createElement('canvas');c.width=1024;c.height=1024;const blankUrl=c.toDataURL('image/png');eraserBackupDirtyRef.current=true;isLayerDirtyRef.current=false;setLayers(current=>[...current,{id,name:'Layer '+current.length,dataUrl:blankUrl,visible:true,opacity:1}]);setSelectedLayerId(id);}} className="h-8 px-2.5 rounded-lg bg-sky-500 text-slate-950 font-bold flex items-center gap-1"><Plus className="w-3.5 h-3.5"/> Add Layer</button></div>{layers.slice().reverse().map(layer=><div key={layer.id} className={'flex items-center gap-2 rounded-lg p-2 border '+(selectedLayerId===layer.id?'border-amber-400 bg-amber-500/10':'border-white/10 bg-white/5')}><button type="button" onClick={()=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,visible:!item.visible}:item))} className="p-1">{layer.visible?<Eye className="w-4 h-4"/>:<EyeOff className="w-4 h-4"/>}</button><button type="button" onClick={()=>{if(layer.id!==selectedLayerId&&isLayerDirtyRef.current)saveActiveLayer(true);setSelectedLayerId(layer.id);}} className="flex-1 text-left">{layer.name}</button><input aria-label={'Opacity '+layer.name} type="range" min="0" max="1" step="0.05" value={layer.opacity} onChange={e=>setLayers(current=>current.map(item=>item.id===layer.id?{...item,opacity:Number(e.target.value)}:item))} className="w-20"/><button type="button" disabled={layers.length===1} onClick={()=>{const next=layers.filter(item=>item.id!==layer.id);setLayers(next);if(selectedLayerId===layer.id)setSelectedLayerId(next[0].id);}} className="p-1 text-red-300 disabled:opacity-30"><Trash2 className="w-4 h-4"/></button></div>)}<button type="button" onClick={()=>{if(isLayerDirtyRef.current)saveActiveLayer(true);commitLayers(layers);}} className="h-9 px-3 rounded-lg bg-emerald-500 text-slate-950 font-bold">Apply Layers to Texture</button></div>}
                           {activeTool === 'new' && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
