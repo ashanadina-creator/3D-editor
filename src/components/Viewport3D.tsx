@@ -5179,6 +5179,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                         idSet.add(member.id);
                       }
                     }
+                  } else if (
+                    p.selectionMode === 'object' &&
+                    p.selectedObjectIds &&
+                    p.selectedObjectIds.length > 1
+                  ) {
+                    for (const selId of p.selectedObjectIds) {
+                      if (selId !== obj.id) {
+                        idSet.add(selId);
+                      }
+                    }
                   }
                   return Array.from(idSet)
                     .map((descId) => p.objects.find((o) => o.id === descId))
@@ -8501,6 +8511,58 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       // Attach or detach TransformControls gizmo (Rig Pose / IK, Bone Edit, Mirror Plane, OR Mesh Edit gizmo)
       const activeObj = props.objects.find((o) => o.id === props.activeObjectId);
 
+      // Compute combined pivot center for a selected group (objects + armatures) or multi-selected objects in Object Mode.
+      const computeObjectPivotCenter = (obj: SceneObject): Vec3 => {
+        if (!isEmptyObject(obj) && obj.mesh.vertices.length > 0) {
+          let minX = Infinity, minY = Infinity, minZ = Infinity;
+          let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+          for (const v of obj.mesh.vertices) {
+            if (v.pos[0] < minX) minX = v.pos[0];
+            if (v.pos[1] < minY) minY = v.pos[1];
+            if (v.pos[2] < minZ) minZ = v.pos[2];
+            if (v.pos[0] > maxX) maxX = v.pos[0];
+            if (v.pos[1] > maxY) maxY = v.pos[1];
+            if (v.pos[2] > maxZ) maxZ = v.pos[2];
+          }
+          return [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+        }
+        return getObjectOrigin(obj);
+      };
+
+      const computeGroupOrMultiPivot = (mode: 'group' | 'multi'): Vec3 | null => {
+        let sx = 0, sy = 0, sz = 0, count = 0;
+        if (mode === 'group' && props.selectedGroupId) {
+          for (const obj of props.objects) {
+            if (!obj.visible || obj.groupId !== props.selectedGroupId) continue;
+            const p = computeObjectPivotCenter(obj);
+            sx += p[0]; sy += p[1]; sz += p[2]; count += 1;
+          }
+          for (const arm of props.armatures) {
+            if (!arm.visible || arm.groupId !== props.selectedGroupId) continue;
+            const evalArm = rt.rigEvaluatedById.get(arm.id);
+            if (!evalArm || evalArm.bonesById.size === 0) continue;
+            let bx = 0, by = 0, bz = 0, bc = 0;
+            for (const eb of evalArm.bonesById.values()) {
+              bx += eb.head.x + eb.tail.x;
+              by += eb.head.y + eb.tail.y;
+              bz += eb.head.z + eb.tail.z;
+              bc += 2;
+            }
+            if (bc > 0) {
+              sx += bx / bc; sy += by / bc; sz += bz / bc; count += 1;
+            }
+          }
+        } else if (mode === 'multi' && props.selectedObjectIds && props.selectedObjectIds.length > 1) {
+          const selSet = new Set(props.selectedObjectIds);
+          for (const obj of props.objects) {
+            if (!obj.visible || !selSet.has(obj.id)) continue;
+            const p = computeObjectPivotCenter(obj);
+            sx += p[0]; sy += p[1]; sz += p[2]; count += 1;
+          }
+        }
+        return count > 0 ? [sx / count, sy / count, sz / count] : null;
+      };
+
       const rigHandled = (() => {
         if (!props.rigMode || !props.rigSelection || rt.dragState.dragging || props.navigationOnly) {
           return false;
@@ -8583,17 +8645,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           props.transformMode !== 'smear' &&
           props.transformMode !== 'extrude'
         ) {
-          let sx = 0, sy = 0, sz = 0, cnt = 0;
-          for (const eb of evalArm.bonesById.values()) {
-            sx += eb.head.x + eb.tail.x;
-            sy += eb.head.y + eb.tail.y;
-            sz += eb.head.z + eb.tail.z;
-            cnt += 2;
-          }
-          if (cnt > 0) {
-            rt.anchor.position.set(sx / cnt, sy / cnt, sz / cnt);
+          const groupPivot =
+            props.selectionMode === 'object' && props.selectedGroupId
+              ? computeGroupOrMultiPivot('group')
+              : null;
+          if (groupPivot) {
+            rt.anchor.position.set(groupPivot[0], groupPivot[1], groupPivot[2]);
           } else {
-            rt.anchor.position.set(0, 0, 0);
+            let sx = 0, sy = 0, sz = 0, cnt = 0;
+            for (const eb of evalArm.bonesById.values()) {
+              sx += eb.head.x + eb.tail.x;
+              sy += eb.head.y + eb.tail.y;
+              sz += eb.head.z + eb.tail.z;
+              cnt += 2;
+            }
+            if (cnt > 0) {
+              rt.anchor.position.set(sx / cnt, sy / cnt, sz / cnt);
+            } else {
+              rt.anchor.position.set(0, 0, 0);
+            }
           }
           rt.anchor.rotation.set(0, 0, 0);
           rt.anchor.scale.set(1, 1, 1);
@@ -8828,8 +8898,19 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           })();
           const useCageCentroid =
             !isObjMode && Boolean(cageForGizmo) && (!mirrorEvalForGizmo || affectedForGizmo !== affected);
+          const useGroupPivot =
+            props.selectionMode === 'object' && Boolean(props.selectedGroupId);
+          const useMultiPivot =
+            props.selectionMode === 'object' &&
+            !props.selectedGroupId &&
+            (props.selectedObjectIds?.length ?? 0) > 1;
+          const sharedPivot = useGroupPivot
+            ? computeGroupOrMultiPivot('group')
+            : useMultiPivot
+            ? computeGroupOrMultiPivot('multi')
+            : null;
           const c = isObjMode
-            ? objOrigin
+            ? sharedPivot ?? objOrigin
             : useCageCentroid && cageForGizmo
             ? computeVerticesCentroid(cageForGizmo, affectedForGizmo)
             : computeVerticesCentroid(activeObj.mesh, affected);
@@ -8880,6 +8961,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const orientation = props.gizmoOrientation === 'default'
             ? props.transformMode === 'extrude'
               ? 'normal'
+              : sharedPivot
+              ? 'world'
               : isObjMode &&
                 localObjQuat &&
                 (props.transformMode === 'scale' || props.transformMode === 'rotate')

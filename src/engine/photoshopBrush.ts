@@ -27,6 +27,68 @@ export interface BrushDynamicsSettings {
   blend: GlobalCompositeOperation;
 }
 
+export type BrushTextureMode =
+  | 'multiply'
+  | 'subtract'
+  | 'darken'
+  | 'overlay'
+  | 'colorDodge'
+  | 'colorBurn'
+  | 'linearBurn'
+  | 'hardMix'
+  | 'linearHeight'
+  | 'height';
+
+export const BRUSH_TEXTURE_MODES: Array<{ id: BrushTextureMode; label: string }> = [
+  { id: 'multiply', label: 'Multiply' },
+  { id: 'subtract', label: 'Subtract' },
+  { id: 'darken', label: 'Darken' },
+  { id: 'overlay', label: 'Overlay' },
+  { id: 'colorDodge', label: 'Color Dodge' },
+  { id: 'colorBurn', label: 'Color Burn' },
+  { id: 'linearBurn', label: 'Linear Burn' },
+  { id: 'hardMix', label: 'Hard Mix' },
+  { id: 'linearHeight', label: 'Linear Height' },
+  { id: 'height', label: 'Height' },
+];
+
+export interface BrushTextureSettings {
+  enabled: boolean;
+  patternId: string;
+  mode: BrushTextureMode;
+  invert: boolean;
+  scale: number; // 20..400 (%)
+  brightness: number; // -150..150
+  contrast: number; // -50..100
+  depth: number; // 0..100 (%)
+  minimumDepth: number; // 0..100 (%) (used when textureEachTip is on)
+  depthJitter: number; // 0..100 (%) (used when textureEachTip is on)
+  textureEachTip: boolean;
+}
+
+export const DEFAULT_BRUSH_TEXTURE: BrushTextureSettings = {
+  enabled: false,
+  patternId: 'tex-paper',
+  mode: 'height',
+  invert: false,
+  scale: 100,
+  brightness: 0,
+  contrast: 0,
+  depth: 65,
+  minimumDepth: 0,
+  depthJitter: 0,
+  textureEachTip: false,
+};
+
+export interface BrushTexturePattern {
+  id: string;
+  name: string;
+  source: 'builtin' | 'custom';
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export const DEFAULT_BRUSH_DYNAMICS: BrushDynamicsSettings = {
   hardness: 85,
   flow: 100,
@@ -1027,6 +1089,437 @@ export async function saveImportedBrushTips(tips: BrushTipShape[]): Promise<void
     await new Promise<void>((resolve) => {
       const tx = db.transaction(BRUSH_STORE_NAME, 'readwrite');
       tx.objectStore(BRUSH_STORE_NAME).put(tips, BRUSH_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Photoshop Brush Texture Engine: seamless procedural patterns, 10-mode math,
+// custom image import, and IndexedDB persistence.
+// ---------------------------------------------------------------------------
+
+function hash2Periodic(ix: number, iy: number, period: number, seed: number): number {
+  const x = ((ix % period) + period) % period;
+  const y = ((iy % period) + period) % period;
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) | 0;
+  n = Math.imul(n, 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+function periodicValueNoise(u: number, v: number, freq: number, seed: number): number {
+  const x = u * freq;
+  const y = v * freq;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const n00 = hash2Periodic(x0, y0, freq, seed);
+  const n10 = hash2Periodic(x0 + 1, y0, freq, seed);
+  const n01 = hash2Periodic(x0, y0 + 1, freq, seed);
+  const n11 = hash2Periodic(x0 + 1, y0 + 1, freq, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function periodicFbm(u: number, v: number, baseFreq: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = baseFreq;
+  for (let i = 0; i < octaves; i++) {
+    sum += periodicValueNoise(u, v, freq, seed + i * 97) * amp;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2;
+  }
+  return norm > 0 ? sum / norm : 0.5;
+}
+
+let cachedBuiltinTextures: BrushTexturePattern[] | null = null;
+const textureGrayCache = new Map<string, { data: Float32Array; width: number; height: number }>();
+
+function buildGrayPattern(
+  id: string,
+  name: string,
+  dim: number,
+  sampleFn: (u: number, v: number, x: number, y: number) => number
+): BrushTexturePattern {
+  const canvas = document.createElement('canvas');
+  canvas.width = dim;
+  canvas.height = dim;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(dim, dim);
+  const d = img.data;
+  const gray = new Float32Array(dim * dim);
+  for (let y = 0; y < dim; y++) {
+    const v = y / dim;
+    for (let x = 0; x < dim; x++) {
+      const u = x / dim;
+      const val = Math.max(0, Math.min(1, sampleFn(u, v, x, y)));
+      gray[y * dim + x] = val;
+      const c = Math.round(val * 255);
+      const p = (y * dim + x) * 4;
+      d[p] = c;
+      d[p + 1] = c;
+      d[p + 2] = c;
+      d[p + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  textureGrayCache.set(id, { data: gray, width: dim, height: dim });
+  return {
+    id,
+    name,
+    source: 'builtin',
+    dataUrl: canvas.toDataURL('image/png'),
+    width: dim,
+    height: dim,
+  };
+}
+
+/** Lazily generates 8 seamless 256×256 Photoshop-style grayscale brush texture patterns. */
+export function getBuiltinBrushTextures(): BrushTexturePattern[] {
+  if (cachedBuiltinTextures) return cachedBuiltinTextures;
+  if (typeof document === 'undefined') return [];
+
+  const dim = 192;
+  const patterns: BrushTexturePattern[] = [
+    // 1. Cold-press watercolor paper (great default for Height & Linear Height)
+    buildGrayPattern('tex-paper', 'Paper', dim, (u, v) => {
+      const coarse = periodicFbm(u, v, 6, 4, 11);
+      const tooth = periodicFbm(u, v, 24, 2, 31);
+      return coarse * 0.62 + tooth * 0.38;
+    }),
+    // 2. Woven painter's canvas
+    buildGrayPattern('tex-canvas', 'Canvas', dim, (u, v) => {
+      const warp = Math.sin(u * Math.PI * 2 * 24) * 0.5 + 0.5;
+      const weft = Math.sin(v * Math.PI * 2 * 24) * 0.5 + 0.5;
+      const weave = Math.sin(u * Math.PI * 2 * 12 + v * Math.PI * 2 * 12) >= 0 ? warp * 0.8 + weft * 0.2 : weft * 0.8 + warp * 0.2;
+      const noise = periodicFbm(u, v, 10, 2, 73);
+      return weave * 0.78 + noise * 0.22;
+    }),
+    // 3. Soft billowing clouds (ideal for topographic Height)
+    buildGrayPattern('tex-clouds', 'Clouds', dim, (u, v) => {
+      return periodicFbm(u, v, 4, 5, 19);
+    }),
+    // 4. Dry charcoal tooth
+    buildGrayPattern('tex-charcoal', 'Charcoal', dim, (u, v) => {
+      const streak = periodicFbm(u * 0.5 + v * 0.5, v, 16, 3, 47);
+      const grit = periodicValueNoise(u, v, 64, 89);
+      return Math.pow(streak * 0.55 + grit * 0.45, 1.15);
+    }),
+    // 5. Fine stipple grain / noise
+    buildGrayPattern('tex-grain', 'Grain', dim, (u, v) => {
+      const n1 = periodicValueNoise(u, v, 48, 131);
+      const n2 = periodicValueNoise(u, v, 96, 157);
+      return n1 * 0.45 + n2 * 0.55;
+    }),
+    // 6. Mottled rock / cracks
+    buildGrayPattern('tex-rock', 'Rock', dim, (u, v) => {
+      const f = periodicFbm(u, v, 6, 4, 211);
+      const ridge = 1 - Math.abs(periodicFbm(u, v, 8, 3, 251) * 2 - 1);
+      return f * 0.5 + Math.pow(ridge, 2.2) * 0.5;
+    }),
+    // 7. Halftone comic dot screen
+    buildGrayPattern('tex-halftone', 'Halftone', dim, (u, v) => {
+      const cells = 12;
+      const fx = ((u * cells) % 1 + 1) % 1 - 0.5;
+      const fy = ((v * cells) % 1 + 1) % 1 - 0.5;
+      const dist = Math.hypot(fx, fy);
+      return Math.max(0, Math.min(1, 1 - dist * 2.1));
+    }),
+    // 8. Crosshatch engraving lines
+    buildGrayPattern('tex-hatch', 'Crosshatch', dim, (u, v) => {
+      const a = Math.sin((u + v) * Math.PI * 2 * 18) * 0.5 + 0.5;
+      const b = Math.sin((u - v) * Math.PI * 2 * 18) * 0.5 + 0.5;
+      const n = periodicValueNoise(u, v, 24, 307);
+      return Math.min(a, b) * 0.8 + n * 0.2;
+    }),
+  ];
+
+  cachedBuiltinTextures = patterns;
+  return patterns;
+}
+
+/** Caches and returns the normalized grayscale [0..1] buffer for any built-in or custom texture pattern. */
+export async function ensureTextureGrayBuffer(
+  pattern: BrushTexturePattern
+): Promise<{ data: Float32Array; width: number; height: number } | null> {
+  const cached = textureGrayCache.get(pattern.id);
+  if (cached) return cached;
+  if (typeof document === 'undefined') return null;
+
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = Math.max(16, Math.min(512, img.naturalWidth || pattern.width || 128));
+      const h = Math.max(16, Math.min(512, img.naturalHeight || pattern.height || 128));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      if (!ctx) return resolve(null);
+      ctx.drawImage(img, 0, 0, w, h);
+      const px = ctx.getImageData(0, 0, w, h).data;
+      const gray = new Float32Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const p = i * 4;
+        const lum = (0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]) / 255;
+        gray[i] = lum;
+      }
+      const entry = { data: gray, width: w, height: h };
+      textureGrayCache.set(pattern.id, entry);
+      resolve(entry);
+    };
+    img.onerror = () => resolve(null);
+    img.src = pattern.dataUrl;
+  });
+}
+
+export function getCachedTextureGrayBuffer(patternId: string) {
+  return textureGrayCache.get(patternId) ?? null;
+}
+
+/**
+ * Evaluates Photoshop's Brush Texture blending mode between dab alpha `d` (0..1)
+ * and adjusted texture sample `t` (0..1), scaled by `depth` (0..1).
+ * Always returns 0 when `d <= 0` so transparent pixels outside the brush never bleed.
+ */
+export function evaluateBrushTextureMode(
+  d: number,
+  t: number,
+  depth: number,
+  mode: BrushTextureMode
+): number {
+  if (d <= 0.0001 || depth <= 0.0001) return d;
+  const dp = depth > 1 ? 1 : depth < 0 ? 0 : depth;
+  const tm = 1 - (1 - t) * dp; // Depth-attenuated pattern (at depth=0 -> 1.0 neutral)
+  let out = d;
+
+  switch (mode) {
+    case 'multiply':
+      out = d * tm;
+      break;
+    case 'subtract':
+      out = d - t * dp;
+      break;
+    case 'darken':
+      out = d < tm ? d : tm;
+      break;
+    case 'overlay':
+      out = d < 0.5 ? 2 * d * tm : 1 - 2 * (1 - d) * (1 - tm);
+      break;
+    case 'colorDodge':
+      out = tm >= 0.999 ? 1 : d / (1 - tm);
+      break;
+    case 'colorBurn':
+      out = tm <= 0.001 ? 0 : 1 - (1 - d) / tm;
+      break;
+    case 'linearBurn':
+      out = d + tm - 1;
+      break;
+    case 'hardMix':
+      out = d + tm >= 1 ? 1 : 0;
+      break;
+    case 'linearHeight': {
+      // Paint fills low valleys first and gradually climbs texture peaks linearly with dab alpha.
+      const heightAlpha = (d * (1 + dp) - t * dp) * (d * 4 < 1 ? d * 4 : 1);
+      out = d + (heightAlpha - d) * dp;
+      break;
+    }
+    case 'height': {
+      // Classic Photoshop Height: high-contrast topographic paper-tooth break-up.
+      const v = d * (1 + dp * 0.9) - t * dp;
+      const ramp = (v - 0.14) / 0.34;
+      const clamped = ramp < 0 ? 0 : ramp > 1 ? 1 : ramp;
+      const gated = clamped * (d * 6 < 1 ? d * 6 : 1);
+      out = d + (gated - d) * dp;
+      break;
+    }
+  }
+  return out < 0 ? 0 : out > 1 ? 1 : out;
+}
+
+/**
+ * Applies Photoshop brush texture modulation in-place to an RGBA ImageData patch
+ * anchored at canvas coordinates `(originX, originY)`.
+ */
+export function applyBrushTextureToImageData(
+  imgData: ImageData,
+  originX: number,
+  originY: number,
+  tex: { data: Float32Array; width: number; height: number },
+  settings: BrushTextureSettings,
+  depthOverride?: number
+): void {
+  const { width: pw, height: ph, data } = imgData;
+  const tw = tex.width;
+  const th = tex.height;
+  const tData = tex.data;
+  const invScale = 100 / Math.max(20, Math.min(400, settings.scale));
+  const brightOffset = settings.brightness / 255;
+  const cVal = settings.contrast / 100;
+  const contrastFactor = cVal >= 0 ? 1 + cVal * 2.5 : 1 + cVal * 0.85;
+  const invert = settings.invert;
+  const mode = settings.mode;
+  const depth = Math.max(0, Math.min(1, (depthOverride ?? settings.depth) / 100));
+
+  for (let py = 0; py < ph; py++) {
+    const sy = (((originY + py) * invScale) % th + th) % th;
+    const y0 = sy | 0;
+    const y1 = y0 + 1 >= th ? 0 : y0 + 1;
+    const fy = sy - y0;
+    const row0 = y0 * tw;
+    const row1 = y1 * tw;
+
+    for (let px = 0; px < pw; px++) {
+      const idx = (py * pw + px) * 4;
+      const aByte = data[idx + 3];
+      if (aByte === 0) continue;
+
+      const sx = (((originX + px) * invScale) % tw + tw) % tw;
+      const x0 = sx | 0;
+      const x1 = x0 + 1 >= tw ? 0 : x0 + 1;
+      const fx = sx - x0;
+
+      // Bilinear sample from seamless grayscale pattern
+      const s00 = tData[row0 + x0];
+      const s10 = tData[row0 + x1];
+      const s01 = tData[row1 + x0];
+      const s11 = tData[row1 + x1];
+      let t = (s00 + (s10 - s00) * fx) * (1 - fy) + (s01 + (s11 - s01) * fx) * fy;
+
+      if (invert) t = 1 - t;
+      if (contrastFactor !== 1 || brightOffset !== 0) {
+        t = (t - 0.5) * contrastFactor + 0.5 + brightOffset;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+
+      const d = aByte / 255;
+      const out = evaluateBrushTextureMode(d, t, depth, mode);
+      data[idx + 3] = Math.round(out * 255);
+    }
+  }
+}
+
+/** Imports a user image file (PNG/JPG/WebP) as a reusable grayscale BrushTexturePattern. */
+export async function importBrushTextureFile(file: File): Promise<BrushTexturePattern> {
+  const name = file.name.replace(/\.[^.]+$/, '').trim() || 'Custom Texture';
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gambar texture tidak valid.'));
+      el.src = url;
+    });
+    const maxDim = 256;
+    const largest = Math.max(img.width, img.height, 1);
+    const scale = largest > maxDim ? maxDim / largest : 1;
+    const w = Math.max(32, Math.min(maxDim, Math.round(img.width * scale)));
+    const h = Math.max(32, Math.min(maxDim, Math.round(img.height * scale)));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas tidak tersedia.');
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+    const gray = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      const p = i * 4;
+      const lum = (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) / 255;
+      gray[i] = lum;
+      const c = Math.round(lum * 255);
+      d[p] = c;
+      d[p + 1] = c;
+      d[p + 2] = c;
+      d[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    const id = `custom-tex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    textureGrayCache.set(id, { data: gray, width: w, height: h });
+    return {
+      id,
+      name,
+      source: 'custom',
+      dataUrl: canvas.toDataURL('image/png'),
+      width: w,
+      height: h,
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const TEX_DB_NAME = 'zeliya-brush-textures';
+const TEX_STORE_NAME = 'patterns';
+const TEX_KEY = 'imported-textures';
+
+function openTextureDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(TEX_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(TEX_STORE_NAME)) {
+        req.result.createObjectStore(TEX_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function loadImportedBrushTextures(): Promise<BrushTexturePattern[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await openTextureDb();
+    return await new Promise<BrushTexturePattern[]>((resolve) => {
+      const req = db.transaction(TEX_STORE_NAME, 'readonly').objectStore(TEX_STORE_NAME).get(TEX_KEY);
+      req.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(req.result) ? (req.result as BrushTexturePattern[]) : []);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve([]);
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveImportedBrushTextures(patterns: BrushTexturePattern[]): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openTextureDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(TEX_STORE_NAME, 'readwrite');
+      tx.objectStore(TEX_STORE_NAME).put(patterns, TEX_KEY);
       tx.oncomplete = () => {
         db.close();
         resolve();

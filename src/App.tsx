@@ -944,14 +944,24 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const edgeLoopSelectionRef = useRef(false);
 
-  // Undo / Redo History (synchronized objects + armatures)
+  // Undo / Redo History (synchronized objects + armatures + collections + objectGroups)
   const [history, setHistory] = useState<SceneObject[][]>(() => [cloneSceneObjects(objects)]);
   const [armatureHistory, setArmatureHistory] = useState<ArmatureData[][]>(() => [
     armatures.map((a) => cloneArmatureData(a)),
   ]);
+  const [collectionHistory, setCollectionHistory] = useState<SceneCollection[][]>(() => [
+    collections.map((c) => ({ ...c })),
+  ]);
+  const [objectGroupHistory, setObjectGroupHistory] = useState<ObjectGroup[][]>(() => [
+    objectGroups.map((g) => ({ ...g })),
+  ]);
   const [historyIndex, setHistoryIndex] = useState<number>(0);
   const historyRef = useRef<SceneObject[][]>(history);
   const armatureHistoryRef = useRef<ArmatureData[][]>(armatureHistory);
+  const collectionHistoryRef = useRef<SceneCollection[][]>(collectionHistory);
+  const objectGroupHistoryRef = useRef<ObjectGroup[][]>(objectGroupHistory);
+  const collectionsRef = useRef<SceneCollection[]>(collections);
+  const objectGroupsRef = useRef<ObjectGroup[]>(objectGroups);
   const historyIndexRef = useRef<number>(historyIndex);
   useEffect(() => {
     historyRef.current = history;
@@ -959,6 +969,18 @@ export default function App() {
   useEffect(() => {
     armatureHistoryRef.current = armatureHistory;
   }, [armatureHistory]);
+  useEffect(() => {
+    collectionHistoryRef.current = collectionHistory;
+  }, [collectionHistory]);
+  useEffect(() => {
+    objectGroupHistoryRef.current = objectGroupHistory;
+  }, [objectGroupHistory]);
+  useEffect(() => {
+    collectionsRef.current = collections;
+  }, [collections]);
+  useEffect(() => {
+    objectGroupsRef.current = objectGroups;
+  }, [objectGroups]);
   useEffect(() => {
     historyIndexRef.current = historyIndex;
   }, [historyIndex]);
@@ -1029,6 +1051,24 @@ export default function App() {
               : state.history.map(() => loadedArmsForHistory.map((a) => cloneArmatureData(a)));
           setArmatureHistory(nextArmHist);
           armatureHistoryRef.current = nextArmHist;
+          const loadedColsForHistory = Array.isArray(state.collections)
+            ? (state.collections as SceneCollection[])
+            : collectionsRef.current;
+          const nextColHist =
+            Array.isArray(state.collectionHistory) && state.collectionHistory.length === state.history.length
+              ? (state.collectionHistory as SceneCollection[][])
+              : state.history.map(() => loadedColsForHistory.map((c) => ({ ...c })));
+          setCollectionHistory(nextColHist);
+          collectionHistoryRef.current = nextColHist;
+          const loadedGrpForHistory = Array.isArray(state.objectGroups)
+            ? (state.objectGroups as ObjectGroup[])
+            : objectGroupsRef.current;
+          const nextGrpHist =
+            Array.isArray(state.objectGroupHistory) && state.objectGroupHistory.length === state.history.length
+              ? (state.objectGroupHistory as ObjectGroup[][])
+              : state.history.map(() => loadedGrpForHistory.map((g) => ({ ...g })));
+          setObjectGroupHistory(nextGrpHist);
+          objectGroupHistoryRef.current = nextGrpHist;
         } else {
           const initHist = [cloneSceneObjects(healed)];
           setHistory(initHist);
@@ -1041,6 +1081,18 @@ export default function App() {
           const initArmHist = [loadedArmsForHistory.map((a) => cloneArmatureData(a))];
           setArmatureHistory(initArmHist);
           armatureHistoryRef.current = initArmHist;
+          const loadedColsForHistory = Array.isArray(state.collections)
+            ? (state.collections as SceneCollection[])
+            : collectionsRef.current;
+          const initColHist = [loadedColsForHistory.map((c) => ({ ...c }))];
+          setCollectionHistory(initColHist);
+          collectionHistoryRef.current = initColHist;
+          const loadedGrpForHistory = Array.isArray(state.objectGroups)
+            ? (state.objectGroups as ObjectGroup[])
+            : objectGroupsRef.current;
+          const initGrpHist = [loadedGrpForHistory.map((g) => ({ ...g }))];
+          setObjectGroupHistory(initGrpHist);
+          objectGroupHistoryRef.current = initGrpHist;
         }
       }
       if (state.selectionMode) setSelectionMode(state.selectionMode);
@@ -1094,8 +1146,14 @@ export default function App() {
       setEditMirrorPlane(Boolean(state.editMirrorPlane));
       const loadedArms = Array.isArray(state.armatures) ? (state.armatures as ArmatureData[]) : [];
       const loadedGroups = Array.isArray(state.objectGroups) ? (state.objectGroups as ObjectGroup[]) : [];
+      if (Array.isArray(state.collections)) {
+        const loadedCols = state.collections as SceneCollection[];
+        setCollections(loadedCols);
+        collectionsRef.current = loadedCols;
+      }
       if (Array.isArray(state.objectGroups)) {
         setObjectGroups(loadedGroups);
+        objectGroupsRef.current = loadedGroups;
       }
       if (Array.isArray(state.armatures)) {
         const loadedObjs = Array.isArray(state.objects) ? (state.objects as SceneObject[]) : [];
@@ -1168,8 +1226,8 @@ export default function App() {
           drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-          armatures, activeArmatureId, objectGroups, constraints, sceneAnimation, addonsState,
-          history, armatureHistory, historyIndex, dataBlocks: getDataBlocksSnapshot(),
+          armatures, activeArmatureId, collections, objectGroups, constraints, sceneAnimation, addonsState,
+          history, armatureHistory, collectionHistory, objectGroupHistory, historyIndex, dataBlocks: getDataBlocksSnapshot(),
         },
       };
       void writeAutoSavedProject(project).catch((error) => {
@@ -1199,7 +1257,7 @@ export default function App() {
     multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
-    loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, addonsState, history, armatureHistory, historyIndex, dataBlocks, persistSuppressed]);
+    loopCutSession, editMirrorPlane, armatures, activeArmatureId, collections, objectGroups, constraints, sceneAnimation, sceneCustomProperties, addonsState, history, armatureHistory, collectionHistory, objectGroupHistory, historyIndex, dataBlocks, persistSuppressed]);
 
   // Persist scene objects locally (debounced)
   useEffect(() => {
@@ -1497,7 +1555,12 @@ export default function App() {
   }, [constraints, viewportObjects, sceneAnimPlaying]);
 
   const pushHistory = useCallback(
-    (nextObjects: SceneObject[], nextArmatures?: ArmatureData[]) => {
+    (
+      nextObjects: SceneObject[],
+      nextArmatures?: ArmatureData[],
+      nextCollections?: SceneCollection[],
+      nextObjectGroups?: ObjectGroup[]
+    ) => {
       // Compare against the last committed history snapshot (not live `objects`),
       // because interactive previews (Extrude, Loop Cut, Bridge, Bevel) mutate `objects`
       // before commit and would otherwise hide newly created vertices.
@@ -1519,45 +1582,78 @@ export default function App() {
       });
       const objSnap = cloneSceneObjects(normalizedObjects);
       const armSnap = (nextArmatures ?? armaturesRef.current).map((a) => cloneArmatureData(a));
+      const colSnap = (nextCollections ?? collectionsRef.current).map((c) => ({ ...c }));
+      const grpSnap = (nextObjectGroups ?? objectGroupsRef.current).map((g) => ({ ...g }));
+
+      const pad = <T,>(arr: T[][], fallback: T[]): T[][] =>
+        arr.length >= curHist.length
+          ? arr
+          : [...arr, ...Array.from({ length: curHist.length - arr.length }, () => fallback)];
 
       const slicedObj = curHist.slice(0, curIdx + 1);
       const updatedObj = [...slicedObj, objSnap];
       if (updatedObj.length > 40) updatedObj.shift();
 
-      const curArmHist = armatureHistoryRef.current;
-      const paddedArmHist =
-        curArmHist.length >= curHist.length
-          ? curArmHist
-          : [
-              ...curArmHist,
-              ...Array.from(
-                { length: curHist.length - curArmHist.length },
-                () => armaturesRef.current.map((a) => cloneArmatureData(a))
-              ),
-            ];
-      const slicedArm = paddedArmHist.slice(0, curIdx + 1);
-      const updatedArm = [...slicedArm, armSnap];
+      const updatedArm = [
+        ...pad(armatureHistoryRef.current, armaturesRef.current.map((a) => cloneArmatureData(a))).slice(0, curIdx + 1),
+        armSnap,
+      ];
       if (updatedArm.length > 40) updatedArm.shift();
+
+      const updatedCol = [
+        ...pad(collectionHistoryRef.current, collectionsRef.current.map((c) => ({ ...c }))).slice(0, curIdx + 1),
+        colSnap,
+      ];
+      if (updatedCol.length > 40) updatedCol.shift();
+
+      const updatedGrp = [
+        ...pad(objectGroupHistoryRef.current, objectGroupsRef.current.map((g) => ({ ...g }))).slice(0, curIdx + 1),
+        grpSnap,
+      ];
+      if (updatedGrp.length > 40) updatedGrp.shift();
 
       const nextIdx = updatedObj.length - 1;
       historyRef.current = updatedObj;
       armatureHistoryRef.current = updatedArm;
+      collectionHistoryRef.current = updatedCol;
+      objectGroupHistoryRef.current = updatedGrp;
       historyIndexRef.current = nextIdx;
       setHistory(updatedObj);
       setArmatureHistory(updatedArm);
+      setCollectionHistory(updatedCol);
+      setObjectGroupHistory(updatedGrp);
       setHistoryIndex(nextIdx);
+      objectsRef.current = objSnap;
       setObjects(objSnap);
       if (nextArmatures) {
         armaturesRef.current = armSnap;
         setArmatures(armSnap);
+      }
+      if (nextCollections) {
+        collectionsRef.current = colSnap;
+        setCollections(colSnap);
+      }
+      if (nextObjectGroups) {
+        objectGroupsRef.current = grpSnap;
+        setObjectGroups(grpSnap);
       }
     },
     [vertexGroupNewVertexTarget]
   );
 
   const pushArmatureHistory = useCallback(
-    (nextArmatures: ArmatureData[], nextObjects?: SceneObject[]) => {
-      pushHistory(nextObjects ?? objectsRef.current, nextArmatures);
+    (
+      nextArmatures: ArmatureData[],
+      nextObjects?: SceneObject[],
+      nextCollections?: SceneCollection[],
+      nextObjectGroups?: ObjectGroup[]
+    ) => {
+      pushHistory(
+        nextObjects ?? objectsRef.current,
+        nextArmatures,
+        nextCollections,
+        nextObjectGroups
+      );
     },
     [pushHistory]
   );
@@ -1571,11 +1667,33 @@ export default function App() {
     const restoredArms = restoredArmsRaw
       ? restoredArmsRaw.map((a) => cloneArmatureData(a))
       : null;
+    const colHist = collectionHistoryRef.current;
+    const restoredCols = colHist[targetIdx]
+      ? colHist[targetIdx].map((c) => ({ ...c }))
+      : null;
+    const grpHist = objectGroupHistoryRef.current;
+    const restoredGrps = grpHist[targetIdx]
+      ? grpHist[targetIdx].map((g) => ({ ...g }))
+      : null;
 
     historyIndexRef.current = targetIdx;
     setHistoryIndex(targetIdx);
     objectsRef.current = restoredObjs;
     setObjects(restoredObjs);
+
+    if (restoredCols) {
+      collectionsRef.current = restoredCols;
+      setCollections(restoredCols);
+    }
+    if (restoredGrps) {
+      objectGroupsRef.current = restoredGrps;
+      setObjectGroups(restoredGrps);
+      setSelectedGroupId((prevGrpId) => {
+        if (prevGrpId && restoredGrps.some((g) => g.id === prevGrpId)) return prevGrpId;
+        if (selectionModeRef.current === 'group') setSelectionMode('object');
+        return null;
+      });
+    }
 
     if (restoredArms) {
       armaturesRef.current = restoredArms;
@@ -3229,12 +3347,6 @@ export default function App() {
       }
 
       if (tab === 'vertex') {
-        if (selectionMode !== 'vertex') {
-          setSelectionMode('vertex');
-          setSelectedVerts([]);
-          setSelectedEdges([]);
-          setSelectedFaces([]);
-        }
         setOpenToolSettings('vertex');
         return;
       }
@@ -4597,49 +4709,50 @@ export default function App() {
         collapsed: false,
         parentCollectionId: parentCollectionId || undefined,
       };
-      setCollections((prev) => [...prev, col]);
+      const nextCols = [...collectionsRef.current, col];
+      pushHistory(objectsRef.current, undefined, nextCols);
       showToast(`Collection "${name}" dibuat`);
     },
-    [showToast]
+    [pushHistory, showToast]
   );
 
   const handleToggleCollectionVisibility = useCallback((collectionId: string) => {
-    setCollections((prev) =>
-      prev.map((c) => (c.id === collectionId ? { ...c, visible: !c.visible } : c))
+    const nextCols = collectionsRef.current.map((c) =>
+      c.id === collectionId ? { ...c, visible: !c.visible } : c
     );
-  }, []);
+    pushHistory(objectsRef.current, undefined, nextCols);
+  }, [pushHistory]);
 
   const handleToggleCollectionCollapsed = useCallback((collectionId: string) => {
-    setCollections((prev) =>
-      prev.map((c) => (c.id === collectionId ? { ...c, collapsed: !c.collapsed } : c))
+    const nextCols = collectionsRef.current.map((c) =>
+      c.id === collectionId ? { ...c, collapsed: !c.collapsed } : c
     );
+    setCollections(nextCols);
+    collectionsRef.current = nextCols;
   }, []);
 
   const handleDeleteCollection = useCallback(
     (collectionId: string) => {
-      const target = collections.find((c) => c.id === collectionId);
-      setCollections((prev) =>
-        prev
-          .filter((c) => c.id !== collectionId)
-          .map((c) =>
-            c.parentCollectionId === collectionId
-              ? { ...c, parentCollectionId: target?.parentCollectionId }
-              : c
-          )
-      );
-      setObjects((prev) =>
-        prev.map((o) => {
-          const currentIds = getObjectCollectionIds(o);
-          if (!currentIds.includes(collectionId)) return o;
-          return setObjectCollections(
-            o,
-            currentIds.filter((id) => id !== collectionId)
-          );
-        })
-      );
+      const target = collectionsRef.current.find((c) => c.id === collectionId);
+      const nextCols = collectionsRef.current
+        .filter((c) => c.id !== collectionId)
+        .map((c) =>
+          c.parentCollectionId === collectionId
+            ? { ...c, parentCollectionId: target?.parentCollectionId }
+            : c
+        );
+      const nextObjs = objectsRef.current.map((o) => {
+        const currentIds = getObjectCollectionIds(o);
+        if (!currentIds.includes(collectionId)) return o;
+        return setObjectCollections(
+          o,
+          currentIds.filter((id) => id !== collectionId)
+        );
+      });
+      pushHistory(nextObjs, undefined, nextCols);
       if (target) showToast(`Collection "${target.name}" dihapus`);
     },
-    [collections, showToast]
+    [pushHistory, showToast]
   );
 
   const handleCreateObjectGroup = useCallback(
@@ -4651,59 +4764,66 @@ export default function App() {
         collapsed: false,
         color: '#10b981',
       };
-      setObjectGroups((prev) => [...prev, grp]);
+      const nextGrps = [...objectGroupsRef.current, grp];
+      pushHistory(objectsRef.current, undefined, undefined, nextGrps);
       showToast(`Objek Group "${name}" dibuat`);
     },
-    [showToast]
+    [pushHistory, showToast]
   );
 
   const handleToggleObjectGroupVisibility = useCallback((groupId: string) => {
-    setObjectGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, visible: !g.visible } : g))
+    const nextGrps = objectGroupsRef.current.map((g) =>
+      g.id === groupId ? { ...g, visible: !g.visible } : g
     );
-  }, []);
+    pushHistory(objectsRef.current, undefined, undefined, nextGrps);
+  }, [pushHistory]);
 
   const handleToggleObjectGroupCollapsed = useCallback((groupId: string) => {
-    setObjectGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
+    const nextGrps = objectGroupsRef.current.map((g) =>
+      g.id === groupId ? { ...g, collapsed: !g.collapsed } : g
     );
+    setObjectGroups(nextGrps);
+    objectGroupsRef.current = nextGrps;
   }, []);
 
   const handleDeleteObjectGroup = useCallback(
     (groupId: string) => {
-      const target = objectGroups.find((g) => g.id === groupId);
-      setObjectGroups((prev) => prev.filter((g) => g.id !== groupId));
-      setObjects((prev) =>
-        prev.map((o) => (o.groupId === groupId ? { ...o, groupId: undefined } : o))
+      const target = objectGroupsRef.current.find((g) => g.id === groupId);
+      const nextGrps = objectGroupsRef.current.filter((g) => g.id !== groupId);
+      const nextObjs = objectsRef.current.map((o) =>
+        o.groupId === groupId ? { ...o, groupId: undefined } : o
       );
-      setArmatures((prev) =>
-        prev.map((a) => (a.groupId === groupId ? { ...a, groupId: undefined } : a))
+      const nextArms = armaturesRef.current.map((a) =>
+        a.groupId === groupId ? { ...a, groupId: undefined } : a
       );
+      pushHistory(nextObjs, nextArms, undefined, nextGrps);
       if (selectedGroupId === groupId) {
         setSelectedGroupId(null);
         if (selectionMode === 'group') setSelectionMode('object');
       }
       if (target) showToast(`Objek Group "${target.name}" dihapus (objek tetap aman)`);
     },
-    [objectGroups, selectedGroupId, selectionMode, showToast]
+    [pushHistory, selectedGroupId, selectionMode, showToast]
   );
 
   const handleAssignObjectToGroup = useCallback(
     (objectId: string, groupId: string | undefined) => {
-      setObjects((prev) =>
-        prev.map((o) => (o.id === objectId ? { ...o, groupId: groupId || undefined } : o))
+      const nextObjs = objectsRef.current.map((o) =>
+        o.id === objectId ? { ...o, groupId: groupId || undefined } : o
       );
+      pushHistory(nextObjs);
     },
-    []
+    [pushHistory]
   );
 
   const handleAssignArmatureToGroup = useCallback(
     (armatureId: string, groupId: string | undefined) => {
-      setArmatures((prev) =>
-        prev.map((a) => (a.id === armatureId ? { ...a, groupId: groupId || undefined } : a))
+      const nextArms = armaturesRef.current.map((a) =>
+        a.id === armatureId ? { ...a, groupId: groupId || undefined } : a
       );
+      pushArmatureHistory(nextArms);
     },
-    []
+    [pushArmatureHistory]
   );
 
   const handleToggleArmatureVisibility = useCallback((armatureId: string) => {
@@ -5237,7 +5357,6 @@ export default function App() {
           }
         );
         const nextArms = [...armaturesRef.current, ...synced.armatures];
-        setObjectGroups(synced.groups);
         setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
         setActiveArmatureId(newArm.id);
         setRigSelection(
@@ -5245,7 +5364,7 @@ export default function App() {
             ? { kind: 'bone', armatureId: newArm.id, boneId: 'hips' }
             : { kind: 'armature', armatureId: newArm.id }
         );
-        pushArmatureHistory(nextArms, synced.objects);
+        pushArmatureHistory(nextArms, synced.objects, undefined, synced.groups);
         setActiveDrawer('rig');
         setEditMirrorPlane(false);
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
@@ -5256,8 +5375,7 @@ export default function App() {
           preferGroupNameByArmId: { [newArm.id]: `${newArm.name} Group` },
         });
         const nextArms = [...armaturesRef.current, ...synced.armatures];
-        setObjectGroups(synced.groups);
-        pushArmatureHistory(nextArms, synced.changed ? synced.objects : objects);
+        pushArmatureHistory(nextArms, synced.changed ? synced.objects : objects, undefined, synced.groups);
         setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
         setActiveArmatureId(newArm.id);
         setRigSelection(
@@ -5325,12 +5443,11 @@ export default function App() {
       }
     );
     const nextArms = [...armaturesRef.current, ...synced.armatures];
-    setObjectGroups(synced.groups);
     setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
     setActiveArmatureId(arm.id);
     setRigSelection(null);
     setSceneAnimTime(0);
-    pushArmatureHistory(nextArms, synced.objects);
+    pushArmatureHistory(nextArms, synced.objects, undefined, synced.groups);
     const createdGrpId = synced.objects.find((o) => o.id === id)?.groupId ?? null;
     if (createdGrpId) {
       setSelectedGroupId(createdGrpId);
@@ -6487,13 +6604,19 @@ export default function App() {
     historyRef.current = initHist;
     setArmatureHistory([[]]);
     armatureHistoryRef.current = [[]];
+    setCollectionHistory([[]]);
+    collectionHistoryRef.current = [[]];
+    setObjectGroupHistory([[]]);
+    objectGroupHistoryRef.current = [[]];
     setHistoryIndex(0);
     historyIndexRef.current = 0;
     setActiveObjectId(init[0].id);
     setSelectedObjectIds([init[0].id]);
     setSelectedGroupId(null);
     setCollections([]);
+    collectionsRef.current = [];
     setObjectGroups([]);
+    objectGroupsRef.current = [];
     setSceneCustomProperties([]);
     setArmatures([]);
     armaturesRef.current = [];
@@ -6616,6 +6739,10 @@ export default function App() {
         const glbHist = [cloneSceneObjects(loaded)];
         setHistory(glbHist); historyRef.current = glbHist;
         setArmatureHistory([[]]); armatureHistoryRef.current = [[]];
+        setCollectionHistory([[]]); collectionHistoryRef.current = [[]];
+        setObjectGroupHistory([[]]); objectGroupHistoryRef.current = [[]];
+        setCollections([]); collectionsRef.current = [];
+        setObjectGroups([]); objectGroupsRef.current = [];
         setHistoryIndex(0); historyIndexRef.current = 0;
         setSelectedGroupId(null);
         setBridgeSession(null); setLoopCutSession(null); setLoopCutPickMode(false); setEditMirrorPlane(false);
@@ -6632,6 +6759,10 @@ export default function App() {
         const objHist = [cloneSceneObjects(loaded)];
         setHistory(objHist); historyRef.current = objHist;
         setArmatureHistory([[]]); armatureHistoryRef.current = [[]];
+        setCollectionHistory([[]]); collectionHistoryRef.current = [[]];
+        setObjectGroupHistory([[]]); objectGroupHistoryRef.current = [[]];
+        setCollections([]); collectionsRef.current = [];
+        setObjectGroups([]); objectGroupsRef.current = [];
         setHistoryIndex(0); historyIndexRef.current = 0;
         setSelectedGroupId(null);
         setBridgeSession(null); setLoopCutSession(null); setLoopCutPickMode(false); setEditMirrorPlane(false);
@@ -6705,10 +6836,25 @@ export default function App() {
           Array.isArray(state.armatureHistory) && state.armatureHistory.length === loadedHistory.length
             ? (state.armatureHistory as ArmatureData[][])
             : loadedHistory.map(() => loadedArms.map((a) => cloneArmatureData(a)));
+        const loadedCols = Array.isArray(state.collections) ? (state.collections as SceneCollection[]) : [];
+        setCollections(loadedCols);
+        collectionsRef.current = loadedCols;
+        const loadedColHistory =
+          Array.isArray(state.collectionHistory) && state.collectionHistory.length === loadedHistory.length
+            ? (state.collectionHistory as SceneCollection[][])
+            : loadedHistory.map(() => loadedCols.map((c) => ({ ...c })));
+        const loadedGrpHistory =
+          Array.isArray(state.objectGroupHistory) && state.objectGroupHistory.length === loadedHistory.length
+            ? (state.objectGroupHistory as ObjectGroup[][])
+            : loadedHistory.map(() => loadedGroups.map((g) => ({ ...g })));
         setHistory(loadedHistory);
         historyRef.current = loadedHistory;
         setArmatureHistory(loadedArmHistory);
         armatureHistoryRef.current = loadedArmHistory;
+        setCollectionHistory(loadedColHistory);
+        collectionHistoryRef.current = loadedColHistory;
+        setObjectGroupHistory(loadedGrpHistory);
+        objectGroupHistoryRef.current = loadedGrpHistory;
         setHistoryIndex(loadedIdx);
         historyIndexRef.current = loadedIdx;
         if (Array.isArray(state.dataBlocks)) await replaceDataBlocks(state.dataBlocks);
@@ -6736,8 +6882,8 @@ export default function App() {
         materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
-        armatures, activeArmatureId, objectGroups, constraints, sceneAnimation, addonsState,
-        history, armatureHistory, historyIndex, dataBlocks: getDataBlocksSnapshot(),
+        armatures, activeArmatureId, collections, objectGroups, constraints, sceneAnimation, addonsState,
+        history, armatureHistory, collectionHistory, objectGroupHistory, historyIndex, dataBlocks: getDataBlocksSnapshot(),
       },
     };
     const blob = new Blob([JSON.stringify(project)], { type: 'application/vnd.zeliya.project+json' });

@@ -292,42 +292,75 @@ function unfoldIsland(
     return map;
   }
 
-  // Pick largest-area face as seed for minimal accumulated drift
+  // Pick largest-area face as seed; tie-break by highest non-seam degree inside the island
+  // so hub faces (such as the center face of a cube cross net) become the root of the unfold tree.
   let seedFace = islandFaces[0];
   let bestArea = -1;
+  let bestDeg = -1;
   let totalArea3D = 0;
   for (const f of islandFaces) {
     const a = computePolygonArea3D(f, vertMap);
+    const deg = islandAdj.get(f.id)?.length ?? 0;
     totalArea3D += a;
-    if (a > bestArea) {
+    if (a > bestArea * 1.01 || (Math.abs(a - bestArea) <= bestArea * 0.01 && deg > bestDeg)) {
       bestArea = a;
+      bestDeg = deg;
       seedFace = f;
     }
   }
 
-  // Map each vertex inside the island to accumulated 2D positions from BFS unfolded faces
-  const vertUvAccum = new Map<number, { sx: number; sy: number; count: number }>();
-  const vertUv = new Map<number, [number, number]>();
+  // Assign a unique integer corner ID to every (face, cornerIndex) so vertices split
+  // cleanly across marked UV seams instead of welding opposite sides of a cut back together.
+  const faceCornerOffset = new Map<number, number>();
+  let totalCorners = 0;
+  for (const f of islandFaces) {
+    faceCornerOffset.set(f.id, totalCorners);
+    totalCorners += f.vertIds.length;
+  }
+  const ufParent = new Int32Array(totalCorners);
+  for (let i = 0; i < totalCorners; i++) ufParent[i] = i;
+  const ufFind = (x: number): number => {
+    let r = x;
+    while (ufParent[r] !== r) r = ufParent[r];
+    let curr = x;
+    while (curr !== r) {
+      const nxt = ufParent[curr];
+      ufParent[curr] = r;
+      curr = nxt;
+    }
+    return r;
+  };
+  const ufUnion = (a: number, b: number) => {
+    const ra = ufFind(a);
+    const rb = ufFind(b);
+    if (ra !== rb) ufParent[rb] = ra;
+  };
+  const cornerId = (faceId: number, idx: number): number =>
+    faceCornerOffset.get(faceId)! + idx;
+
+  // Rigid BFS spanning-tree unfolding
   const placedFaces = new Set<number>([seedFace.id]);
   const placedFaceCoords = new Map<number, [number, number][]>();
-
-  const recordVert = (vid: number, u: number, v: number) => {
-    const acc = vertUvAccum.get(vid);
-    if (acc) {
-      acc.sx += u;
-      acc.sy += v;
-      acc.count += 1;
-      vertUv.set(vid, [acc.sx / acc.count, acc.sy / acc.count]);
-    } else {
-      vertUvAccum.set(vid, { sx: u, sy: v, count: 1 });
-      vertUv.set(vid, [u, v]);
-    }
-  };
-
   const seedLocal = projectFaceRigid2D(seedFace, vertMap, faceNormals.get(seedFace.id)!);
   placedFaceCoords.set(seedFace.id, seedLocal);
-  seedFace.vertIds.forEach((vid, i) => recordVert(vid, seedLocal[i][0], seedLocal[i][1]));
 
+  let totalEdgeLen = 0;
+  let edgeLenCount = 0;
+  for (const f of islandFaces) {
+    const n = f.vertIds.length;
+    for (let i = 0; i < n; i++) {
+      const pA = vertMap.get(f.vertIds[i])?.pos;
+      const pB = vertMap.get(f.vertIds[(i + 1) % n])?.pos;
+      if (pA && pB) {
+        totalEdgeLen += dist3(pA, pB);
+        edgeLenCount++;
+      }
+    }
+  }
+  const avgEdgeLen = edgeLenCount > 0 ? totalEdgeLen / edgeLenCount : 1;
+  const weldTol = Math.max(1e-4, avgEdgeLen * 0.12);
+
+  const nonTreeLinks: { fId: number; nbId: number; a: number; b: number }[] = [];
   const queue: number[] = [seedFace.id];
   while (queue.length > 0) {
     const fid = queue.shift()!;
@@ -335,77 +368,153 @@ function unfoldIsland(
     const fCoords = placedFaceCoords.get(fid)!;
 
     for (const link of islandAdj.get(fid) ?? []) {
-      if (placedFaces.has(link.nbId)) continue;
-      const nb = faceById.get(link.nbId)!;
       const fiA = f.vertIds.indexOf(link.a);
       const fiB = f.vertIds.indexOf(link.b);
+      if (fiA < 0 || fiB < 0) continue;
+
+      if (placedFaces.has(link.nbId)) {
+        if (fid < link.nbId) {
+          nonTreeLinks.push({ fId: fid, nbId: link.nbId, a: link.a, b: link.b });
+        }
+        continue;
+      }
+
+      const nb = faceById.get(link.nbId)!;
       const niA = nb.vertIds.indexOf(link.a);
       const niB = nb.vertIds.indexOf(link.b);
-      if (fiA < 0 || fiB < 0 || niA < 0 || niB < 0) continue;
+      if (niA < 0 || niB < 0) continue;
 
       const localNb = projectFaceRigid2D(nb, vertMap, faceNormals.get(nb.id)!);
       const aligned = alignRigid2D(localNb, niA, niB, fCoords[fiA], fCoords[fiB]);
 
       placedFaces.add(nb.id);
       placedFaceCoords.set(nb.id, aligned);
-      nb.vertIds.forEach((vid, idx) => {
-        if (!vertUv.has(vid)) {
-          recordVert(vid, aligned[idx][0], aligned[idx][1]);
-        }
-      });
+      // Weld corners strictly across the spanning-tree hinge edge
+      ufUnion(cornerId(fid, fiA), cornerId(nb.id, niA));
+      ufUnion(cornerId(fid, fiB), cornerId(nb.id, niB));
       queue.push(nb.id);
     }
   }
 
-  // Collect unique edge + quad-diagonal length constraints inside the island
+  // Only weld non-tree non-seam edges whose endpoints already coincide in 2D
+  // (keeps flat grids/smooth patches seamless while never collapsing uncut closed loops).
+  for (const link of nonTreeLinks) {
+    const f = faceById.get(link.fId)!;
+    const nb = faceById.get(link.nbId)!;
+    const fCoords = placedFaceCoords.get(link.fId);
+    const nbCoords = placedFaceCoords.get(link.nbId);
+    if (!fCoords || !nbCoords) continue;
+    const fiA = f.vertIds.indexOf(link.a);
+    const fiB = f.vertIds.indexOf(link.b);
+    const niA = nb.vertIds.indexOf(link.a);
+    const niB = nb.vertIds.indexOf(link.b);
+    if (fiA < 0 || fiB < 0 || niA < 0 || niB < 0) continue;
+    const dA = Math.hypot(fCoords[fiA][0] - nbCoords[niA][0], fCoords[fiA][1] - nbCoords[niA][1]);
+    const dB = Math.hypot(fCoords[fiB][0] - nbCoords[niB][0], fCoords[fiB][1] - nbCoords[niB][1]);
+    if (dA <= weldTol && dB <= weldTol) {
+      ufUnion(cornerId(link.fId, fiA), cornerId(link.nbId, niA));
+      ufUnion(cornerId(link.fId, fiB), cornerId(link.nbId, niB));
+    }
+  }
+
+  // Average placed 2D coordinates per UV vertex cluster
+  const uvAccum = new Map<number, { sx: number; sy: number; count: number }>();
+  for (const f of islandFaces) {
+    const coords = placedFaceCoords.get(f.id)!;
+    for (let i = 0; i < f.vertIds.length; i++) {
+      const root = ufFind(cornerId(f.id, i));
+      const acc = uvAccum.get(root);
+      if (acc) {
+        acc.sx += coords[i][0];
+        acc.sy += coords[i][1];
+        acc.count += 1;
+      } else {
+        uvAccum.set(root, { sx: coords[i][0], sy: coords[i][1], count: 1 });
+      }
+    }
+  }
+  const vertUv = new Map<number, [number, number]>();
+  for (const [root, acc] of uvAccum.entries()) {
+    vertUv.set(root, [acc.sx / acc.count, acc.sy / acc.count]);
+  }
+
+  // Collect unique edge + quad-diagonal length constraints keyed by UV vertex IDs
   const constraints: { a: number; b: number; restLen: number; weight: number }[] = [];
   const seenPairs = new Set<string>();
-  const addConstraint = (a: number, b: number, weight: number) => {
-    const key = makeEdgeKey(a, b);
+  let maxRelErr = 0;
+  const addConstraint = (uvA: number, uvB: number, vidA: number, vidB: number, weight: number) => {
+    const key = uvA < uvB ? `${uvA}:${uvB}` : `${uvB}:${uvA}`;
     if (seenPairs.has(key)) return;
-    const pA = vertMap.get(a)?.pos;
-    const pB = vertMap.get(b)?.pos;
+    const pA = vertMap.get(vidA)?.pos;
+    const pB = vertMap.get(vidB)?.pos;
     if (!pA || !pB) return;
     const restLen = dist3(pA, pB);
     if (restLen < 1e-6) return;
     seenPairs.add(key);
-    constraints.push({ a, b, restLen, weight });
+    const uA = vertUv.get(uvA);
+    const uB = vertUv.get(uvB);
+    if (uA && uB) {
+      const curLen = Math.hypot(uB[0] - uA[0], uB[1] - uA[1]);
+      const relErr = Math.abs(curLen - restLen) / restLen;
+      if (relErr > maxRelErr) maxRelErr = relErr;
+    }
+    constraints.push({ a: uvA, b: uvB, restLen, weight });
   };
 
   for (const f of islandFaces) {
     const n = f.vertIds.length;
     for (let i = 0; i < n; i++) {
-      addConstraint(f.vertIds[i], f.vertIds[(i + 1) % n], 1.0);
+      const j = (i + 1) % n;
+      addConstraint(
+        ufFind(cornerId(f.id, i)),
+        ufFind(cornerId(f.id, j)),
+        f.vertIds[i],
+        f.vertIds[j],
+        1.0
+      );
     }
-    // Add diagonals for quads / n-gons to keep polygons rigid (prevent shearing)
     if (n >= 4) {
-      addConstraint(f.vertIds[0], f.vertIds[2], 0.65);
-      addConstraint(f.vertIds[1], f.vertIds[3], 0.65);
+      addConstraint(
+        ufFind(cornerId(f.id, 0)),
+        ufFind(cornerId(f.id, 2)),
+        f.vertIds[0],
+        f.vertIds[2],
+        0.65
+      );
+      addConstraint(
+        ufFind(cornerId(f.id, 1)),
+        ufFind(cornerId(f.id, 3)),
+        f.vertIds[1],
+        f.vertIds[3],
+        0.65
+      );
     }
   }
 
-  // Fast iterative edge-length relaxation (PBD-style, keeps islands flat and crisp)
-  const islandVertIds = Array.from(vertUv.keys());
-  const iterations = islandFaces.length <= 80 ? 36 : islandFaces.length <= 300 ? 22 : 12;
-  const damping = 0.55;
-  for (let iter = 0; iter < iterations; iter++) {
-    const stiffness = damping * (1 - iter / (iterations * 1.4));
-    for (let cIdx = 0; cIdx < constraints.length; cIdx++) {
-      const c = constraints[cIdx];
-      const uA = vertUv.get(c.a);
-      const uB = vertUv.get(c.b);
-      if (!uA || !uB) continue;
-      const dx = uB[0] - uA[0];
-      const dy = uB[1] - uA[1];
-      const curLen = Math.hypot(dx, dy);
-      if (curLen < 1e-7) continue;
-      const corr = ((curLen - c.restLen) / curLen) * 0.5 * stiffness * c.weight;
-      const ox = dx * corr;
-      const oy = dy * corr;
-      uA[0] += ox;
-      uA[1] += oy;
-      uB[0] -= ox;
-      uB[1] -= oy;
+  // Only relax when the unfold has non-zero stretch (e.g. curved/non-developable surfaces).
+  // Rigid developable unfolds (like a cube cross net or cut cylinder) stay 100% exact.
+  if (maxRelErr > 1e-4) {
+    const iterations = islandFaces.length <= 80 ? 36 : islandFaces.length <= 300 ? 22 : 12;
+    const damping = 0.55;
+    for (let iter = 0; iter < iterations; iter++) {
+      const stiffness = damping * (1 - iter / (iterations * 1.4));
+      for (let cIdx = 0; cIdx < constraints.length; cIdx++) {
+        const c = constraints[cIdx];
+        const uA = vertUv.get(c.a);
+        const uB = vertUv.get(c.b);
+        if (!uA || !uB) continue;
+        const dx = uB[0] - uA[0];
+        const dy = uB[1] - uA[1];
+        const curLen = Math.hypot(dx, dy);
+        if (curLen < 1e-7) continue;
+        const corr = ((curLen - c.restLen) / curLen) * 0.5 * stiffness * c.weight;
+        const ox = dx * corr;
+        const oy = dy * corr;
+        uA[0] += ox;
+        uA[1] += oy;
+        uB[0] -= ox;
+        uB[1] -= oy;
+      }
     }
   }
 
@@ -414,8 +523,8 @@ function unfoldIsland(
   let totalAbsArea2D = 0;
   let negativeArea2D = 0;
   for (const f of islandFaces) {
-    const coords = f.vertIds.map((vid): [number, number] => {
-      const uv = vertUv.get(vid);
+    const coords = f.vertIds.map((_, i): [number, number] => {
+      const uv = vertUv.get(ufFind(cornerId(f.id, i)));
       return uv ? [uv[0], uv[1]] : [0, 0];
     });
     const signed = computePolygonSignedArea2D(coords);
@@ -438,7 +547,7 @@ function unfoldIsland(
   // If seam-less island folded severely over itself or collapsed, fall back to planar/cylindrical projection
   const collapsed = totalArea3D > 1e-6 && totalAbsArea2D < totalArea3D * 0.12;
   const heavilyFolded =
-    islandVertIds.length > 4 && negativeArea2D > totalAbsArea2D * 0.28;
+    vertUv.size > 4 && negativeArea2D > totalAbsArea2D * 0.28;
   if (collapsed || heavilyFolded) {
     return projectIslandPlanarOrCylindrical(islandFaces, vertMap, avgNormalRaw);
   }
@@ -585,13 +694,15 @@ export function autoUnwrapMesh(
       }
     }
 
-    // Find best orientation (0..165 deg step 15 deg) minimizing bounding box area and keeping width >= height
+    // Find best orientation (0..165 deg step 15 deg) minimizing bounding box area.
+    // Slightly prefer axis-aligned 0°/90° to prevent floating-point tilt on boxes and nets.
     let bestAngle = 0;
     let bestScore = Infinity;
     for (let deg = 0; deg < 180; deg += 15) {
       const theta = (deg * Math.PI) / 180;
       const b = computeBoundsForAngle(rawUVs, theta);
-      const score = b.width * b.height;
+      const axisBonus = deg === 0 ? 0.998 : deg === 90 ? 0.999 : 1;
+      const score = b.width * b.height * axisBonus;
       if (score < bestScore) {
         bestScore = score;
         bestAngle = theta;
@@ -612,11 +723,7 @@ export function autoUnwrapMesh(
     };
 
     if (bestAngle !== 0) applyRotation(bestAngle);
-    let bounds = computeBoundsForAngle(rawUVs, 0);
-    if (bounds.height > bounds.width) {
-      applyRotation(Math.PI / 2);
-      bounds = computeBoundsForAngle(rawUVs, 0);
-    }
+    const bounds = computeBoundsForAngle(rawUVs, 0);
 
     islands.push({
       faceIds: islandFaceIds,
@@ -626,6 +733,25 @@ export function autoUnwrapMesh(
       width: bounds.width,
       height: bounds.height,
     });
+  }
+
+  // When packing multiple islands, rotate tall islands horizontal for tighter shelf packing.
+  // Keep single islands (e.g. a cube cross net) in their natural upright orientation.
+  if (islands.length > 1) {
+    for (const isl of islands) {
+      if (isl.height > isl.width) {
+        const rotated = new Map<number, [number, number][]>();
+        for (const [fid, coords] of isl.rawUVs.entries()) {
+          rotated.set(fid, coords.map(([u, v]) => [-v, u]));
+        }
+        isl.rawUVs = rotated;
+        const b = computeBoundsForAngle(rotated, 0);
+        isl.minU = b.minU;
+        isl.minV = b.minV;
+        isl.width = b.width;
+        isl.height = b.height;
+      }
+    }
   }
 
   // Sort islands tallest-first (tie-break widest-first) for tighter shelf packing
@@ -692,7 +818,13 @@ export function autoUnwrapMesh(
 
   for (let i = 0; i < islands.length; i++) {
     const isl = islands[i];
-    const place = bestPlacements[i];
+    const place =
+      islands.length === 1
+        ? {
+            x: (1 - isl.width * bestScale) * 0.5,
+            y: (1 - isl.height * bestScale) * 0.5,
+          }
+        : bestPlacements[i];
     for (const fid of isl.faceIds) {
       const f = faceById.get(fid)!;
       const coords = isl.rawUVs.get(fid)!;

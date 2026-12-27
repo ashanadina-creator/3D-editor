@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ColorPicker } from './ColorPicker';
 import {
+  ArrowLeftRight,
   Brush,
+  Check,
   Download,
   Droplet,
   Copy,
@@ -13,6 +15,7 @@ import {
   Info,
   Layers,
   Lasso,
+  Lock,
   PenLine,
   Plus,
   Redo2,
@@ -25,9 +28,13 @@ import {
   PaintBucket,
   Pipette,
   RotateCcw,
+  Ruler,
+  FlipHorizontal2,
+  SlidersHorizontal,
   Sparkles,
   Shapes,
   Undo2,
+  Unlock,
   Upload,
   X,
   ZoomIn,
@@ -37,14 +44,40 @@ import { MaterialNode, PaintSettings, SceneObject } from '../engine/types';
 import { hasValidUVs } from '../engine/uvUnwrap';
 import { useImageDataBlocks } from '../engine/dataBlocks';
 import {
+  FRENCH_CURVE_VARIANTS,
+  Point2D,
+  RULER_SHAPES,
+  RulerState,
+  applyMultipleRulerClips,
+  applyRulerEdgePostAA,
+  createRulerState,
+  findNearestRulerSnap,
+  getFrenchCurveSvgPath,
+  getRoundedRectSvgPath,
+  getTriangleVertices,
+  sampleFrenchCurvePoints,
+} from '../engine/paintRuler';
+import {
+  BRUSH_TEXTURE_MODES,
   BrushDynamicsSettings,
+  BrushTextureMode,
+  BrushTexturePattern,
+  BrushTextureSettings,
   BrushTipShape,
   DEFAULT_BRUSH_DYNAMICS,
+  DEFAULT_BRUSH_TEXTURE,
+  applyBrushTextureToImageData,
   applyColorJitter,
+  ensureTextureGrayBuffer,
+  getBuiltinBrushTextures,
   getBuiltinBrushTips,
+  getCachedTextureGrayBuffer,
+  importBrushTextureFile,
   importPhotoshopBrushFile,
   isParametricRoundTip,
+  loadImportedBrushTextures,
   loadImportedBrushTips,
+  saveImportedBrushTextures,
   saveImportedBrushTips,
 } from '../engine/photoshopBrush';
 
@@ -126,20 +159,92 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape' | 'line'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape' | 'line' | 'ruler'>('brush');
+  const [rulers, setRulers] = useState<RulerState[]>(() => [createRulerState('ruler-1', 'Ruler 1')]);
+  const [activeRulerId, setActiveRulerId] = useState<string>('ruler-1');
+  const [rulersVisible, setRulersVisible] = useState(false);
+  const [rulerAA, setRulerAA] = useState(true);
+  const [rulerAAWidth, setRulerAAWidth] = useState(1.1);
+  const [rulerSettingsOpen, setRulerSettingsOpen] = useState(false);
+  const rulerSeqRef = useRef(2);
+  const rulersRef = useRef<RulerState[]>(rulers);
+  rulersRef.current = rulers;
+  const rulersVisibleRef = useRef(rulersVisible);
+  rulersVisibleRef.current = rulersVisible;
+  const rulerAARef = useRef(rulerAA);
+  rulerAARef.current = rulerAA;
+  const rulerAAWidthRef = useRef(rulerAAWidth);
+  rulerAAWidthRef.current = rulerAAWidth;
+  const rulerOrigPatchRef = useRef<HTMLCanvasElement | null>(null);
+  const strokeRulerSnapRef = useRef(false);
+  const strokeSnapRulerIdRef = useRef<string | null>(null);
+  const rulerDragRef = useRef<{
+    pointerId: number;
+    rulerId: string;
+    mode: 'move' | 'rotate' | 'resize-w' | 'resize-h' | 'resize-both' | 'resize-left' | 'resize-right';
+    startPointer: Point2D;
+    startRuler: RulerState;
+    startAngle: number;
+    signX: number;
+    signY: number;
+  } | null>(null);
+  const activeRuler = React.useMemo(
+    () => rulers.find(r => r.id === activeRulerId) ?? rulers[0] ?? null,
+    [rulers, activeRulerId]
+  );
+  const updateRulerById = (id: string, patch: Partial<RulerState> | ((curr: RulerState) => RulerState)) => {
+    setRulers(list =>
+      list.map(item =>
+        item.id === id ? (typeof patch === 'function' ? patch(item) : { ...item, ...patch }) : item
+      )
+    );
+  };
+  const addNewRuler = () => {
+    const nextNum = rulerSeqRef.current++;
+    const id = `ruler-${nextNum}`;
+    const offset = ((nextNum - 1) % 5) * 48;
+    const nextShape: RulerState['shape'] = nextNum % 2 === 0 ? 'ellipse' : 'straight';
+    const nextRuler = createRulerState(id, `Ruler ${nextNum}`, {
+      shape: nextShape,
+      cx: Math.min(820, 420 + offset),
+      cy: Math.min(820, 420 + offset),
+      width: nextShape === 'straight' ? 620 : 340,
+      height: nextShape === 'straight' ? 360 : 340,
+      rotation: nextShape === 'straight' ? 90 : 0,
+    });
+    setRulers(list => [...list, nextRuler]);
+    setActiveRulerId(id);
+    setRulersVisible(true);
+  };
+  const deleteRulerById = (id: string) => {
+    setRulers(list => {
+      if (list.length <= 1) return list;
+      const filtered = list.filter(r => r.id !== id);
+      if (activeRulerId === id && filtered[0]) setActiveRulerId(filtered[0].id);
+      return filtered;
+    });
+  };
   const [lineDraft, setLineDraft] = useState<{start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number};stage:1|2|3}|null>(null);
   const lineDragRef = useRef<{pointerId:number}|null>(null);
   const [navigationOnly, setNavigationOnly] = useState(false);
-  const [shapeType, setShapeType] = useState<'rectangle' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'arrow'>('rectangle');
+  const [shapeType, setShapeType] = useState<'rectangle' | 'roundedRect' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'arrow'>('rectangle');
   const [shapeMode, setShapeMode] = useState<'vector' | 'raster'>('vector');
   const [shapeFill, setShapeFill] = useState(true);
   const [shapeStroke, setShapeStroke] = useState(true);
+  const [shapeFillColor, setShapeFillColor] = useState<string | null>(null);
+  const [shapeStrokeColor, setShapeStrokeColor] = useState<string | null>(null);
   const [shapeStrokeWidth, setShapeStrokeWidth] = useState(5);
-  const shapeDragRef = useRef<{ pointerId: number; start: {x:number;y:number}; end: {x:number;y:number} } | null>(null);
+  const [shapeStrokeDash, setShapeStrokeDash] = useState<'solid' | 'dashed' | 'dotted'>('solid');
+  const [shapeCornerRadius, setShapeCornerRadius] = useState(28);
+  const [shapeSides, setShapeSides] = useState(6);
+  const [shapeInnerRatio, setShapeInnerRatio] = useState(0.45);
+  const [shapeLockAspect, setShapeLockAspect] = useState(false);
+  const [shapeFromCenter, setShapeFromCenter] = useState(false);
+  const shapeDragRef = useRef<{ pointerId: number; anchor: {x:number;y:number}; start: {x:number;y:number}; end: {x:number;y:number} } | null>(null);
   const shapePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const shapePreviewSequenceRef = useRef(0);
   const [pendingShape, setPendingShape] = useState<{ start: {x:number;y:number}; end: {x:number;y:number}; rotation: number } | null>(null);
-  const shapeTransformDragRef = useRef<{ pointerId:number; handleIndex:number; bounds:{x:number;y:number;width:number;height:number}; start:{x:number;y:number}; end:{x:number;y:number}; rotation:number; startAngle:number } | null>(null);
+  const shapeTransformDragRef = useRef<{ pointerId:number; handleIndex:number; bounds:{x:number;y:number;width:number;height:number}; start:{x:number;y:number}; end:{x:number;y:number}; rotation:number; startAngle:number; startPointer:{x:number;y:number} } | null>(null);
   const [smearGroupTool, setSmearGroupTool] = useState<'smear' | 'blur'>('smear');
   const [smearPickerOpen, setSmearPickerOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState<'freehand' | 'polygon'>('freehand');
@@ -152,7 +257,26 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [brushSpacing, setBrushSpacing] = useState(DEFAULT_BRUSH_DYNAMICS.spacing);
   const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>(DEFAULT_BRUSH_DYNAMICS.blend);
   const [brushPreset, setBrushPreset] = useState<'hard' | 'soft' | 'airbrush' | 'pencil'>('hard');
-  const [brushSettingsTab, setBrushSettingsTab] = useState<'tip' | 'dynamics' | 'scatter'>('tip');
+  const [brushSettingsTab, setBrushSettingsTab] = useState<'tip' | 'dynamics' | 'scatter' | 'texture'>('tip');
+  const [brushTexture, setBrushTexture] = useState<BrushTextureSettings>({ ...DEFAULT_BRUSH_TEXTURE });
+  const [builtinBrushTextures] = useState<BrushTexturePattern[]>(() => getBuiltinBrushTextures());
+  const [importedBrushTextures, setImportedBrushTextures] = useState<BrushTexturePattern[]>([]);
+  const [textureBufferVersion, setTextureBufferVersion] = useState(0);
+  const textureImportInputRef = useRef<HTMLInputElement | null>(null);
+  const textureRawStrokeRef = useRef<HTMLCanvasElement | null>(null);
+  const textureRawCtxRef = useRef<{ canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null }>({ canvas: null, ctx: null });
+  const textureDabCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textureAppliedDirtyRef = useRef<{ active: boolean; minX: number; minY: number; maxX: number; maxY: number }>({
+    active: false, minX: 0, minY: 0, maxX: 0, maxY: 0,
+  });
+  const allBrushTextures = React.useMemo(
+    () => [...builtinBrushTextures, ...importedBrushTextures],
+    [builtinBrushTextures, importedBrushTextures]
+  );
+  const activeBrushTexture = React.useMemo(
+    () => allBrushTextures.find((t) => t.id === brushTexture.patternId) ?? builtinBrushTextures[0],
+    [allBrushTextures, brushTexture.patternId, builtinBrushTextures]
+  );
   const [brushDynamics, setBrushDynamics] = useState<Omit<BrushDynamicsSettings, 'hardness' | 'flow' | 'spacing' | 'blend'>>({
     roundness: DEFAULT_BRUSH_DYNAMICS.roundness,
     angle: DEFAULT_BRUSH_DYNAMICS.angle,
@@ -222,6 +346,60 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     };
     img.src = activeBrushTip.dataUrl;
   }, [activeBrushTip, activeBrushTipId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadImportedBrushTextures().then((saved) => {
+      if (!cancelled && saved.length > 0) setImportedBrushTextures(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeBrushTexture) return;
+    if (getCachedTextureGrayBuffer(activeBrushTexture.id)) return;
+    let cancelled = false;
+    ensureTextureGrayBuffer(activeBrushTexture).then((buf) => {
+      if (!cancelled && buf) setTextureBufferVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBrushTexture]);
+
+  const updateBrushTexture = (patch: Partial<BrushTextureSettings>) => {
+    setBrushTexture((curr) => ({ ...curr, ...patch }));
+  };
+
+  const handleImportTextureFile = async (file?: File) => {
+    if (!file) return;
+    setBrushImportStatus(null);
+    try {
+      const pattern = await importBrushTextureFile(file);
+      const next = [...importedBrushTextures, pattern];
+      setImportedBrushTextures(next);
+      await saveImportedBrushTextures(next);
+      setBrushTexture((curr) => ({ ...curr, enabled: true, patternId: pattern.id }));
+      setTextureBufferVersion((v) => v + 1);
+      setBrushImportStatus({ kind: 'ok', text: `Texture "${pattern.name}" berhasil diimpor.` });
+    } catch (err) {
+      setBrushImportStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengimpor file texture.',
+      });
+    }
+  };
+
+  const handleDeleteImportedTexture = async (patternId: string) => {
+    const next = importedBrushTextures.filter((t) => t.id !== patternId);
+    setImportedBrushTextures(next);
+    await saveImportedBrushTextures(next);
+    if (brushTexture.patternId === patternId) {
+      setBrushTexture((curr) => ({ ...curr, patternId: builtinBrushTextures[0]?.id ?? 'tex-paper' }));
+    }
+  };
 
   const updateBrushDynamics = (patch: Partial<typeof brushDynamics>) => {
     setBrushDynamics((curr) => ({ ...curr, ...patch }));
@@ -407,6 +585,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     distRemainder: number;
     hasClip: boolean;
     ctxSaved: boolean;
+    strokeTexture?: boolean;
   }>({
     target: 'buffered',
     blend: 'source-over',
@@ -1195,6 +1374,19 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     return next;
   };
 
+  const hasActiveBrushTexture = () =>
+    brushTexture.enabled && Boolean(getCachedTextureGrayBuffer(brushTexture.patternId));
+
+  const getTextureRawCanvas = (): HTMLCanvasElement => {
+    if (!textureRawStrokeRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 1024;
+      textureRawStrokeRef.current = c;
+    }
+    return textureRawStrokeRef.current;
+  };
+
   const hasPhotoshopDynamics = () => (
     brushDynamics.roundness < 99.5 ||
     Math.abs(brushDynamics.angle % 360) > 0.5 ||
@@ -1210,6 +1402,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     brushDynamics.saturationJitter > 0 ||
     brushDynamics.brightnessJitter > 0 ||
     brushDynamics.wetEdges ||
+    (brushTexture.enabled && brushTexture.textureEachTip) ||
     (brushDynamics.pressureSize && brushStrokePressureRef.current < 0.99) ||
     (brushDynamics.pressureOpacity && brushStrokePressureRef.current < 0.99)
   );
@@ -1233,6 +1426,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     for (let x = 0; x < w; x += 16) {
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
     }
+
+    const previewStrokeCanvas = document.createElement('canvas');
+    previewStrokeCanvas.width = w;
+    previewStrokeCanvas.height = h;
+    const pctx = previewStrokeCanvas.getContext('2d')!;
+    const texBuf = brushTexture.enabled ? getCachedTextureGrayBuffer(brushTexture.patternId) : null;
 
     const previewColor = activeTool === 'eraser' ? '#cbd5e1' : paintSettings.color;
     const baseSize = Math.max(4, Math.min(34, paintSettings.size * 0.55));
@@ -1278,28 +1477,28 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       for (let c = 0; c < count; c++) {
         const ox = scat > 0 ? (rand(10 + c * 3) - 0.5) * scat * 2 : 0;
         const oy = scat > 0 ? (rand(11 + c * 3) - 0.5) * scat * 2 : 0;
-        ctx.save();
-        ctx.translate(px + ox, py + oy);
-        ctx.rotate(angleRad);
-        ctx.scale(brushDynamics.flipX ? -1 : 1, (brushDynamics.flipY ? -1 : 1) * roundScale);
-        ctx.globalAlpha = dabAlpha;
+        pctx.save();
+        pctx.translate(px + ox, py + oy);
+        pctx.rotate(angleRad);
+        pctx.scale(brushDynamics.flipX ? -1 : 1, (brushDynamics.flipY ? -1 : 1) * roundScale);
+        pctx.globalAlpha = dabAlpha;
         if (!isRound && maskImg && maskImg.complete && maskImg.naturalWidth > 0) {
-          ctx.drawImage(tintBrushMask(maskImg, previewColor, Math.max(8, dSize * 2)), -dSize * 0.5, -dSize * 0.5, dSize, dSize);
+          pctx.drawImage(tintBrushMask(maskImg, previewColor, Math.max(8, dSize * 2)), -dSize * 0.5, -dSize * 0.5, dSize, dSize);
         } else {
           const r = dSize * 0.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          pctx.beginPath();
+          pctx.arc(0, 0, r, 0, Math.PI * 2);
           if (roundHardness >= 99) {
-            ctx.fillStyle = previewColor;
+            pctx.fillStyle = previewColor;
           } else {
-            const g = ctx.createRadialGradient(0, 0, r * (roundHardness / 100), 0, 0, r);
+            const g = pctx.createRadialGradient(0, 0, r * (roundHardness / 100), 0, 0, r);
             g.addColorStop(0, previewColor);
             g.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = g;
+            pctx.fillStyle = g;
           }
-          ctx.fill();
+          pctx.fill();
         }
-        ctx.restore();
+        pctx.restore();
       }
     };
 
@@ -1312,6 +1511,21 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         drawDab(pts[i].x, pts[i].y, pts[i].t, pts[i].ang, i + 1);
       }
     }
+
+    if (texBuf) {
+      const imgData = pctx.getImageData(0, 0, w, h);
+      applyBrushTextureToImageData(
+        imgData,
+        0,
+        0,
+        texBuf,
+        brushTexture.textureEachTip
+          ? { ...brushTexture, scale: Math.max(20, brushTexture.scale * 0.75) }
+          : brushTexture
+      );
+      pctx.putImageData(imgData, 0, 0);
+    }
+    ctx.drawImage(previewStrokeCanvas, 0, 0);
   }, [
     toolSettingsOpen,
     activeTool,
@@ -1326,6 +1540,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     brushFlow,
     brushSpacing,
     brushDynamics,
+    brushTexture,
+    textureBufferVersion,
   ]);
 
   const expandDirtyRect = (x: number, y: number, radius: number) => {
@@ -1686,10 +1902,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
     const isEraser = mode.target === 'eraser';
     const isDirect = mode.target === 'direct';
-    const targetCanvas = isDirect ? paintCanvasRef.current : strokePreviewRef.current;
+    const useStrokeTexture = Boolean(mode.strokeTexture);
+    const useRawBuffer = useStrokeTexture;
+    const activeTexBuf = brushTexture.enabled ? getCachedTextureGrayBuffer(brushTexture.patternId) : null;
+    const useTipTexture = Boolean(activeTexBuf && brushTexture.textureEachTip && !useStrokeTexture);
+    const targetCanvas = isDirect
+      ? paintCanvasRef.current
+      : useRawBuffer
+        ? getTextureRawCanvas()
+        : strokePreviewRef.current;
     const ctx = isDirect
       ? getCachedCtx(targetCanvas, paintCtxRef)
-      : getCachedCtx(targetCanvas, previewCtxRef);
+      : useRawBuffer
+        ? getCachedCtx(targetCanvas, textureRawCtxRef)
+        : getCachedCtx(targetCanvas, previewCtxRef);
     if (!ctx) return;
 
     const stamp = brushStampRef.current;
@@ -1773,6 +1999,41 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           srcHalf = drawDim * 0.5;
         }
 
+        if (useTipTexture && activeTexBuf) {
+          const dabDim = Math.max(4, Math.min(512, Math.ceil(drawDim)));
+          const dabCanvas = textureDabCanvasRef.current ?? document.createElement('canvas');
+          textureDabCanvasRef.current = dabCanvas;
+          if (dabCanvas.width !== dabDim || dabCanvas.height !== dabDim) {
+            dabCanvas.width = dabDim;
+            dabCanvas.height = dabDim;
+          }
+          const dctx = dabCanvas.getContext('2d');
+          if (dctx) {
+            dctx.clearRect(0, 0, dabDim, dabDim);
+            dctx.globalCompositeOperation = 'source-over';
+            dctx.globalAlpha = 1;
+            dctx.drawImage(drawSrc, 0, 0, dabDim, dabDim);
+            const imgData = dctx.getImageData(0, 0, dabDim, dabDim);
+            const maxDepth = brushTexture.depth;
+            const minDepth = Math.min(maxDepth, brushTexture.minimumDepth);
+            const jitterAmt = brushTexture.depthJitter / 100;
+            const tipDepth =
+              jitterAmt > 0
+                ? minDepth + (maxDepth - minDepth) * (1 - Math.random() * jitterAmt)
+                : maxDepth;
+            applyBrushTextureToImageData(
+              imgData,
+              Math.floor(px + ox - srcHalf),
+              Math.floor(py + oy - srcHalf),
+              activeTexBuf,
+              brushTexture,
+              tipDepth
+            );
+            dctx.putImageData(imgData, 0, 0);
+            drawSrc = dabCanvas;
+          }
+        }
+
         ctx.save();
         ctx.translate(px + ox, py + oy);
         ctx.rotate(angleRad);
@@ -1834,6 +2095,35 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     expandDirtyRect(minX, minY, dirtyPadRadius);
     expandDirtyRect(maxX, maxY, dirtyPadRadius);
 
+    // Composite raw textured stroke buffer into strokePreviewRef
+    if (useRawBuffer && activeTexBuf) {
+      const pad = Math.ceil(dirtyPadRadius) + 4;
+      const rx0 = Math.max(0, Math.floor(minX - pad));
+      const ry0 = Math.max(0, Math.floor(minY - pad));
+      const rx1 = Math.min(1024, Math.ceil(maxX + pad));
+      const ry1 = Math.min(1024, Math.ceil(maxY + pad));
+      const rw = rx1 - rx0;
+      const rh = ry1 - ry0;
+      const rawCanvas = getTextureRawCanvas();
+      const rawCtx = getCachedCtx(rawCanvas, textureRawCtxRef);
+      const prevCtx = getCachedCtx(strokePreviewRef.current, previewCtxRef);
+      if (rw > 0 && rh > 0 && rawCtx && prevCtx) {
+        const imgData = rawCtx.getImageData(rx0, ry0, rw, rh);
+        applyBrushTextureToImageData(imgData, rx0, ry0, activeTexBuf, brushTexture);
+        prevCtx.putImageData(imgData, rx0, ry0);
+        const texDirty = textureAppliedDirtyRef.current;
+        if (!texDirty.active) {
+          texDirty.active = true;
+          texDirty.minX = rx0; texDirty.minY = ry0; texDirty.maxX = rx1; texDirty.maxY = ry1;
+        } else {
+          if (rx0 < texDirty.minX) texDirty.minX = rx0;
+          if (ry0 < texDirty.minY) texDirty.minY = ry0;
+          if (rx1 > texDirty.maxX) texDirty.maxX = rx1;
+          if (ry1 > texDirty.maxY) texDirty.maxY = ry1;
+        }
+      }
+    }
+
     if (isEraser) {
       const pad = Math.ceil(radius) + 3;
       const rx0 = Math.max(0, Math.floor(minX - pad));
@@ -1854,9 +2144,54 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
   };
 
-  const beginBufferedStroke = (x: number, y: number) => {
+  const applyManualRulerPostAA = () => {
+    const enabledRulers = rulersRef.current.filter(r => r.enabled);
+    const canvas = paintCanvasRef.current;
+    const ctx = getCachedCtx(canvas, paintCtxRef);
+    if (!canvas || !ctx || !canvasReadyRef.current || enabledRulers.length === 0) return;
+    ensureUndoSnapshot();
+    applyRulerEdgePostAA(ctx, enabledRulers, rulerAAWidthRef.current, undefined, canvas.width);
+    if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, canvas.width, canvas.height);
+    eraserBackupDirtyRef.current = true;
+    isLayerDirtyRef.current = true;
+    saveActiveLayer(true);
+  };
+
+  const applyStrokeRulerSnap = (rawX: number, rawY: number, isStart: boolean): Point2D => {
+    if (!rulersVisibleRef.current) {
+      if (isStart) {
+        strokeRulerSnapRef.current = false;
+        strokeSnapRulerIdRef.current = null;
+      }
+      return { x: rawX, y: rawY };
+    }
+    const activeList = rulersRef.current;
+    if (isStart) {
+      const hit = findNearestRulerSnap({ x: rawX, y: rawY }, activeList);
+      if (hit) {
+        const matched = activeList.find(r => r.id === hit.rulerId);
+        const shouldSnap = Boolean(matched && hit.dist <= matched.snapRadius);
+        strokeRulerSnapRef.current = shouldSnap;
+        strokeSnapRulerIdRef.current = shouldSnap ? hit.rulerId : null;
+        return shouldSnap ? hit.snapped : { x: rawX, y: rawY };
+      }
+      strokeRulerSnapRef.current = false;
+      strokeSnapRulerIdRef.current = null;
+      return { x: rawX, y: rawY };
+    }
+    if (!strokeRulerSnapRef.current || !strokeSnapRulerIdRef.current) return { x: rawX, y: rawY };
+    const hit = findNearestRulerSnap({ x: rawX, y: rawY }, activeList, strokeSnapRulerIdRef.current);
+    return hit ? hit.snapped : { x: rawX, y: rawY };
+  };
+
+  const beginBufferedStroke = (rawX: number, rawY: number): Point2D => {
     cancelPendingSave();
     ensureUndoSnapshot();
+    const snappedStart = applyStrokeRulerSnap(rawX, rawY, true);
+    const x = snappedStart.x;
+    const y = snappedStart.y;
+    const enabledRulers = rulersVisibleRef.current ? rulersRef.current.filter(r => r.enabled) : [];
+    const hasRulerClip = enabledRulers.length > 0;
     const isEraser = activeTool === 'eraser';
     const isSmear = activeTool === 'smear';
     const isBlur = activeTool === 'blur';
@@ -1877,9 +2212,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
       if (ctx) {
         ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.filter = 'none';
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1;
         if (hasClip) applySelectionClip(ctx);
+        if (hasRulerClip) applyMultipleRulerClips(ctx, enabledRulers);
       }
       if (isSmear) initSmearCarry(x, y, radius);
       strokeModeRef.current = {
@@ -1890,19 +2228,24 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         radius,
         spacing,
         distRemainder: 0,
-        hasClip,
+        hasClip: hasClip || hasRulerClip,
         ctxSaved: !!ctx,
       };
       drawingRef.current = { active: true, lastX: x, lastY: y };
       stampSegment(x, y, x, y, true);
-      return;
+      return snappedStart;
     }
 
-    // Fast path: opaque source-over brush with no lasso clip and no Photoshop dynamics draws directly
+    // Fast path: opaque source-over brush with no lasso/ruler clip, no texture, and no Photoshop dynamics draws directly
     // onto paintCanvas with zero preview blit or clear on pointerup.
+    const texActive = hasActiveBrushTexture();
+    const useStrokeTexture = texActive && !brushTexture.textureEachTip;
+    const useRawBuffer = useStrokeTexture;
     const canDrawDirect =
       !isEraser &&
       !hasClip &&
+      !hasRulerClip &&
+      !texActive &&
       brushBlend === 'source-over' &&
       opacity >= 0.999 &&
       flowAlpha >= 0.999 &&
@@ -1910,44 +2253,182 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const target: 'direct' | 'buffered' | 'eraser' = isEraser ? 'eraser' : canDrawDirect ? 'direct' : 'buffered';
 
     getBrushStamp(paintSettings.size, hardness, paintSettings.color, isEraser);
+    textureAppliedDirtyRef.current.active = false;
 
     const layerOpacity = selectedLayer?.opacity ?? 1;
     const preview = strokePreviewRef.current;
     if (isEraser) {
       ensureEraserBackup();
       if (preview) preview.style.opacity = '0';
-      const pCtx = getCachedCtx(preview, previewCtxRef);
+      const drawCanvas = useRawBuffer ? getTextureRawCanvas() : preview;
+      const drawCtxRef = useRawBuffer ? textureRawCtxRef : previewCtxRef;
+      const pCtx = getCachedCtx(drawCanvas, drawCtxRef);
       if (pCtx) {
+        if (useRawBuffer) {
+          pCtx.setTransform(1, 0, 0, 1, 0, 0);
+          pCtx.clearRect(0, 0, 1024, 1024);
+        }
         pCtx.save();
+        pCtx.setTransform(1, 0, 0, 1, 0, 0);
+        pCtx.filter = 'none';
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.globalAlpha = opacity * flowAlpha;
         if (hasClip) applySelectionClip(pCtx);
+        if (hasRulerClip) applyMultipleRulerClips(pCtx, enabledRulers);
       }
-      strokeModeRef.current = { target, blend: 'destination-out', opacity, flowAlpha, radius, spacing, distRemainder: 0, hasClip, ctxSaved: !!pCtx };
+      strokeModeRef.current = {
+        target,
+        blend: 'destination-out',
+        opacity,
+        flowAlpha,
+        radius,
+        spacing,
+        distRemainder: 0,
+        hasClip: hasClip || hasRulerClip,
+        ctxSaved: !!pCtx,
+        strokeTexture: useStrokeTexture,
+      };
     } else if (canDrawDirect) {
       const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
       if (ctx) {
         ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.filter = 'none';
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1;
       }
-      strokeModeRef.current = { target, blend: 'source-over', opacity: 1, flowAlpha: 1, radius, spacing, distRemainder: 0, hasClip: false, ctxSaved: !!ctx };
+      strokeModeRef.current = { target, blend: 'source-over', opacity: 1, flowAlpha: 1, radius, spacing, distRemainder: 0, hasClip: false, ctxSaved: !!ctx, strokeTexture: false };
     } else {
-      const pCtx = getCachedCtx(preview, previewCtxRef);
+      const drawCanvas = useRawBuffer ? getTextureRawCanvas() : preview;
+      const drawCtxRef = useRawBuffer ? textureRawCtxRef : previewCtxRef;
+      const pCtx = getCachedCtx(drawCanvas, drawCtxRef);
       if (preview) {
         preview.style.opacity = String(brushBlend === 'source-over' ? layerOpacity * opacity : layerOpacity);
       }
       if (pCtx) {
+        if (useRawBuffer) {
+          pCtx.setTransform(1, 0, 0, 1, 0, 0);
+          pCtx.clearRect(0, 0, 1024, 1024);
+        }
         pCtx.save();
+        pCtx.setTransform(1, 0, 0, 1, 0, 0);
+        pCtx.filter = 'none';
         pCtx.globalCompositeOperation = 'source-over';
         pCtx.globalAlpha = brushBlend === 'source-over' ? flowAlpha : opacity * flowAlpha;
         if (hasClip) applySelectionClip(pCtx);
+        if (hasRulerClip) applyMultipleRulerClips(pCtx, enabledRulers);
       }
-      strokeModeRef.current = { target, blend: brushBlend, opacity, flowAlpha, radius, spacing, distRemainder: 0, hasClip, ctxSaved: !!pCtx };
+      strokeModeRef.current = {
+        target,
+        blend: brushBlend,
+        opacity,
+        flowAlpha,
+        radius,
+        spacing,
+        distRemainder: 0,
+        hasClip: hasClip || hasRulerClip,
+        ctxSaved: !!pCtx,
+        strokeTexture: useStrokeTexture,
+      };
     }
 
     drawingRef.current = { active: true, lastX: x, lastY: y };
     stampSegment(x, y, x, y, true);
+    return snappedStart;
+  };
+
+  const beginRulerDrag = (
+    e: React.PointerEvent<SVGElement>,
+    rulerId: string,
+    mode: 'move' | 'rotate' | 'resize-w' | 'resize-h' | 'resize-both' | 'resize-left' | 'resize-right',
+    signX = 1,
+    signY = 1
+  ) => {
+    const targetRuler = rulersRef.current.find(r => r.id === rulerId);
+    if (!targetRuler) return;
+    setActiveRulerId(rulerId);
+    if (targetRuler.locked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = clientToCanvas(e.clientX, e.clientY);
+    rulerDragRef.current = {
+      pointerId: e.pointerId,
+      rulerId,
+      mode,
+      startPointer: pt,
+      startRuler: targetRuler,
+      startAngle: Math.atan2(pt.y - targetRuler.cy, pt.x - targetRuler.cx),
+      signX,
+      signY,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const moveRulerDrag = (e: React.PointerEvent<SVGElement>) => {
+    const drag = rulerDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = clientToCanvas(e.clientX, e.clientY);
+    const s = drag.startRuler;
+
+    if (drag.mode === 'move') {
+      const nextCx = Math.max(0, Math.min(1024, s.cx + (pt.x - drag.startPointer.x)));
+      const nextCy = Math.max(0, Math.min(1024, s.cy + (pt.y - drag.startPointer.y)));
+      updateRulerById(drag.rulerId, { cx: nextCx, cy: nextCy });
+      return;
+    }
+
+    if (drag.mode === 'rotate') {
+      const curAngle = Math.atan2(pt.y - s.cy, pt.x - s.cx);
+      let nextRot = s.rotation + ((curAngle - drag.startAngle) * 180) / Math.PI;
+      if (e.shiftKey) nextRot = Math.round(nextRot / 15) * 15;
+      nextRot = ((nextRot % 360) + 540) % 360 - 180;
+      updateRulerById(drag.rulerId, { rotation: nextRot });
+      return;
+    }
+
+    // Transform pointer delta into ruler's local rotated frame
+    const rad = (-s.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = pt.x - s.cx;
+    const dy = pt.y - s.cy;
+    const lx = dx * cos - dy * sin;
+    const ly = dx * sin + dy * cos;
+    const lock = s.lockAspect || e.shiftKey;
+
+    if (drag.mode === 'resize-left' || drag.mode === 'resize-right') {
+      const nextW = Math.max(120, Math.min(1200, Math.abs(lx) * 2));
+      updateRulerById(drag.rulerId, { width: nextW });
+      return;
+    }
+
+    let nextW = s.width;
+    let nextH = s.height;
+    if (drag.mode === 'resize-w' || drag.mode === 'resize-both') {
+      nextW = Math.max(64, Math.min(980, Math.abs(lx) * 2));
+    }
+    if (drag.mode === 'resize-h' || drag.mode === 'resize-both') {
+      nextH = Math.max(48, Math.min(980, Math.abs(ly) * 2));
+    }
+    if (lock) {
+      if (drag.mode === 'resize-w') nextH = nextW;
+      else if (drag.mode === 'resize-h') nextW = nextH;
+      else {
+        const size = Math.max(nextW, nextH);
+        nextW = size;
+        nextH = size;
+      }
+    }
+    updateRulerById(drag.rulerId, { width: nextW, height: nextH });
+  };
+
+  const endRulerDrag = (e: React.PointerEvent<SVGElement>) => {
+    if (rulerDragRef.current?.pointerId === e.pointerId) {
+      e.stopPropagation();
+      rulerDragRef.current = null;
+    }
   };
 
   const restoreStrokeCtx = () => {
@@ -1957,7 +2438,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const isDirectPaintTarget = mode.target === 'direct' || mode.target === 'smear' || mode.target === 'blur';
     const ctx = isDirectPaintTarget
       ? getCachedCtx(paintCanvasRef.current, paintCtxRef)
-      : getCachedCtx(strokePreviewRef.current, previewCtxRef);
+      : mode.strokeTexture
+        ? getCachedCtx(getTextureRawCanvas(), textureRawCtxRef)
+        : getCachedCtx(strokePreviewRef.current, previewCtxRef);
     ctx?.restore();
   };
 
@@ -1969,6 +2452,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const h = dirty.maxY - dirty.minY;
       if (w > 0 && h > 0) pCtx.clearRect(dirty.minX, dirty.minY, w, h);
     }
+    const texDirty = textureAppliedDirtyRef.current;
+    const rawCtx = textureRawStrokeRef.current ? getCachedCtx(textureRawStrokeRef.current, textureRawCtxRef) : null;
+    if (texDirty.active && rawCtx) {
+      const tw = texDirty.maxX - texDirty.minX;
+      const th = texDirty.maxY - texDirty.minY;
+      if (tw > 0 && th > 0) rawCtx.clearRect(texDirty.minX, texDirty.minY, tw, th);
+    }
+    texDirty.active = false;
     dirty.active = false;
     if (strokePreviewRef.current) {
       strokePreviewRef.current.style.opacity = String(selectedLayer?.opacity ?? 1);
@@ -1978,6 +2469,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const cancelBufferedStroke = () => {
     if (!drawingRef.current.active) return;
     drawingRef.current.active = false;
+    strokeRulerSnapRef.current = false;
+    strokeSnapRulerIdRef.current = null;
     const mode = strokeModeRef.current;
     const dirty = strokeDirtyRef.current;
     restoreStrokeCtx();
@@ -1997,21 +2490,42 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const finishBufferedStroke = () => {
     if (!drawingRef.current.active) return;
     drawingRef.current.active = false;
+    strokeRulerSnapRef.current = false;
+    strokeSnapRulerIdRef.current = null;
     const mode = strokeModeRef.current;
     const dirty = strokeDirtyRef.current;
     restoreStrokeCtx();
 
-    const w = dirty.active ? dirty.maxX - dirty.minX : 0;
-    const h = dirty.active ? dirty.maxY - dirty.minY : 0;
-    const minX = dirty.minX;
-    const minY = dirty.minY;
-    const maxX = dirty.maxX;
-    const maxY = dirty.maxY;
+    const enabledRulers = rulersVisibleRef.current ? rulersRef.current.filter(r => r.enabled) : [];
+    const applyPostAA = enabledRulers.length > 0 && rulerAARef.current;
+    const aaPad = applyPostAA ? Math.ceil(rulerAAWidthRef.current) + 2 : 0;
+
+    let minX = dirty.minX;
+    let minY = dirty.minY;
+    let maxX = dirty.maxX;
+    let maxY = dirty.maxY;
+    if (dirty.active && aaPad > 0) {
+      minX = Math.max(0, minX - aaPad);
+      minY = Math.max(0, minY - aaPad);
+      maxX = Math.min(1024, maxX + aaPad);
+      maxY = Math.min(1024, maxY + aaPad);
+      dirty.minX = minX;
+      dirty.minY = minY;
+      dirty.maxX = maxX;
+      dirty.maxY = maxY;
+    }
+
+    const w = dirty.active ? maxX - minX : 0;
+    const h = dirty.active ? maxY - minY : 0;
     const paintCanvas = paintCanvasRef.current;
     const pCtx = getCachedCtx(paintCanvas, paintCtxRef);
     const preview = strokePreviewRef.current;
+    const prevCtx = getCachedCtx(preview, previewCtxRef);
 
     if (mode.target === 'buffered' && pCtx && preview && w > 0 && h > 0) {
+      if (applyPostAA && prevCtx) {
+        applyRulerEdgePostAA(prevCtx, enabledRulers, rulerAAWidthRef.current, { x0: minX, y0: minY, x1: maxX, y1: maxY });
+      }
       pCtx.save();
       pCtx.globalCompositeOperation = mode.blend;
       pCtx.globalAlpha = mode.blend === 'source-over' ? mode.opacity : 1;
@@ -2020,8 +2534,17 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       eraserBackupDirtyRef.current = true;
       clearDirtyPreview();
     } else if (mode.target === 'eraser' && w > 0 && h > 0) {
-      // Patch only the touched region into eraserBackup so consecutive eraser strokes stay instant.
       const backup = eraserBackupRef.current;
+      if (applyPostAA && prevCtx && pCtx && backup && preview) {
+        applyRulerEdgePostAA(prevCtx, enabledRulers, rulerAAWidthRef.current, { x0: minX, y0: minY, x1: maxX, y1: maxY });
+        pCtx.save();
+        pCtx.clearRect(minX, minY, w, h);
+        pCtx.drawImage(backup, minX, minY, w, h, minX, minY, w, h);
+        pCtx.globalCompositeOperation = 'destination-out';
+        pCtx.drawImage(preview, minX, minY, w, h, minX, minY, w, h);
+        pCtx.restore();
+      }
+      // Patch only the touched region into eraserBackup so consecutive eraser strokes stay instant.
       if (backup && paintCanvas && !eraserBackupDirtyRef.current) {
         const bctx = backup.getContext('2d');
         if (bctx) {
@@ -2091,62 +2614,247 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const isStrokeTool = (tool: typeof activeTool) =>
     tool === 'brush' || tool === 'eraser' || tool === 'smear' || tool === 'blur';
 
+  const isLinearShape = (type: typeof shapeType) => type === 'line' || type === 'arrow';
+  const resolvedShapeFill = shapeFillColor ?? paintSettings.color;
+  const resolvedShapeStroke = shapeStrokeColor ?? paintSettings.color;
+
+  const getShapeDashArray = (): number[] => {
+    const w = Math.max(1, shapeStrokeWidth);
+    if (shapeStrokeDash === 'dashed') return [w * 3.2, w * 2];
+    if (shapeStrokeDash === 'dotted') return [0.01, w * 2.1];
+    return [];
+  };
+
+  const constrainShapeDrag = (
+    anchor: {x:number;y:number},
+    pt: {x:number;y:number},
+    lockAspect: boolean,
+    fromCenter: boolean
+  ): { start: {x:number;y:number}; end: {x:number;y:number} } => {
+    let dx = pt.x - anchor.x;
+    let dy = pt.y - anchor.y;
+    if (isLinearShape(shapeType)) {
+      if (lockAspect) {
+        const len = Math.hypot(dx, dy);
+        const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+        dx = Math.cos(angle) * len;
+        dy = Math.sin(angle) * len;
+      }
+      if (fromCenter) {
+        return {
+          start: { x: anchor.x - dx, y: anchor.y - dy },
+          end: { x: anchor.x + dx, y: anchor.y + dy },
+        };
+      }
+      return { start: anchor, end: { x: anchor.x + dx, y: anchor.y + dy } };
+    }
+    if (lockAspect) {
+      const size = Math.max(Math.abs(dx), Math.abs(dy));
+      dx = (dx < 0 ? -1 : 1) * size;
+      dy = (dy < 0 ? -1 : 1) * size;
+    }
+    if (fromCenter) {
+      return {
+        start: { x: anchor.x - dx, y: anchor.y - dy },
+        end: { x: anchor.x + dx, y: anchor.y + dy },
+      };
+    }
+    return { start: anchor, end: { x: anchor.x + dx, y: anchor.y + dy } };
+  };
+
+  const getArrowPoints = (start: {x:number;y:number}, end: {x:number;y:number}): [number, number][] => {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const baseHead = Math.min(len * 0.55, Math.max(18, shapeStrokeWidth * 3.2));
+    const headLen = Math.max(8, baseHead);
+    const shaftHalf = Math.min(headLen * 0.34, Math.max(3, shapeStrokeWidth * 0.6 + len * 0.035));
+    const headHalf = Math.max(shaftHalf * 1.9, headLen * 0.62);
+    const bx = end.x - ux * headLen;
+    const by = end.y - uy * headLen;
+    return [
+      [start.x + nx * shaftHalf, start.y + ny * shaftHalf],
+      [bx + nx * shaftHalf, by + ny * shaftHalf],
+      [bx + nx * headHalf, by + ny * headHalf],
+      [end.x, end.y],
+      [bx - nx * headHalf, by - ny * headHalf],
+      [bx - nx * shaftHalf, by - ny * shaftHalf],
+      [start.x - nx * shaftHalf, start.y - ny * shaftHalf],
+    ];
+  };
+
+  const getShapePolygonPoints = (start: {x:number;y:number}, end: {x:number;y:number}): [number, number][] => {
+    if (shapeType === 'arrow') return getArrowPoints(start, end);
+    const left = Math.min(start.x, end.x), right = Math.max(start.x, end.x);
+    const top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y);
+    const width = Math.max(0.5, right - left), height = Math.max(0.5, bottom - top);
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    if (shapeType === 'triangle') {
+      return [[cx, top], [right, bottom], [left, bottom]];
+    }
+    const sides = Math.max(3, Math.min(16, Math.round(shapeSides)));
+    if (shapeType === 'star') {
+      const inner = Math.max(0.15, Math.min(0.85, shapeInnerRatio));
+      return Array.from({ length: sides * 2 }, (_, i) => {
+        const a = -Math.PI / 2 + (i * Math.PI) / sides;
+        const r = i % 2 === 0 ? 0.5 : 0.5 * inner;
+        return [cx + Math.cos(a) * width * r, cy + Math.sin(a) * height * r] as [number, number];
+      });
+    }
+    return Array.from({ length: sides }, (_, i) => {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / sides;
+      return [cx + Math.cos(a) * width * 0.5, cy + Math.sin(a) * height * 0.5] as [number, number];
+    });
+  };
+
+  const getShapeCornerRadius = (width: number, height: number): number => {
+    if (shapeType !== 'roundedRect') return 0;
+    return Math.max(0, Math.min(shapeCornerRadius, Math.min(width, height) / 2));
+  };
+
   const getShapeGeometry = (start: {x:number;y:number}, end: {x:number;y:number}) => {
     const left = Math.min(start.x, end.x), right = Math.max(start.x, end.x);
     const top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y);
     const width = Math.max(0.5, right - left), height = Math.max(0.5, bottom - top);
     const cx = (left + right) / 2, cy = (top + bottom) / 2;
-    if (shapeType === 'line') return { tag: 'line', attrs: `x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}"` };
-    if (shapeType === 'rectangle') return { tag: 'rect', attrs: `x="${left}" y="${top}" width="${width}" height="${height}" rx="0"` };
-    if (shapeType === 'ellipse') return { tag: 'ellipse', attrs: `cx="${cx}" cy="${cy}" rx="${width/2}" ry="${height/2}"` };
-    const points = shapeType === 'triangle'
-      ? [[cx,top],[right,bottom],[left,bottom]]
-      : shapeType === 'arrow'
-        ? [[left,cy-height*.16],[right-width*.34,cy-height*.16],[right-width*.34,top],[right,bottom===top?top:cy],[right-width*.34,bottom],[right-width*.34,cy+height*.16],[left,cy+height*.16]]
-        : shapeType === 'star'
-          ? Array.from({length:10},(_,i)=>{const a=-Math.PI/2+i*Math.PI/5;const r=i%2===0?0.5:0.22;return [cx+Math.cos(a)*width*r,cy+Math.sin(a)*height*r];})
-          : Array.from({length:6},(_,i)=>{const a=-Math.PI/2+i*Math.PI/3;return [cx+Math.cos(a)*width*.5,cy+Math.sin(a)*height*.5];});
-    return { tag: 'polygon', attrs: `points="${points.map(p=>p.join(',')).join(' ')}"` };
+    if (shapeType === 'line') {
+      return { tag: 'line', attrs: `x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}"` };
+    }
+    if (shapeType === 'rectangle' || shapeType === 'roundedRect') {
+      const rx = getShapeCornerRadius(width, height);
+      return { tag: 'rect', attrs: `x="${left}" y="${top}" width="${width}" height="${height}" rx="${rx}" ry="${rx}"` };
+    }
+    if (shapeType === 'ellipse') {
+      return { tag: 'ellipse', attrs: `cx="${cx}" cy="${cy}" rx="${width/2}" ry="${height/2}"` };
+    }
+    const points = getShapePolygonPoints(start, end);
+    return { tag: 'polygon', attrs: `points="${points.map(p => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(' ')}"` };
   };
 
   const shapeSvgElement = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const geometry = getShapeGeometry(start, end);
-    const fill = shapeFill && shapeType !== 'line' ? paintSettings.color : 'none';
-    const stroke = shapeStroke ? paintSettings.color : 'none';
-    const element = `<${geometry.tag} ${geometry.attrs} fill="${fill}" stroke="${stroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
-    if (!rotation) return element;
+    const fill = shapeFill && shapeType !== 'line' ? resolvedShapeFill : 'none';
+    const stroke = shapeStroke ? resolvedShapeStroke : 'none';
+    const dashArr = getShapeDashArray();
+    const dashAttr = dashArr.length ? ` stroke-dasharray="${dashArr.map(v => v.toFixed(2)).join(' ')}"` : '';
+    const lineCap = shapeStrokeDash === 'dotted' ? 'round' : 'round';
+    const element = `<${geometry.tag} ${geometry.attrs} fill="${fill}" stroke="${stroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="${lineCap}" stroke-linejoin="round"${dashAttr} opacity="${paintSettings.opacity}"/>`;
+    if (!rotation || isLinearShape(shapeType)) return element;
     const cx = (start.x + end.x) / 2, cy = (start.y + end.y) / 2;
-    return `<g transform="rotate(${rotation} ${cx} ${cy})">${element}</g>`;
+    return `<g transform="rotate(${rotation.toFixed(2)} ${cx.toFixed(2)} ${cy.toFixed(2)})">${element}</g>`;
+  };
+
+  const renderShapeToCtx = (
+    ctx: CanvasRenderingContext2D,
+    start: {x:number;y:number},
+    end: {x:number;y:number},
+    rotation = 0
+  ) => {
+    const left = Math.min(start.x, end.x), right = Math.max(start.x, end.x);
+    const top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y);
+    const width = Math.max(0.5, right - left), height = Math.max(0.5, bottom - top);
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    const useFill = shapeFill && shapeType !== 'line';
+    const useStroke = shapeStroke;
+    if (!useFill && !useStroke) return;
+
+    ctx.save();
+    ctx.globalAlpha = paintSettings.opacity;
+    if (rotation && !isLinearShape(shapeType)) {
+      ctx.translate(cx, cy);
+      ctx.rotate((rotation * Math.PI) / 180);
+      ctx.translate(-cx, -cy);
+    }
+
+    ctx.beginPath();
+    if (shapeType === 'line') {
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+    } else if (shapeType === 'rectangle' || shapeType === 'roundedRect') {
+      const r = getShapeCornerRadius(width, height);
+      if (r > 0 && typeof ctx.roundRect === 'function') {
+        ctx.roundRect(left, top, width, height, r);
+      } else if (r > 0) {
+        ctx.moveTo(left + r, top);
+        ctx.arcTo(right, top, right, bottom, r);
+        ctx.arcTo(right, bottom, left, bottom, r);
+        ctx.arcTo(left, bottom, left, top, r);
+        ctx.arcTo(left, top, right, top, r);
+        ctx.closePath();
+      } else {
+        ctx.rect(left, top, width, height);
+      }
+    } else if (shapeType === 'ellipse') {
+      ctx.ellipse(cx, cy, width / 2, height / 2, 0, 0, Math.PI * 2);
+    } else {
+      const pts = getShapePolygonPoints(start, end);
+      pts.forEach(([px, py], idx) => (idx === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.closePath();
+    }
+
+    if (useFill) {
+      ctx.fillStyle = resolvedShapeFill;
+      ctx.fill();
+    }
+    if (useStroke) {
+      ctx.strokeStyle = resolvedShapeStroke;
+      ctx.lineWidth = shapeStrokeWidth;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(getShapeDashArray());
+      ctx.stroke();
+    }
+    ctx.restore();
   };
 
   const drawShapePreview = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const canvas = shapePreviewRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    ctx.clearRect(0,0,canvas.width,canvas.height);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${shapeSvgElement(start,end,rotation)}</svg>`;
-    const sequence = ++shapePreviewSequenceRef.current;
-    const image = new Image();
-    image.onload = () => {
-      if (sequence !== shapePreviewSequenceRef.current) return;
-      ctx.clearRect(0,0,1024,1024);
-      ctx.drawImage(image,0,0);
-    };
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    shapePreviewSequenceRef.current++;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    renderShapeToCtx(ctx, start, end, rotation);
   };
 
   const clearShapePreview = () => {
     shapePreviewSequenceRef.current++;
     const ctx = shapePreviewRef.current?.getContext('2d');
-    ctx?.clearRect(0,0,1024,1024);
+    ctx?.clearRect(0, 0, 1024, 1024);
   };
+
+  useEffect(() => {
+    if (activeTool === 'shape' && pendingShape) {
+      drawShapePreview(pendingShape.start, pendingShape.end, pendingShape.rotation);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeTool,
+    pendingShape,
+    shapeType,
+    shapeFill,
+    shapeStroke,
+    shapeFillColor,
+    shapeStrokeColor,
+    shapeStrokeWidth,
+    shapeStrokeDash,
+    shapeCornerRadius,
+    shapeSides,
+    shapeInnerRatio,
+    paintSettings.color,
+    paintSettings.opacity,
+  ]);
 
   const commitShape = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const canvas = paintCanvasRef.current;
     if (!canvas || !canvasReadyRef.current || !selectedLayer) return;
-    if (Math.hypot(end.x-start.x,end.y-start.y) < 1) return;
-    const element = shapeSvgElement(start,end,rotation);
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 1) return;
+    if (!shapeFill && !shapeStroke) return;
     if (shapeMode === 'vector') {
+      const element = shapeSvgElement(start, end, rotation);
       const existingVector = selectedLayer.kind === 'vector';
       const id = existingVector ? selectedLayer.id : 'vector-' + Date.now();
       const name = existingVector ? selectedLayer.name : 'Vector Layer';
@@ -2154,11 +2862,12 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${content}</svg>`;
       const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgContent);
       const nextLayer: PaintLayer = { id, name, dataUrl, visible: true, opacity: 1, kind: 'vector', svgContent: content };
+      const insertAt = Math.max(0, layers.findIndex(layer => layer.id === selectedLayerId) + 1);
       const next = existingVector
         ? layers.map(layer => layer.id === id ? nextLayer : layer)
-        : [...layers.slice(0, Math.max(0,layers.findIndex(layer=>layer.id===selectedLayerId)+1)), nextLayer, ...layers.slice(Math.max(0,layers.findIndex(layer=>layer.id===selectedLayerId)+1))];
+        : [...layers.slice(0, insertAt), nextLayer, ...layers.slice(insertAt)];
       if (isLayerDirtyRef.current) saveActiveLayer(true);
-      setLayers(next);
+      commitLayers(next);
       setSelectedLayerId(id);
       resetPaintHistory();
       return;
@@ -2166,24 +2875,61 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const ctx = getCachedCtx(canvas, paintCtxRef);
     if (!ctx) return;
     ensureUndoSnapshot();
-    const image = new Image();
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${element}</svg>`;
-    image.onload = () => {
-      ctx.drawImage(image,0,0);
-      if (selectedLayerId) pushPaintHistoryRect(selectedLayerId,Math.min(start.x,end.x)-shapeStrokeWidth,Math.min(start.y,end.y)-shapeStrokeWidth,Math.max(start.x,end.x)+shapeStrokeWidth,Math.max(start.y,end.y)+shapeStrokeWidth);
-      eraserBackupDirtyRef.current = true;
-      isLayerDirtyRef.current = true;
-      if (selectedLayer.kind === 'vector') {
-        setLayers(current=>current.map(layer=>layer.id===selectedLayerId?{...layer,kind:'raster',svgContent:undefined}:layer));
-      }
-      saveActiveLayer(true);
-    };
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    ctx.save();
+    if (selection.length >= 3) applySelectionClip(ctx);
+    renderShapeToCtx(ctx, start, end, rotation);
+    ctx.restore();
+    if (selectedLayerId) {
+      const left = Math.min(start.x, end.x), right = Math.max(start.x, end.x);
+      const top = Math.min(start.y, end.y), bottom = Math.max(start.y, end.y);
+      const cx = (left + right) / 2, cy = (top + bottom) / 2;
+      const rad = Math.hypot(right - left, bottom - top) / 2 + shapeStrokeWidth + 6;
+      const minX = rotation ? Math.max(0, cx - rad) : Math.max(0, left - shapeStrokeWidth - 4);
+      const minY = rotation ? Math.max(0, cy - rad) : Math.max(0, top - shapeStrokeWidth - 4);
+      const maxX = rotation ? Math.min(1024, cx + rad) : Math.min(1024, right + shapeStrokeWidth + 4);
+      const maxY = rotation ? Math.min(1024, cy + rad) : Math.min(1024, bottom + shapeStrokeWidth + 4);
+      pushPaintHistoryRect(selectedLayerId, minX, minY, maxX, maxY);
+    }
+    eraserBackupDirtyRef.current = true;
+    isLayerDirtyRef.current = true;
+    if (selectedLayer.kind === 'vector') {
+      setLayers(current => current.map(layer => layer.id === selectedLayerId ? { ...layer, kind: 'raster', svgContent: undefined } : layer));
+    }
+    saveActiveLayer(true);
   };
 
+  useEffect(() => {
+    if (activeTool !== 'shape' || !pendingShape) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitShape(pendingShape.start, pendingShape.end, pendingShape.rotation);
+        setPendingShape(null);
+        clearShapePreview();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingShape(null);
+        clearShapePreview();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+        const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+        setPendingShape(curr => curr ? {
+          start: { x: curr.start.x + dx, y: curr.start.y + dy },
+          end: { x: curr.end.x + dx, y: curr.end.y + dy },
+          rotation: curr.rotation,
+        } : null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const lineSvgElement = (d: {start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number}}) =>
-    `<path d="M ${d.start.x} ${d.start.y} Q ${d.control.x} ${d.control.y} ${d.end.x} ${d.end.y}" fill="none" stroke="${paintSettings.color}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
+    `<path d="M ${d.start.x} ${d.start.y} Q ${d.control.x} ${d.control.y} ${d.end.x} ${d.end.y}" fill="none" stroke="${resolvedShapeStroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
   const drawLinePreview = (d: {start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number}}) => {
     const canvas=shapePreviewRef.current,ctx=canvas?.getContext('2d');if(!canvas||!ctx)return;
     const seq=++shapePreviewSequenceRef.current;
@@ -2201,7 +2947,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const layer:PaintLayer={id,name,dataUrl,visible:true,opacity:1,kind:'vector',svgContent:content};
       const i=layers.findIndex(x=>x.id===selectedLayerId);
       const next=existing?layers.map(x=>x.id===id?layer:x):[...layers.slice(0,Math.max(0,i+1)),layer,...layers.slice(Math.max(0,i+1))];
-      if(isLayerDirtyRef.current)saveActiveLayer(true);setLayers(next);setSelectedLayerId(id);resetPaintHistory();return;
+      if(isLayerDirtyRef.current)saveActiveLayer(true);
+      commitLayers(next);
+      setSelectedLayerId(id);
+      resetPaintHistory();
+      return;
     }
     const ctx=getCachedCtx(canvas,paintCtxRef);if(!ctx)return;ensureUndoSnapshot();
     const img=new Image(),svg=`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${element}</svg>`;
@@ -2334,8 +3084,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (activeTool === 'shape') {
       const pt = getCanvasPoint(e);
       setPendingShape(null);
-      setPendingShape(null);
-      shapeDragRef.current = { pointerId: e.pointerId, start: pt, end: pt };
+      shapeDragRef.current = { pointerId: e.pointerId, anchor: pt, start: pt, end: pt };
       e.currentTarget.setPointerCapture(e.pointerId);
       drawShapePreview(pt, pt);
       return;
@@ -2415,12 +3164,39 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const ctx = getCachedCtx(canvas, paintCtxRef);
       if (ctx) {
         ensureUndoSnapshot();
-        ctx.save();
-        if (selection.length >= 3) applySelectionClip(ctx);
-        ctx.globalAlpha = paintSettings.opacity;
-        ctx.fillStyle = paintSettings.color;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
+        const enabledRulers = rulersVisibleRef.current ? rulersRef.current.filter(r => r.enabled) : [];
+        if (enabledRulers.length > 0 && rulerAARef.current) {
+          let fillBuf = rulerOrigPatchRef.current;
+          if (!fillBuf) {
+            fillBuf = document.createElement('canvas');
+            fillBuf.width = 1024;
+            fillBuf.height = 1024;
+            rulerOrigPatchRef.current = fillBuf;
+          }
+          const fCtx = fillBuf.getContext('2d');
+          if (fCtx) {
+            fCtx.save();
+            fCtx.clearRect(0, 0, 1024, 1024);
+            if (selection.length >= 3) applySelectionClip(fCtx);
+            applyMultipleRulerClips(fCtx, enabledRulers);
+            fCtx.globalAlpha = paintSettings.opacity;
+            fCtx.fillStyle = paintSettings.color;
+            fCtx.fillRect(0, 0, 1024, 1024);
+            fCtx.restore();
+            applyRulerEdgePostAA(fCtx, enabledRulers, rulerAAWidthRef.current, undefined, 1024);
+            ctx.save();
+            ctx.drawImage(fillBuf, 0, 0);
+            ctx.restore();
+          }
+        } else {
+          ctx.save();
+          if (selection.length >= 3) applySelectionClip(ctx);
+          if (enabledRulers.length > 0) applyMultipleRulerClips(ctx, enabledRulers);
+          ctx.globalAlpha = paintSettings.opacity;
+          ctx.fillStyle = paintSettings.color;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.restore();
+        }
         if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, canvas.width, canvas.height);
         eraserBackupDirtyRef.current = true;
         isLayerDirtyRef.current = true;
@@ -2447,30 +3223,99 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
     if (activeTool === 'shape' && shapeTransformDragRef.current?.pointerId === e.pointerId) {
       const drag = shapeTransformDragRef.current;
-      const pt = getCanvasPoint(e);
-      if (drag.handleIndex === 8) {
-        const angle = Math.atan2(pt.y - (drag.bounds.y + drag.bounds.height/2), pt.x - (drag.bounds.x + drag.bounds.width/2));
-        const rotation = drag.rotation + (angle - drag.startAngle) * 180 / Math.PI;
+      const pt = clientToCanvas(e.clientX, e.clientY);
+      const lockAspect = shapeLockAspect || e.shiftKey;
+      if (drag.handleIndex === -1) {
+        const dx = pt.x - drag.startPointer.x;
+        const dy = pt.y - drag.startPointer.y;
+        const nextStart = { x: drag.start.x + dx, y: drag.start.y + dy };
+        const nextEnd = { x: drag.end.x + dx, y: drag.end.y + dy };
+        setPendingShape({ start: nextStart, end: nextEnd, rotation: drag.rotation });
+        drawShapePreview(nextStart, nextEnd, drag.rotation);
+      } else if (drag.handleIndex === 10 || drag.handleIndex === 11) {
+        const other = drag.handleIndex === 10 ? drag.end : drag.start;
+        let nx = pt.x, ny = pt.y;
+        if (lockAspect) {
+          const dx = pt.x - other.x, dy = pt.y - other.y;
+          const len = Math.hypot(dx, dy);
+          const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          nx = other.x + Math.cos(ang) * len;
+          ny = other.y + Math.sin(ang) * len;
+        }
+        const nextStart = drag.handleIndex === 10 ? { x: nx, y: ny } : drag.start;
+        const nextEnd = drag.handleIndex === 11 ? { x: nx, y: ny } : drag.end;
+        setPendingShape({ start: nextStart, end: nextEnd, rotation: 0 });
+        drawShapePreview(nextStart, nextEnd, 0);
+      } else if (drag.handleIndex === 8) {
+        const cx = drag.bounds.x + drag.bounds.width / 2;
+        const cy = drag.bounds.y + drag.bounds.height / 2;
+        const angle = Math.atan2(pt.y - cy, pt.x - cx);
+        let rotation = drag.rotation + ((angle - drag.startAngle) * 180) / Math.PI;
+        if (e.shiftKey) rotation = Math.round(rotation / 15) * 15;
+        rotation = ((rotation % 360) + 540) % 360 - 180;
         setPendingShape({ start: drag.start, end: drag.end, rotation });
         drawShapePreview(drag.start, drag.end, rotation);
       } else {
-        const left = Math.min(drag.start.x, drag.end.x), right = Math.max(drag.start.x, drag.end.x);
-        const top = Math.min(drag.start.y, drag.end.y), bottom = Math.max(drag.start.y, drag.end.y);
-        const cols = [0,1,2,0,2,0,1,2], rows = [0,0,0,1,1,2,2,2];
-        const col = cols[drag.handleIndex], row = rows[drag.handleIndex];
-        const oppositeX = col === 0 ? right : col === 2 ? left : (left+right)/2;
-        const oppositeY = row === 0 ? bottom : row === 2 ? top : (top+bottom)/2;
-        const nextStart = { x: col === 1 ? left : (col === 0 ? Math.min(pt.x, oppositeX) : Math.min(oppositeX, pt.x)), y: row === 1 ? top : (row === 0 ? Math.min(pt.y, oppositeY) : Math.min(oppositeY, pt.y)) };
-        const nextEnd = { x: col === 1 ? right : Math.max(pt.x, oppositeX), y: row === 1 ? bottom : Math.max(pt.y, oppositeY) };
+        const origLeft = drag.bounds.x;
+        const origTop = drag.bounds.y;
+        const origRight = origLeft + drag.bounds.width;
+        const origBottom = origTop + drag.bounds.height;
+        const origCx = (origLeft + origRight) / 2;
+        const origCy = (origTop + origBottom) / 2;
+        const rad = (drag.rotation * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        // Transform pointer into the shape's unrotated local frame around its original center
+        const relX = pt.x - origCx;
+        const relY = pt.y - origCy;
+        const lx = origCx + relX * cos + relY * sin;
+        const ly = origCy - relX * sin + relY * cos;
+
+        const cols = [0, 1, 2, 0, 2, 0, 1, 2];
+        const rows = [0, 0, 0, 1, 1, 2, 2, 2];
+        const col = cols[drag.handleIndex];
+        const row = rows[drag.handleIndex];
+        let nLeft = col === 0 ? lx : origLeft;
+        let nRight = col === 2 ? lx : origRight;
+        let nTop = row === 0 ? ly : origTop;
+        let nBottom = row === 2 ? ly : origBottom;
+        if (nLeft > nRight) [nLeft, nRight] = [nRight, nLeft];
+        if (nTop > nBottom) [nTop, nBottom] = [nBottom, nTop];
+        if (lockAspect && (col !== 1 && row !== 1)) {
+          const w = Math.max(1, nRight - nLeft);
+          const h = Math.max(1, nBottom - nTop);
+          const side = Math.max(w, h);
+          if (col === 0) nLeft = origRight - side;
+          else nRight = origLeft + side;
+          if (row === 0) nTop = origBottom - side;
+          else nBottom = origTop + side;
+        }
+        const halfW = Math.max(0.5, (nRight - nLeft) / 2);
+        const halfH = Math.max(0.5, (nBottom - nTop) / 2);
+        const localCx = (nLeft + nRight) / 2 - origCx;
+        const localCy = (nTop + nBottom) / 2 - origCy;
+        // Rotate new center back into canvas space so the opposite handle stays pinned
+        const worldCx = origCx + localCx * cos - localCy * sin;
+        const worldCy = origCy + localCx * sin + localCy * cos;
+        const nextStart = { x: worldCx - halfW, y: worldCy - halfH };
+        const nextEnd = { x: worldCx + halfW, y: worldCy + halfH };
         setPendingShape({ start: nextStart, end: nextEnd, rotation: drag.rotation });
         drawShapePreview(nextStart, nextEnd, drag.rotation);
       }
       return;
     }
     if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
+      const drag = shapeDragRef.current;
       const pt = getCanvasPoint(e);
-      shapeDragRef.current.end = pt;
-      drawShapePreview(shapeDragRef.current.start, pt);
+      const { start, end } = constrainShapeDrag(
+        drag.anchor,
+        pt,
+        shapeLockAspect || e.shiftKey,
+        shapeFromCenter || e.altKey
+      );
+      drag.start = start;
+      drag.end = end;
+      drawShapePreview(start, end);
       return;
     }
     if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
@@ -2497,8 +3342,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const smoothFactor = 1 - Math.min(0.88, (brushDynamics.smoothing / 100) * 0.88);
     const applyPt = (rawX: number, rawY: number, pressure: number, lx: number, ly: number) => {
       brushStrokePressureRef.current = pressure;
-      const sx = brushDynamics.smoothing > 0 ? lx + (rawX - lx) * smoothFactor : rawX;
-      const sy = brushDynamics.smoothing > 0 ? ly + (rawY - ly) * smoothFactor : rawY;
+      const snapped = applyStrokeRulerSnap(rawX, rawY, false);
+      const sx = strokeRulerSnapRef.current
+        ? snapped.x
+        : brushDynamics.smoothing > 0 ? lx + (snapped.x - lx) * smoothFactor : snapped.x;
+      const sy = strokeRulerSnapRef.current
+        ? snapped.y
+        : brushDynamics.smoothing > 0 ? ly + (snapped.y - ly) * smoothFactor : snapped.y;
       stampSegment(lx, ly, sx, sy, false);
       return [sx, sy] as const;
     };
@@ -2533,9 +3383,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       const drag = shapeDragRef.current;
       shapeDragRef.current = null;
       if (e.type !== 'pointercancel') {
-        const end = getCanvasPoint(e);
-        if (Math.hypot(end.x - drag.start.x, end.y - drag.start.y) >= 2) {
-          const draft = { start: drag.start, end, rotation: 0 };
+        const pt = getCanvasPoint(e);
+        const { start, end } = constrainShapeDrag(
+          drag.anchor,
+          pt,
+          shapeLockAspect || e.shiftKey,
+          shapeFromCenter || e.altKey
+        );
+        if (Math.hypot(end.x - start.x, end.y - start.y) >= 2) {
+          const draft = { start, end, rotation: 0 };
           setPendingShape(draft);
           drawShapePreview(draft.start, draft.end, draft.rotation);
         } else clearShapePreview();
@@ -2682,6 +3538,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement | null)?.closest?.('[data-ruler-ui="true"]')) return;
     if (e.pointerType === 'touch') {
       touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPointsRef.current.size >= 2) {
@@ -2749,11 +3606,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           if (!canvas || !canvasReadyRef.current || !layer?.visible) return;
           pending.started = true;
           const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
-          beginBufferedStroke(startPt.x, startPt.y);
-          let lx = startPt.x;
-          let ly = startPt.y;
+          const snappedStart = beginBufferedStroke(startPt.x, startPt.y);
+          let lx = snappedStart.x;
+          let ly = snappedStart.y;
           for (let i = 0; i < pending.queued.length; i++) {
-            const q = pending.queued[i];
+            const q = applyStrokeRulerSnap(pending.queued[i].x, pending.queued[i].y, false);
             stampSegment(lx, ly, q.x, q.y, false);
             lx = q.x;
             ly = q.y;
@@ -2791,11 +3648,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           if (canvas && canvasReadyRef.current && layer?.visible) {
             pending.started = true;
             const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
-            beginBufferedStroke(startPt.x, startPt.y);
-            let lx = startPt.x;
-            let ly = startPt.y;
+            const snappedStart = beginBufferedStroke(startPt.x, startPt.y);
+            let lx = snappedStart.x;
+            let ly = snappedStart.y;
             for (let i = 0; i < pending.queued.length; i++) {
-              const q = pending.queued[i];
+              const q = applyStrokeRulerSnap(pending.queued[i].x, pending.queued[i].y, false);
               stampSegment(lx, ly, q.x, q.y, false);
               lx = q.x;
               ly = q.y;
@@ -2805,13 +3662,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               : null;
             if (coalesced && coalesced.length > 0) {
               for (let i = 0; i < coalesced.length; i++) {
-                const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+                const rawPt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+                const pt = applyStrokeRulerSnap(rawPt.x, rawPt.y, false);
                 stampSegment(lx, ly, pt.x, pt.y, false);
                 lx = pt.x;
                 ly = pt.y;
               }
             } else {
-              const pt = clientToCanvas(e.clientX, e.clientY);
+              const rawPt = clientToCanvas(e.clientX, e.clientY);
+              const pt = applyStrokeRulerSnap(rawPt.x, rawPt.y, false);
               stampSegment(lx, ly, pt.x, pt.y, false);
               lx = pt.x;
               ly = pt.y;
@@ -2865,7 +3724,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         let lx = drawingRef.current.lastX;
         let ly = drawingRef.current.lastY;
         for (let i = 0; i < coalesced.length; i++) {
-          const pt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+          const rawPt = clientToCanvas(coalesced[i].clientX, coalesced[i].clientY);
+          const pt = applyStrokeRulerSnap(rawPt.x, rawPt.y, false);
           stampSegment(lx, ly, pt.x, pt.y, false);
           lx = pt.x;
           ly = pt.y;
@@ -2873,7 +3733,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         drawingRef.current.lastX = lx;
         drawingRef.current.lastY = ly;
       } else {
-        const pt = clientToCanvas(e.clientX, e.clientY);
+        const rawPt = clientToCanvas(e.clientX, e.clientY);
+        const pt = applyStrokeRulerSnap(rawPt.x, rawPt.y, false);
         stampSegment(drawingRef.current.lastX, drawingRef.current.lastY, pt.x, pt.y, false);
         drawingRef.current.lastX = pt.x;
         drawingRef.current.lastY = pt.y;
@@ -2914,16 +3775,17 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
           const layer = layers.find(item => item.id === selectedLayerId);
           if (canvas && canvasReadyRef.current && layer?.visible) {
             const startPt = clientToCanvas(pending.startClientX, pending.startClientY);
-            beginBufferedStroke(startPt.x, startPt.y);
-            let lx = startPt.x;
-            let ly = startPt.y;
+            const snappedStart = beginBufferedStroke(startPt.x, startPt.y);
+            let lx = snappedStart.x;
+            let ly = snappedStart.y;
             for (let i = 0; i < pending.queued.length; i++) {
-              const q = pending.queued[i];
+              const q = applyStrokeRulerSnap(pending.queued[i].x, pending.queued[i].y, false);
               stampSegment(lx, ly, q.x, q.y, false);
               lx = q.x;
               ly = q.y;
             }
-            const endPt = clientToCanvas(e.clientX, e.clientY);
+            const rawEnd = clientToCanvas(e.clientX, e.clientY);
+            const endPt = applyStrokeRulerSnap(rawEnd.x, rawEnd.y, false);
             if (Math.hypot(endPt.x - lx, endPt.y - ly) > 0.2) {
               stampSegment(lx, ly, endPt.x, endPt.y, false);
             }
@@ -3092,7 +3954,57 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
                 {activeTool === 'line' && lineDraft && <div className="absolute left-3 bottom-16 z-[79] max-w-[min(75%,320px)] rounded-lg border border-sky-400/30 bg-[#11151d]/95 px-3 py-2 text-[11px] text-sky-100 shadow-xl pointer-events-none">{lineDraft.stage===1?'Line: ketuk titik kedua':lineDraft.stage===2?'Line: ketuk lalu seret titik ketiga untuk melengkungkan':'Line: ketuk titik keempat untuk konfirmasi'}</div>}
-                {activeTool === 'shape' && pendingShape && (() => { const left=Math.min(pendingShape.start.x,pendingShape.end.x), right=Math.max(pendingShape.start.x,pendingShape.end.x), top=Math.min(pendingShape.start.y,pendingShape.end.y), bottom=Math.max(pendingShape.start.y,pendingShape.end.y), cx=(left+right)/2, cy=(top+bottom)/2; const pts=[[left,top],[cx,top],[right,top],[left,cy],[right,cy],[left,bottom],[cx,bottom],[right,bottom]]; return <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{touchAction:'none'}}><g transform={`rotate(${pendingShape.rotation} ${cx} ${cy})`}><rect x={left} y={top} width={Math.max(1,right-left)} height={Math.max(1,bottom-top)} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="8 5" pointerEvents="none"/><line x1={cx} y1={top} x2={cx} y2={top-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none"/><circle cx={cx} cy={top-52} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{touchAction:'none',cursor:'grab'}} onPointerDown={e=>{e.preventDefault();e.stopPropagation();const pt=clientToCanvas(e.clientX,e.clientY);shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:8,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:Math.atan2(pt.y-cy,pt.x-cx)};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>{pts.map(([x,y],index)=><rect key={index} x={x-10} y={y-10} width="20" height="20" rx="3" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{touchAction:'none',cursor:'nwse-resize'}} pointerEvents="all" onPointerDown={e=>{e.preventDefault();e.stopPropagation();shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:index,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:0};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>)}</g></svg>; })()}
+                {activeTool === 'shape' && pendingShape && (() => {
+                  const linear = isLinearShape(shapeType);
+                  const left = Math.min(pendingShape.start.x, pendingShape.end.x);
+                  const right = Math.max(pendingShape.start.x, pendingShape.end.x);
+                  const top = Math.min(pendingShape.start.y, pendingShape.end.y);
+                  const bottom = Math.max(pendingShape.start.y, pendingShape.end.y);
+                  const w = Math.max(1, right - left);
+                  const h = Math.max(1, bottom - top);
+                  const cx = (left + right) / 2;
+                  const cy = (top + bottom) / 2;
+                  const beginDrag = (e: React.PointerEvent<SVGElement>, handleIndex: number) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pt = clientToCanvas(e.clientX, e.clientY);
+                    shapeTransformDragRef.current = {
+                      pointerId: e.pointerId,
+                      handleIndex,
+                      bounds: { x: left, y: top, width: w, height: h },
+                      start: pendingShape.start,
+                      end: pendingShape.end,
+                      rotation: pendingShape.rotation,
+                      startAngle: Math.atan2(pt.y - cy, pt.x - cx),
+                      startPointer: pt,
+                    };
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  };
+                  if (linear) {
+                    return (
+                      <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{ touchAction: 'none' }}>
+                        <line x1={pendingShape.start.x} y1={pendingShape.start.y} x2={pendingShape.end.x} y2={pendingShape.end.y} stroke="transparent" strokeWidth="28" pointerEvents="stroke" style={{ touchAction: 'none', cursor: 'move' }} onPointerDown={e => beginDrag(e, -1)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                        <line x1={pendingShape.start.x} y1={pendingShape.start.y} x2={pendingShape.end.x} y2={pendingShape.end.y} stroke="#38bdf8" strokeWidth="2" strokeDasharray="7 5" pointerEvents="none" />
+                        <circle cx={pendingShape.start.x} cy={pendingShape.start.y} r="11" fill="#fff" stroke="#0ea5e9" strokeWidth="3" pointerEvents="all" style={{ touchAction: 'none', cursor: 'grab' }} onPointerDown={e => beginDrag(e, 10)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                        <circle cx={pendingShape.end.x} cy={pendingShape.end.y} r="11" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{ touchAction: 'none', cursor: 'grab' }} onPointerDown={e => beginDrag(e, 11)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                      </svg>
+                    );
+                  }
+                  const pts = [[left, top], [cx, top], [right, top], [left, cy], [right, cy], [left, bottom], [cx, bottom], [right, bottom]];
+                  const cursors = ['nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize', 'ew-resize', 'nesw-resize', 'ns-resize', 'nwse-resize'];
+                  return (
+                    <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{ touchAction: 'none' }}>
+                      <g transform={`rotate(${pendingShape.rotation} ${cx} ${cy})`}>
+                        <rect x={left} y={top} width={w} height={h} fill="rgba(56,189,248,0.03)" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="8 5" pointerEvents="all" style={{ touchAction: 'none', cursor: 'move' }} onPointerDown={e => beginDrag(e, -1)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                        <line x1={cx} y1={top} x2={cx} y2={top - 42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
+                        <circle cx={cx} cy={top - 52} r="12" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{ touchAction: 'none', cursor: 'grab' }} onPointerDown={e => beginDrag(e, 8)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                        {pts.map(([x, y], index) => (
+                          <rect key={index} x={x - 9} y={y - 9} width="18" height="18" rx="3" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{ touchAction: 'none', cursor: cursors[index] }} pointerEvents="all" onPointerDown={e => beginDrag(e, index)} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any} />
+                        ))}
+                      </g>
+                    </svg>
+                  );
+                })()}
                 {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[45] w-full h-full overflow-visible" style={{touchAction:'none'}}>
                   <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
                   <line x1={layerTransformBounds.x+layerTransformBounds.width/2} y1={layerTransformBounds.y} x2={layerTransformBounds.x+layerTransformBounds.width/2} y2={layerTransformBounds.y-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
@@ -3110,6 +4022,349 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 </svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
+                {rulersVisible && rulers.some(r => r.enabled) && (() => {
+                  const orderedRulers = [
+                    ...rulers.filter(r => r.enabled && r.id !== activeRulerId),
+                    ...rulers.filter(r => r.enabled && r.id === activeRulerId),
+                  ];
+                  const rulerHandlers = {
+                    onPointerMove: moveRulerDrag,
+                    onPointerUp: endRulerDrag,
+                    onPointerCancel: endRulerDrag,
+                  };
+                  return (
+                    <svg
+                      viewBox="0 0 1024 1024"
+                      data-ruler-ui="true"
+                      style={{ touchAction: 'none' }}
+                      className="pointer-events-none absolute inset-0 z-[47] w-full h-full overflow-visible"
+                    >
+                      <defs>
+                        <filter id="rulerGlow" x="-20%" y="-20%" width="140%" height="140%">
+                          <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#f59e0b" floodOpacity="0.6" />
+                        </filter>
+                        <filter id="rulerGlowCyan" x="-20%" y="-20%" width="140%" height="140%">
+                          <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#38bdf8" floodOpacity="0.55" />
+                        </filter>
+                      </defs>
+                      {orderedRulers.map(r => {
+                        const isSelected = r.id === activeRulerId;
+                        const accent = r.snap ? '#f59e0b' : '#38bdf8';
+                        const glowFilter = r.snap ? 'url(#rulerGlow)' : 'url(#rulerGlowCyan)';
+                        const bodyFill = isSelected ? 'rgba(15, 23, 42, 0.56)' : 'rgba(15, 23, 42, 0.34)';
+                        const blockedTint = isSelected ? 'rgba(15, 23, 42, 0.22)' : 'rgba(15, 23, 42, 0.12)';
+                        const hw = Math.max(12, r.width * 0.5);
+                        const hh = Math.max(12, r.height * 0.5);
+                        const bandH = 74;
+                        const rotHandleOffset = r.shape === 'straight' ? (r.flipSide ? -(bandH + 46) : bandH + 46) : -(hh + 52);
+                        const rotStemStart = r.shape === 'straight' ? (r.flipSide ? -bandH : bandH) : -hh;
+                        const edgeStrokeW = isSelected ? 3.2 : 2.2;
+                        const canEdit = isSelected && !r.locked;
+                        const canSelectMove = !r.locked;
+                        const effectiveOpacity = isSelected ? r.opacity : Math.max(0.28, r.opacity * 0.68);
+
+                        const straightTicks: React.ReactNode[] = [];
+                        if (r.shape === 'straight') {
+                          const step = 20;
+                          const count = Math.floor(hw / step);
+                          const dir = r.flipSide ? -1 : 1;
+                          for (let i = -count; i <= count; i++) {
+                            const tx = i * step;
+                            const isMajor = i % 5 === 0;
+                            const isMid = i % 2 === 0;
+                            const len = isMajor ? 22 : isMid ? 14 : 9;
+                            straightTicks.push(
+                              <line key={i} x1={tx} y1={0} x2={tx} y2={dir * len} stroke={isMajor ? 'rgba(248,250,252,0.85)' : 'rgba(203,213,225,0.55)'} strokeWidth={isMajor ? 2 : 1.2} />
+                            );
+                          }
+                        }
+
+                        const curvePath = r.shape === 'frenchCurve' ? getFrenchCurveSvgPath(r.width, r.height, r.curveVariant) : '';
+                        const curvePts = r.shape === 'frenchCurve' ? sampleFrenchCurvePoints(r.width, r.height, r.curveVariant, 48) : [];
+                        const curveRibbonPath = r.shape === 'frenchCurve' && curvePts.length > 1
+                          ? (() => {
+                              const first = curvePts[0];
+                              const last = curvePts[curvePts.length - 1];
+                              const off = r.flipSide ? -56 : 56;
+                              const fwd = curvePts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L ');
+                              const rev = [...curvePts].reverse().map(p => `${p.x.toFixed(1)},${(p.y + off).toFixed(1)}`).join(' L ');
+                              return `M -2048 ${first.y} L ${fwd} L 2048 ${last.y} L 2048 ${last.y + off} L ${rev} L -2048 ${first.y + off} Z`;
+                            })()
+                          : '';
+                        const curveFullEdge = r.shape === 'frenchCurve' && curvePts.length > 1
+                          ? `M -2048 ${curvePts[0].y} L ${curvePts.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' L ')} L 2048 ${curvePts[curvePts.length - 1].y}`
+                          : '';
+                        const curveMidPt = curvePts.length ? curvePts[Math.floor(curvePts.length / 2)] : { x: 0, y: 0 };
+
+                        const triVerts = r.shape === 'triangle' ? getTriangleVertices(r.width, r.height) : null;
+                        const rectPath = r.shape === 'rect' ? getRoundedRectSvgPath(r.width, r.height, r.cornerRadius) : '';
+
+                        return (
+                          <g
+                            key={r.id}
+                            transform={`translate(${r.cx} ${r.cy}) rotate(${r.rotation})`}
+                            style={{ opacity: effectiveOpacity }}
+                          >
+                            {r.shape === 'straight' && (
+                              <>
+                                <rect
+                                  x={-hw}
+                                  y={r.flipSide ? -bandH : 0}
+                                  width={hw * 2}
+                                  height={bandH}
+                                  rx="8"
+                                  fill={bodyFill}
+                                  stroke={isSelected ? 'rgba(226,232,240,0.45)' : 'rgba(226,232,240,0.2)'}
+                                  strokeWidth="1.5"
+                                  pointerEvents={canSelectMove ? 'all' : 'none'}
+                                  style={{ cursor: canSelectMove ? 'move' : 'default', touchAction: 'none' }}
+                                  onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                  {...rulerHandlers}
+                                />
+                                <line x1={-2048} y1={0} x2={2048} y2={0} stroke={accent} strokeWidth="1.5" strokeDasharray="10 7" opacity="0.55" pointerEvents="none" />
+                                <line x1={-hw} y1={0} x2={hw} y2={0} stroke={accent} strokeWidth={edgeStrokeW} filter={glowFilter} pointerEvents="none" />
+                                <line
+                                  x1={-hw + 12}
+                                  y1={r.flipSide ? -bandH + 10 : bandH - 10}
+                                  x2={hw - 12}
+                                  y2={r.flipSide ? -bandH + 10 : bandH - 10}
+                                  stroke="rgba(148,163,184,0.35)"
+                                  strokeWidth="1.5"
+                                  strokeDasharray="6 6"
+                                  pointerEvents="none"
+                                />
+                                <g pointerEvents="none">{straightTicks}</g>
+                                <g transform={`translate(0 ${r.flipSide ? -bandH * 0.56 : bandH * 0.56})`} pointerEvents="none">
+                                  <rect x="-42" y="-12" width="84" height="24" rx="12" fill="rgba(15,23,42,0.88)" stroke={accent} strokeWidth="1.2" />
+                                  <text x="0" y="4" textAnchor="middle" fill="#f8fafc" fontSize="11" fontWeight="700" fontFamily="monospace">
+                                    {r.name.replace('Ruler ', '#')} · {Math.round(r.rotation)}°
+                                  </text>
+                                </g>
+                                {canEdit && (
+                                  <>
+                                    <rect
+                                      x={-hw - 11}
+                                      y={(r.flipSide ? -bandH * 0.5 : bandH * 0.5) - 11}
+                                      width="22"
+                                      height="22"
+                                      rx="6"
+                                      fill="#ffffff"
+                                      stroke={accent}
+                                      strokeWidth="2.5"
+                                      pointerEvents="all"
+                                      style={{ cursor: 'ew-resize', touchAction: 'none' }}
+                                      onPointerDown={e => beginRulerDrag(e, r.id, 'resize-left')}
+                                      {...rulerHandlers}
+                                    />
+                                    <rect
+                                      x={hw - 11}
+                                      y={(r.flipSide ? -bandH * 0.5 : bandH * 0.5) - 11}
+                                      width="22"
+                                      height="22"
+                                      rx="6"
+                                      fill="#ffffff"
+                                      stroke={accent}
+                                      strokeWidth="2.5"
+                                      pointerEvents="all"
+                                      style={{ cursor: 'ew-resize', touchAction: 'none' }}
+                                      onPointerDown={e => beginRulerDrag(e, r.id, 'resize-right')}
+                                      {...rulerHandlers}
+                                    />
+                                  </>
+                                )}
+                              </>
+                            )}
+
+                            {r.shape === 'ellipse' && (
+                              <>
+                                {!r.flipSide && (
+                                  <path
+                                    d={`M -2048 -2048 H 2048 V 2048 H -2048 Z M ${hw} 0 A ${hw} ${hh} 0 1 0 ${-hw} 0 A ${hw} ${hh} 0 1 0 ${hw} 0 Z`}
+                                    fillRule="evenodd"
+                                    fill={blockedTint}
+                                    pointerEvents="none"
+                                  />
+                                )}
+                                {r.flipSide && <ellipse cx={0} cy={0} rx={hw} ry={hh} fill={bodyFill} pointerEvents="none" />}
+                                <ellipse
+                                  cx={0}
+                                  cy={0}
+                                  rx={hw}
+                                  ry={hh}
+                                  fill="none"
+                                  stroke="transparent"
+                                  strokeWidth="26"
+                                  pointerEvents={canSelectMove ? 'stroke' : 'none'}
+                                  style={{ cursor: canSelectMove ? 'move' : 'default', touchAction: 'none' }}
+                                  onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                  {...rulerHandlers}
+                                />
+                                <ellipse cx={0} cy={0} rx={hw} ry={hh} fill="none" stroke={accent} strokeWidth={edgeStrokeW} filter={glowFilter} pointerEvents="none" />
+                                <g pointerEvents="none" opacity="0.7">
+                                  <line x1={-16} y1={0} x2={16} y2={0} stroke={accent} strokeWidth="1.5" />
+                                  <line x1={0} y1={-16} x2={0} y2={16} stroke={accent} strokeWidth="1.5" />
+                                  {Array.from({ length: 24 }, (_, idx) => {
+                                    const ang = (idx * 15 * Math.PI) / 180;
+                                    const isMaj = idx % 3 === 0;
+                                    const k1 = isMaj ? 0.91 : 0.95;
+                                    return (
+                                      <line
+                                        key={idx}
+                                        x1={Math.cos(ang) * hw * k1}
+                                        y1={Math.sin(ang) * hh * k1}
+                                        x2={Math.cos(ang) * hw}
+                                        y2={Math.sin(ang) * hh}
+                                        stroke={isMaj ? '#f8fafc' : '#cbd5e1'}
+                                        strokeWidth={isMaj ? 2 : 1.1}
+                                      />
+                                    );
+                                  })}
+                                </g>
+                                {canEdit && (
+                                  <>
+                                    <circle cx={0} cy={0} r="13" fill="rgba(15,23,42,0.8)" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'move', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'move')} {...rulerHandlers} />
+                                    <rect x={hw - 10} y={-10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-w')} {...rulerHandlers} />
+                                    <rect x={-hw - 10} y={-10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-w')} {...rulerHandlers} />
+                                    <rect x={-10} y={hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ns-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-h')} {...rulerHandlers} />
+                                    <rect x={hw - 9} y={hh - 9} width="18" height="18" rx="4" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'nwse-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-both')} {...rulerHandlers} />
+                                  </>
+                                )}
+                              </>
+                            )}
+
+                            {r.shape === 'rect' && (
+                              <>
+                                {!r.flipSide && (
+                                  <path
+                                    d={`M -2048 -2048 H 2048 V 2048 H -2048 Z ${rectPath}`}
+                                    fillRule="evenodd"
+                                    fill={blockedTint}
+                                    pointerEvents="none"
+                                  />
+                                )}
+                                {r.flipSide && <path d={rectPath} fill={bodyFill} pointerEvents="none" />}
+                                <path
+                                  d={rectPath}
+                                  fill="none"
+                                  stroke="transparent"
+                                  strokeWidth="26"
+                                  pointerEvents={canSelectMove ? 'stroke' : 'none'}
+                                  style={{ cursor: canSelectMove ? 'move' : 'default', touchAction: 'none' }}
+                                  onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                  {...rulerHandlers}
+                                />
+                                <path d={rectPath} fill="none" stroke={accent} strokeWidth={edgeStrokeW} filter={glowFilter} pointerEvents="none" />
+                                <g pointerEvents="none" opacity="0.65">
+                                  <line x1={-14} y1={0} x2={14} y2={0} stroke={accent} strokeWidth="1.4" />
+                                  <line x1={0} y1={-14} x2={0} y2={14} stroke={accent} strokeWidth="1.4" />
+                                </g>
+                                {canEdit && (
+                                  <>
+                                    <circle cx={0} cy={0} r="13" fill="rgba(15,23,42,0.8)" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'move', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'move')} {...rulerHandlers} />
+                                    <rect x={hw - 10} y={-10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-w')} {...rulerHandlers} />
+                                    <rect x={-10} y={hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ns-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-h')} {...rulerHandlers} />
+                                    <rect x={hw - 9} y={hh - 9} width="18" height="18" rx="4" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'nwse-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-both')} {...rulerHandlers} />
+                                    <rect x={-hw - 9} y={-hh - 9} width="18" height="18" rx="4" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'nwse-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-both')} {...rulerHandlers} />
+                                  </>
+                                )}
+                              </>
+                            )}
+
+                            {r.shape === 'triangle' && triVerts && (() => {
+                              const triPath = `M ${triVerts[0].x} ${triVerts[0].y} L ${triVerts[1].x} ${triVerts[1].y} L ${triVerts[2].x} ${triVerts[2].y} Z`;
+                              return (
+                                <>
+                                  {!r.flipSide && (
+                                    <path
+                                      d={`M -2048 -2048 H 2048 V 2048 H -2048 Z ${triPath}`}
+                                      fillRule="evenodd"
+                                      fill={blockedTint}
+                                      pointerEvents="none"
+                                    />
+                                  )}
+                                  {r.flipSide && <path d={triPath} fill={bodyFill} pointerEvents="none" />}
+                                  <path
+                                    d={triPath}
+                                    fill="none"
+                                    stroke="transparent"
+                                    strokeWidth="26"
+                                    pointerEvents={canSelectMove ? 'stroke' : 'none'}
+                                    style={{ cursor: canSelectMove ? 'move' : 'default', touchAction: 'none' }}
+                                    onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                    {...rulerHandlers}
+                                  />
+                                  <path d={triPath} fill="none" stroke={accent} strokeWidth={edgeStrokeW} strokeLinejoin="round" filter={glowFilter} pointerEvents="none" />
+                                  {canEdit && (
+                                    <>
+                                      <circle cx={0} cy={hh * 0.25} r="13" fill="rgba(15,23,42,0.8)" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'move', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'move')} {...rulerHandlers} />
+                                      <rect x={hw - 10} y={hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'nwse-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-both')} {...rulerHandlers} />
+                                      <rect x={-hw - 10} y={hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'nesw-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-both')} {...rulerHandlers} />
+                                      <rect x={-10} y={-hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ns-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-h')} {...rulerHandlers} />
+                                    </>
+                                  )}
+                                </>
+                              );
+                            })()}
+
+                            {r.shape === 'frenchCurve' && (
+                              <>
+                                <path
+                                  d={curveRibbonPath}
+                                  fill={bodyFill}
+                                  stroke="rgba(226,232,240,0.3)"
+                                  strokeWidth="1.2"
+                                  pointerEvents={canSelectMove ? 'all' : 'none'}
+                                  style={{ cursor: canSelectMove ? 'move' : 'default', touchAction: 'none' }}
+                                  onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                  {...rulerHandlers}
+                                />
+                                <path d={curveFullEdge} fill="none" stroke={accent} strokeWidth="1.5" strokeDasharray="10 7" opacity="0.55" pointerEvents="none" />
+                                <path d={curvePath} fill="none" stroke={accent} strokeWidth={edgeStrokeW} strokeLinecap="round" filter={glowFilter} pointerEvents="none" />
+                                {canEdit && (
+                                  <>
+                                    <circle
+                                      cx={curveMidPt.x}
+                                      cy={curveMidPt.y + (r.flipSide ? -32 : 32)}
+                                      r="13"
+                                      fill="rgba(15,23,42,0.88)"
+                                      stroke={accent}
+                                      strokeWidth="2.5"
+                                      pointerEvents="all"
+                                      style={{ cursor: 'move', touchAction: 'none' }}
+                                      onPointerDown={e => beginRulerDrag(e, r.id, 'move')}
+                                      {...rulerHandlers}
+                                    />
+                                    <rect x={hw - 10} y={-10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-w')} {...rulerHandlers} />
+                                    <rect x={-hw - 10} y={-10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-w')} {...rulerHandlers} />
+                                    <rect x={-10} y={hh - 10} width="20" height="20" rx="5" fill="#fff" stroke={accent} strokeWidth="2.5" pointerEvents="all" style={{ cursor: 'ns-resize', touchAction: 'none' }} onPointerDown={e => beginRulerDrag(e, r.id, 'resize-h')} {...rulerHandlers} />
+                                  </>
+                                )}
+                              </>
+                            )}
+
+                            {canEdit && (
+                              <>
+                                <line x1={0} y1={rotStemStart} x2={0} y2={rotHandleOffset} stroke={accent} strokeWidth="2" strokeDasharray="4 3" pointerEvents="none" />
+                                <circle
+                                  cx={0}
+                                  cy={rotHandleOffset}
+                                  r="14"
+                                  fill="#f59e0b"
+                                  stroke="#ffffff"
+                                  strokeWidth="3"
+                                  pointerEvents="all"
+                                  style={{ cursor: 'grab', touchAction: 'none' }}
+                                  onPointerDown={e => beginRulerDrag(e, r.id, 'rotate')}
+                                  {...rulerHandlers}
+                                />
+                              </>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  );
+                })()}
                 <canvas ref={uvOverlayRef} width={1024} height={1024}
                   className="pointer-events-none absolute inset-0 z-[60] w-full h-full" />
                 {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
@@ -3123,7 +4378,32 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
               </div>}
             </div>
-            {activeTool === 'shape' && pendingShape && <div className="absolute bottom-4 right-4 z-[80] flex items-center gap-2"><button type="button" onClick={() => { setPendingShape(null); clearShapePreview(); }} className="h-12 w-12 rounded-full border border-white/15 bg-[#202733] text-slate-200 shadow-xl flex items-center justify-center" aria-label="Batalkan shape"><X className="w-5 h-5"/></button><button type="button" onClick={() => { const draft=pendingShape; commitShape(draft.start,draft.end,draft.rotation); setPendingShape(null); clearShapePreview(); }} className="h-14 w-14 rounded-full bg-emerald-500 text-white shadow-xl flex items-center justify-center border-2 border-white/80" aria-label="Konfirmasi shape" title="Konfirmasi shape"><Check className="w-7 h-7" strokeWidth={3}/></button></div>}
+            {activeTool === 'shape' && pendingShape && (() => {
+              const w = Math.round(Math.abs(pendingShape.end.x - pendingShape.start.x));
+              const h = Math.round(Math.abs(pendingShape.end.y - pendingShape.start.y));
+              const rot = Math.round(pendingShape.rotation);
+              const len = Math.round(Math.hypot(pendingShape.end.x - pendingShape.start.x, pendingShape.end.y - pendingShape.start.y));
+              const canConfirm = shapeFill || shapeStroke;
+              return (
+                <div className="absolute bottom-4 right-4 z-[80] flex items-center gap-2">
+                  <div className="hidden sm:flex items-center gap-2 px-2.5 h-9 rounded-lg border border-white/10 bg-[#11151d]/95 text-[11px] font-mono text-slate-200 shadow-xl">
+                    <span>{isLinearShape(shapeType) ? `${len}px` : `${w} × ${h}`}</span>
+                    {!isLinearShape(shapeType) && rot !== 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingShape(curr => curr ? { ...curr, rotation: 0 } : null)}
+                        className="text-amber-300 hover:text-amber-200"
+                        title="Reset rotasi"
+                      >
+                        {rot}°
+                      </button>
+                    )}
+                  </div>
+                  <button type="button" onClick={() => { setPendingShape(null); clearShapePreview(); }} className="h-11 w-11 rounded-full border border-white/15 bg-[#202733] hover:bg-[#2a3342] text-slate-200 shadow-xl flex items-center justify-center" aria-label="Batalkan shape" title="Batalkan (Esc)"><X className="w-5 h-5"/></button>
+                  <button type="button" disabled={!canConfirm} onClick={() => { const draft=pendingShape; commitShape(draft.start,draft.end,draft.rotation); setPendingShape(null); clearShapePreview(); }} className="h-12 w-12 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-white shadow-xl flex items-center justify-center border-2 border-white/80" aria-label="Konfirmasi shape" title="Konfirmasi (Enter)"><Check className="w-6 h-6" strokeWidth={3}/></button>
+                </div>
+              );
+            })()}
             {selectedLayer && <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>}
             <div className="absolute right-3 top-3 sm:right-5 sm:top-5 flex items-center gap-1.5 rounded-lg bg-[#11151d]/95 border border-white/10 p-1.5 shadow-xl">
               <button type="button" onClick={() => zoomBy(0.8)} title="Zoom out" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomOut className="w-4 h-4" /></button>
@@ -3169,6 +4449,318 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               <MousePointer2 className="w-4 h-4" />
               {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
             </button>
+
+            {rulersVisible && activeRuler && (
+              <div
+                data-ruler-ui="true"
+                onPointerDown={e => e.stopPropagation()}
+                className="absolute top-3 left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100%-24px)] flex flex-col items-center gap-2 pointer-events-auto"
+              >
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-xl border border-white/15 bg-[#0f141d]/[0.96] px-2 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.55)] backdrop-blur-md">
+                  {RULER_SHAPES.map(shapeItem => {
+                    const active = activeRuler.shape === shapeItem.id;
+                    return (
+                      <button
+                        key={shapeItem.id}
+                        type="button"
+                        title={shapeItem.label}
+                        onClick={() => updateRulerById(activeRuler.id, { shape: shapeItem.id })}
+                        className={`h-8 shrink-0 px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-sky-500 text-slate-950 border-sky-300'
+                            : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                        }`}
+                      >
+                        {shapeItem.shortLabel}
+                      </button>
+                    );
+                  })}
+                  <div className="mx-1 h-5 w-px bg-white/15 shrink-0" />
+                  <label
+                    className={`h-8 shrink-0 px-2 rounded-lg border flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none transition-colors ${
+                      activeRuler.snap
+                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                        : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+                    }`}
+                    title="Snap goresan ke pinggiran ruler"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={activeRuler.snap}
+                      onChange={e => updateRulerById(activeRuler.id, { snap: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-amber-400 cursor-pointer"
+                    />
+                    <span>Snap</span>
+                  </label>
+                  <label
+                    className={`h-8 shrink-0 px-2 rounded-lg border flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none transition-colors ${
+                      rulerAA
+                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50'
+                        : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+                    }`}
+                    title="Anti-aliasing halus pada pinggiran goresan yang mengenai ruler"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={rulerAA}
+                      onChange={e => setRulerAA(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-cyan-400 cursor-pointer"
+                    />
+                    <span>AA</span>
+                  </label>
+                  <button
+                    type="button"
+                    title="Tambah ruler baru di kanvas"
+                    onClick={addNewRuler}
+                    className="h-8 shrink-0 px-2 rounded-lg border border-white/10 bg-white/5 text-slate-200 hover:bg-emerald-500/20 hover:text-emerald-200 hover:border-emerald-400/40 flex items-center gap-1 text-[11px] font-semibold transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Ruler</span>
+                  </button>
+                  <button
+                    type="button"
+                    title={activeRuler.shape === 'straight' || activeRuler.shape === 'frenchCurve' ? 'Balik sisi aktif ruler' : 'Balik area gambar (Dalam / Luar)'}
+                    onClick={() => updateRulerById(activeRuler.id, curr => ({ ...curr, flipSide: !curr.flipSide }))}
+                    className={`h-8 w-8 shrink-0 rounded-lg border flex items-center justify-center transition-colors ${
+                      activeRuler.flipSide
+                        ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                        : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={activeRuler.locked ? 'Buka kunci posisi ruler' : 'Kunci posisi ruler'}
+                    onClick={() => updateRulerById(activeRuler.id, curr => ({ ...curr, locked: !curr.locked }))}
+                    className={`h-8 w-8 shrink-0 rounded-lg border flex items-center justify-center transition-colors ${
+                      activeRuler.locked
+                        ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
+                        : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    {activeRuler.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Pengaturan ruler"
+                    onClick={() => setRulerSettingsOpen(v => !v)}
+                    className={`h-8 w-8 shrink-0 rounded-lg border flex items-center justify-center transition-colors ${
+                      rulerSettingsOpen
+                        ? 'bg-sky-500/25 text-sky-200 border-sky-400/50'
+                        : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Sembunyikan semua ruler"
+                    onClick={() => {
+                      setRulersVisible(false);
+                      setRulerSettingsOpen(false);
+                    }}
+                    className="h-8 w-8 shrink-0 rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-red-500/20 hover:text-red-200 hover:border-red-400/40 flex items-center justify-center transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {rulers.length > 1 && (
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-lg border border-white/10 bg-[#0f141d]/90 px-1.5 py-1 shadow-lg">
+                    {rulers.map(r => {
+                      const selected = r.id === activeRuler.id;
+                      return (
+                        <div
+                          key={r.id}
+                          className={`flex items-center rounded-md border text-[10px] font-semibold overflow-hidden ${
+                            selected
+                              ? 'bg-sky-500/20 border-sky-400/60 text-sky-100'
+                              : 'bg-white/5 border-white/10 text-slate-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveRulerId(r.id)}
+                            className="h-6 px-2 flex items-center gap-1"
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${r.enabled ? (r.snap ? 'bg-amber-400' : 'bg-sky-400') : 'bg-slate-600'}`} />
+                            <span>{r.name}</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={r.enabled ? 'Sembunyikan ruler ini' : 'Tampilkan ruler ini'}
+                            onClick={() => updateRulerById(r.id, curr => ({ ...curr, enabled: !curr.enabled }))}
+                            className="h-6 px-1 hover:bg-white/10 text-slate-300"
+                          >
+                            {r.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-slate-500" />}
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus ruler ini"
+                            onClick={() => deleteRulerById(r.id)}
+                            className="h-6 px-1 hover:bg-red-500/25 hover:text-red-200 text-slate-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {rulerSettingsOpen && (
+                  <div className="w-[300px] max-w-full rounded-xl border border-white/15 bg-[#0f141d]/[0.98] p-3 shadow-[0_14px_38px_rgba(0,0,0,0.65)] space-y-2.5 text-xs text-slate-200">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-sky-200 border-b border-white/10 pb-1.5">
+                      <span>{activeRuler.name}</span>
+                      <span className="text-slate-400 font-normal">
+                        {RULER_SHAPES.find(s => s.id === activeRuler.shape)?.label}
+                      </span>
+                    </div>
+                    <div className="space-y-2 rounded-lg bg-white/[0.03] border border-white/10 p-2">
+                      <label className="flex items-center justify-between gap-2 text-slate-200 cursor-pointer select-none">
+                        <span className="flex flex-col leading-tight">
+                          <span>Anti-Aliasing Pinggiran</span>
+                          <span className="text-[10px] text-slate-400">Post-processing otomatis setelah goresan</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={rulerAA}
+                          onChange={e => setRulerAA(e.target.checked)}
+                          className="h-4 w-4 shrink-0 accent-cyan-400 cursor-pointer"
+                        />
+                      </label>
+                      {rulerAA && (
+                        <label className="flex items-center gap-2.5">
+                          <span className="w-20 shrink-0 text-slate-400 text-[11px]">Kehalusan</span>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.6}
+                            step={0.1}
+                            value={rulerAAWidth}
+                            onChange={e => setRulerAAWidth(Number(e.target.value))}
+                            className="touch-slider flex-1 min-w-0"
+                          />
+                          <span className="w-10 text-right font-mono text-[11px]">{rulerAAWidth.toFixed(1)}px</span>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!rulers.some(r => r.enabled)}
+                        onClick={applyManualRulerPostAA}
+                        className="w-full h-7 rounded-md border border-cyan-400/35 bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold text-cyan-100 transition-colors"
+                      >
+                        Haluskan Tepi (AA)
+                      </button>
+                    </div>
+                    {activeRuler.shape === 'frenchCurve' && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Model Kurva</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {FRENCH_CURVE_VARIANTS.map(v => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => updateRulerById(activeRuler.id, { curveVariant: v.id })}
+                              className={`h-8 rounded-lg border text-[11px] font-semibold ${
+                                activeRuler.curveVariant === v.id
+                                  ? 'bg-sky-500 text-slate-950 border-sky-300'
+                                  : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                              }`}
+                            >
+                              {v.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {activeRuler.shape === 'rect' && (
+                      <label className="flex items-center gap-2.5">
+                        <span className="w-20 shrink-0 text-slate-300">Sudut</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={160}
+                          step={2}
+                          value={activeRuler.cornerRadius}
+                          onChange={e => updateRulerById(activeRuler.id, { cornerRadius: Number(e.target.value) })}
+                          className="touch-slider flex-1 min-w-0"
+                        />
+                        <span className="w-10 text-right font-mono text-[11px]">{activeRuler.cornerRadius}</span>
+                      </label>
+                    )}
+                    <label className="flex items-center gap-2.5">
+                      <span className="w-20 shrink-0 text-slate-300">Jarak Snap</span>
+                      <input
+                        type="range"
+                        min={16}
+                        max={160}
+                        step={4}
+                        value={activeRuler.snapRadius}
+                        onChange={e => updateRulerById(activeRuler.id, { snapRadius: Number(e.target.value) })}
+                        className="touch-slider flex-1 min-w-0"
+                      />
+                      <span className="w-10 text-right font-mono text-[11px]">{activeRuler.snapRadius}px</span>
+                    </label>
+                    <label className="flex items-center gap-2.5">
+                      <span className="w-20 shrink-0 text-slate-300">Opasitas</span>
+                      <input
+                        type="range"
+                        min={25}
+                        max={100}
+                        step={5}
+                        value={Math.round(activeRuler.opacity * 100)}
+                        onChange={e => updateRulerById(activeRuler.id, { opacity: Number(e.target.value) / 100 })}
+                        className="touch-slider flex-1 min-w-0"
+                      />
+                      <span className="w-10 text-right font-mono text-[11px]">{Math.round(activeRuler.opacity * 100)}%</span>
+                    </label>
+                    {(activeRuler.shape === 'ellipse' || activeRuler.shape === 'rect' || activeRuler.shape === 'triangle') && (
+                      <label className="flex items-center justify-between gap-2 text-slate-300 cursor-pointer select-none">
+                        <span>Kunci rasio (Lingkaran / Persegi)</span>
+                        <input
+                          type="checkbox"
+                          checked={activeRuler.lockAspect}
+                          onChange={e => updateRulerById(activeRuler.id, curr => {
+                            const nextLock = e.target.checked;
+                            const side = Math.max(curr.width, curr.height);
+                            return { ...curr, lockAspect: nextLock, width: nextLock ? side : curr.width, height: nextLock ? side : curr.height };
+                          })}
+                          className="h-4 w-4 accent-sky-400 cursor-pointer"
+                        />
+                      </label>
+                    )}
+                    <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => updateRulerById(activeRuler.id, curr => ({ ...curr, cx: 512, cy: 512, rotation: 0, width: curr.shape === 'straight' ? 680 : 420, height: 360 }))}
+                        className="flex-1 h-8 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] font-semibold text-slate-200"
+                      >
+                        Reset Posisi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateRulerById(activeRuler.id, curr => ({ ...curr, rotation: Math.round(curr.rotation / 45) * 45 }))}
+                        className="h-8 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] font-semibold text-slate-200"
+                      >
+                        45°
+                      </button>
+                      {rulers.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => deleteRulerById(activeRuler.id)}
+                          title="Hapus ruler ini"
+                          className="h-8 w-8 rounded-lg border border-red-400/30 bg-red-500/15 hover:bg-red-500/25 text-red-200 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 </main>
 
           <div className="shrink-0 w-full bg-[#0c1017] border-t border-white/10 px-2 py-1.5">
@@ -3222,6 +4814,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                                     { id: 'tip', label: 'Tip & Shape' },
                                     { id: 'dynamics', label: 'Dynamics' },
                                     { id: 'scatter', label: 'Scatter & Color' },
+                                    { id: 'texture', label: brushTexture.enabled ? 'Texture •' : 'Texture' },
                                   ] as const).map((tab) => (
                                     <button
                                       key={tab.id}
@@ -3283,6 +4876,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                                         smoothing: 18,
                                         wetEdges: false,
                                       });
+                                      setBrushTexture({ ...DEFAULT_BRUSH_TEXTURE });
                                     }}
                                     className="h-8 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[10px] flex items-center gap-1"
                                     title="Reset Dynamics"
@@ -3504,6 +5098,154 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                                   </div>
                                 </div>
                               )}
+
+                              {brushSettingsTab === 'texture' && (
+                                <div className="space-y-2.5 border-t border-white/10 pt-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <label className="inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-white/10 bg-[#171d27] text-xs font-semibold text-slate-100 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={brushTexture.enabled}
+                                          onChange={(e) => updateBrushTexture({ enabled: e.target.checked })}
+                                        />
+                                        <span>Aktifkan Texture</span>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        aria-pressed={brushTexture.invert}
+                                        onClick={() => updateBrushTexture({ invert: !brushTexture.invert })}
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushTexture.invert ? 'bg-sky-500/25 border-sky-400 text-sky-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                      >
+                                        Invert
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-pressed={brushTexture.textureEachTip}
+                                        onClick={() => updateBrushTexture({ textureEachTip: !brushTexture.textureEachTip })}
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold ${brushTexture.textureEachTip ? 'bg-violet-500/25 border-violet-400 text-violet-100' : 'bg-[#171d27] border-white/10 text-slate-300'}`}
+                                        title="Terapkan texture per ujung kuas (bukan terkunci ke kanvas)"
+                                      >
+                                        Texture Each Tip
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => textureImportInputRef.current?.click()}
+                                        className="h-8 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-semibold flex items-center gap-1.5"
+                                        title="Import gambar pattern texture (PNG/JPG/WebP)"
+                                      >
+                                        <Upload className="w-3.5 h-3.5" />
+                                        Import Pattern
+                                      </button>
+                                      <input
+                                        ref={textureImportInputRef}
+                                        type="file"
+                                        accept=".png,.jpg,.jpeg,.webp"
+                                        className="hidden"
+                                        onChange={(e) => {
+                                          void handleImportTextureFile(e.target.files?.[0]);
+                                          e.currentTarget.value = '';
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  {/* Pattern Grid */}
+                                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 max-h-24 overflow-y-auto pr-1">
+                                    {allBrushTextures.map((tex) => {
+                                      const active = tex.id === brushTexture.patternId;
+                                      const isCustom = tex.source === 'custom';
+                                      return (
+                                        <div key={tex.id} className="relative group">
+                                          <button
+                                            type="button"
+                                            onClick={() => updateBrushTexture({ patternId: tex.id, enabled: true })}
+                                            title={tex.name}
+                                            className={`w-full rounded-lg border p-1 flex flex-col items-center gap-0.5 transition-colors ${
+                                              active
+                                                ? 'bg-sky-500/20 border-sky-400 text-sky-100'
+                                                : 'bg-[#151a24] border-white/10 text-slate-300 hover:border-white/25'
+                                            }`}
+                                          >
+                                            <img
+                                              src={tex.dataUrl}
+                                              alt={tex.name}
+                                              className="w-full h-9 rounded object-cover pointer-events-none"
+                                            />
+                                            <span className="text-[9px] leading-none truncate w-full text-center">
+                                              {tex.name}
+                                            </span>
+                                          </button>
+                                          {isCustom && (
+                                            <button
+                                              type="button"
+                                              aria-label={`Hapus ${tex.name}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleDeleteImportedTexture(tex.id);
+                                              }}
+                                              className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100"
+                                            >
+                                              <X className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+
+                                  <div className={`grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 pt-1 ${brushTexture.enabled ? '' : 'opacity-50'}`}>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300 sm:col-span-2">
+                                      <span className="w-20 shrink-0">Mode</span>
+                                      <select
+                                        value={brushTexture.mode}
+                                        onChange={(e) => updateBrushTexture({ mode: e.target.value as BrushTextureMode, enabled: true })}
+                                        className="h-9 flex-1 rounded-lg bg-[#171d27] border border-white/10 px-2 text-slate-100"
+                                      >
+                                        {BRUSH_TEXTURE_MODES.map((m) => (
+                                          <option key={m.id} value={m.id}>{m.label}</option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-20 shrink-0">Scale</span>
+                                      <input type="range" min={20} max={400} step={5} value={brushTexture.scale} onChange={(e) => updateBrushTexture({ scale: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-11 text-right font-mono-num">{brushTexture.scale}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-20 shrink-0">Depth</span>
+                                      <input type="range" min={0} max={100} step={1} value={brushTexture.depth} onChange={(e) => updateBrushTexture({ depth: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-11 text-right font-mono-num">{brushTexture.depth}%</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-20 shrink-0">Brightness</span>
+                                      <input type="range" min={-150} max={150} step={1} value={brushTexture.brightness} onChange={(e) => updateBrushTexture({ brightness: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-11 text-right font-mono-num">{brushTexture.brightness}</span>
+                                    </label>
+                                    <label className="flex items-center gap-3 text-xs text-slate-300">
+                                      <span className="w-20 shrink-0">Contrast</span>
+                                      <input type="range" min={-50} max={100} step={1} value={brushTexture.contrast} onChange={(e) => updateBrushTexture({ contrast: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                      <span className="w-11 text-right font-mono-num">{brushTexture.contrast}</span>
+                                    </label>
+                                    {brushTexture.textureEachTip && (
+                                      <>
+                                        <label className="flex items-center gap-3 text-xs text-slate-300">
+                                          <span className="w-20 shrink-0">Min Depth</span>
+                                          <input type="range" min={0} max={100} step={1} value={brushTexture.minimumDepth} onChange={(e) => updateBrushTexture({ minimumDepth: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                          <span className="w-11 text-right font-mono-num">{brushTexture.minimumDepth}%</span>
+                                        </label>
+                                        <label className="flex items-center gap-3 text-xs text-slate-300">
+                                          <span className="w-20 shrink-0">Depth Jitter</span>
+                                          <input type="range" min={0} max={100} step={1} value={brushTexture.depthJitter} onChange={(e) => updateBrushTexture({ depthJitter: Number(e.target.value) })} className="touch-slider flex-1 min-w-0" />
+                                          <span className="w-11 text-right font-mono-num">{brushTexture.depthJitter}%</span>
+                                        </label>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
                           {activeTool === 'fill' && <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
@@ -3568,20 +5310,123 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                             <span className="text-slate-500">{selection.length>=3?'Operasi dibatasi area seleksi.':'Belum ada seleksi: operasi menggunakan seluruh gambar.'}</span>
                           </div>}
                           {activeTool === 'shape' && <div className="space-y-3 text-xs text-slate-300">
-                <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-                  {([{id:'rectangle',label:'Rect',icon:'▭'},{id:'ellipse',label:'Ellipse',icon:'◯'},{id:'line',label:'Line',icon:'╱'},{id:'triangle',label:'Triangle',icon:'△'},{id:'polygon',label:'Polygon',icon:'⬡'},{id:'star',label:'Star',icon:'☆'},{id:'arrow',label:'Arrow',icon:'➜'}] as const).map(item => <button key={item.id} type="button" onClick={() => setShapeType(item.id)} className={`min-h-12 rounded-lg border flex flex-col items-center justify-center gap-0.5 ${shapeType===item.id?'bg-amber-500 text-slate-950 border-amber-400':'bg-white/5 border-white/10 text-slate-200'}`}><span className="text-lg leading-none">{item.icon}</span><span className="text-[10px]">{item.label}</span></button>)}
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([
+                    { id: 'rectangle', label: 'Rect', svg: <rect x="4" y="6" width="16" height="12" stroke="currentColor" strokeWidth="1.8" fill="none" /> },
+                    { id: 'roundedRect', label: 'Round', svg: <rect x="4" y="6" width="16" height="12" rx="3.5" stroke="currentColor" strokeWidth="1.8" fill="none" /> },
+                    { id: 'ellipse', label: 'Ellipse', svg: <ellipse cx="12" cy="12" rx="8" ry="6" stroke="currentColor" strokeWidth="1.8" fill="none" /> },
+                    { id: 'triangle', label: 'Triangle', svg: <polygon points="12,5 20,19 4,19" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" fill="none" /> },
+                    { id: 'polygon', label: 'Polygon', svg: <polygon points="12,4 19,8 19,16 12,20 5,16 5,8" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" fill="none" /> },
+                    { id: 'star', label: 'Star', svg: <polygon points="12,3.5 14.6,9 20.5,9.7 16,13.8 17.2,19.7 12,16.8 6.8,19.7 8,13.8 3.5,9.7 9.4,9" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" fill="none" /> },
+                    { id: 'line', label: 'Line', svg: <line x1="4" y1="19" x2="20" y2="5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /> },
+                    { id: 'arrow', label: 'Arrow', svg: <path d="M4 12h14m0 0l-5-5m5 5l-5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" /> },
+                  ] as const).map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setShapeType(item.id)}
+                      className={`min-h-12 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition ${shapeType===item.id?'bg-amber-500 text-slate-950 border-amber-400 font-semibold':'bg-white/5 border-white/10 text-slate-200 hover:bg-white/10'}`}
+                    >
+                      <svg viewBox="0 0 24 24" className="w-5 h-5">{item.svg}</svg>
+                      <span className="text-[10px] leading-tight">{item.label}</span>
+                    </button>
+                  ))}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-400">Mode</span>
-                  <button type="button" onClick={() => setShapeMode('vector')} className={`h-9 px-3 rounded-lg border ${shapeMode==='vector'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10'}`}>Vector</button>
-                  <button type="button" onClick={() => setShapeMode('raster')} className={`h-9 px-3 rounded-lg border ${shapeMode==='raster'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10'}`}>Raster</button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button type="button" onClick={() => setShapeMode('vector')} className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium ${shapeMode==='vector'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10 hover:bg-white/10'}`}>Vector</button>
+                  <button type="button" onClick={() => setShapeMode('raster')} className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium ${shapeMode==='raster'?'bg-sky-500 text-slate-950 border-sky-400':'bg-white/5 border-white/10 hover:bg-white/10'}`}>Raster</button>
+                  <span className="mx-0.5 h-5 w-px bg-white/10" />
+                  <button type="button" onClick={() => setShapeLockAspect(v => !v)} title="Kunci rasio 1:1 / sudut 45° (Shift)" className={`h-8 px-2.5 rounded-lg border text-[11px] flex items-center gap-1 ${shapeLockAspect?'bg-amber-500/20 text-amber-200 border-amber-400/50':'bg-white/5 border-white/10 hover:bg-white/10'}`}>{shapeLockAspect ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}<span>1:1</span></button>
+                  <button type="button" onClick={() => setShapeFromCenter(v => !v)} title="Gambar dari titik tengah (Alt)" className={`h-8 px-2.5 rounded-lg border text-[11px] ${shapeFromCenter?'bg-amber-500/20 text-amber-200 border-amber-400/50':'bg-white/5 border-white/10 hover:bg-white/10'}`}>Center</button>
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={shapeFill} onChange={e=>setShapeFill(e.target.checked)}/> Fill</label>
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={shapeStroke} onChange={e=>setShapeStroke(e.target.checked)}/> Stroke</label>
-                  <label className="flex items-center gap-2 flex-1 min-w-[150px]"><span>Stroke</span><input className="touch-slider flex-1" type="range" min="1" max="40" value={shapeStrokeWidth} onChange={e=>setShapeStrokeWidth(Number(e.target.value))}/><span className="font-mono">{shapeStrokeWidth}px</span></label>
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] p-2">
+                  <div className={`flex items-center gap-2 ${shapeType==='line'?'opacity-40 pointer-events-none':''}`}>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={shapeFill} onChange={e => setShapeFill(e.target.checked)} />
+                      <span>Fill</span>
+                    </label>
+                    <input
+                      type="color"
+                      value={resolvedShapeFill}
+                      onChange={e => setShapeFillColor(e.target.value)}
+                      className="w-7 h-6 rounded border border-white/20 bg-transparent cursor-pointer"
+                      aria-label="Warna fill"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    title="Tukar warna Fill & Stroke"
+                    onClick={() => {
+                      const prevF = resolvedShapeFill;
+                      const prevS = resolvedShapeStroke;
+                      setShapeFillColor(prevS);
+                      setShapeStrokeColor(prevF);
+                    }}
+                    className="h-7 w-7 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 flex items-center justify-center"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  </button>
+                  <div className="flex items-center justify-end gap-2">
+                    <input
+                      type="color"
+                      value={resolvedShapeStroke}
+                      onChange={e => setShapeStrokeColor(e.target.value)}
+                      className="w-7 h-6 rounded border border-white/20 bg-transparent cursor-pointer"
+                      aria-label="Warna stroke"
+                    />
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={shapeStroke} onChange={e => setShapeStroke(e.target.checked)} />
+                      <span>Stroke</span>
+                    </label>
+                  </div>
                 </div>
-                <p className="text-[10px] text-slate-500">Drag pada canvas untuk membuat shape. Vector otomatis membuat Vector Layer bila layer terpilih bukan vector.</p>
+                {shapeStroke && (
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2">
+                      <span className="w-14 text-slate-400">Width</span>
+                      <input className="touch-slider flex-1" type="range" min="1" max="80" value={shapeStrokeWidth} onChange={e => setShapeStrokeWidth(Number(e.target.value))} />
+                      <span className="font-mono w-10 text-right">{shapeStrokeWidth}px</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-14 text-slate-400">Line</span>
+                      {(['solid', 'dashed', 'dotted'] as const).map(style => (
+                        <button
+                          key={style}
+                          type="button"
+                          onClick={() => setShapeStrokeDash(style)}
+                          className={`flex-1 h-7 rounded border text-[10px] capitalize ${shapeStrokeDash===style?'bg-amber-500/20 text-amber-200 border-amber-400/50':'bg-white/5 border-white/10 hover:bg-white/10'}`}
+                        >
+                          {style}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {shapeType === 'roundedRect' && (
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-400">Radius</span>
+                    <input className="touch-slider flex-1" type="range" min="0" max="200" value={shapeCornerRadius} onChange={e => setShapeCornerRadius(Number(e.target.value))} />
+                    <span className="font-mono w-10 text-right">{shapeCornerRadius}px</span>
+                  </label>
+                )}
+                {(shapeType === 'polygon' || shapeType === 'star') && (
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-400">{shapeType === 'star' ? 'Points' : 'Sides'}</span>
+                    <input className="touch-slider flex-1" type="range" min="3" max="16" value={shapeSides} onChange={e => setShapeSides(Number(e.target.value))} />
+                    <span className="font-mono w-10 text-right">{shapeSides}</span>
+                  </label>
+                )}
+                {shapeType === 'star' && (
+                  <label className="flex items-center gap-2">
+                    <span className="w-14 text-slate-400">Inner</span>
+                    <input className="touch-slider flex-1" type="range" min="15" max="85" value={Math.round(shapeInnerRatio * 100)} onChange={e => setShapeInnerRatio(Number(e.target.value) / 100)} />
+                    <span className="font-mono w-10 text-right">{Math.round(shapeInnerRatio * 100)}%</span>
+                  </label>
+                )}
+                {!shapeFill && !shapeStroke && (
+                  <p className="text-[11px] text-amber-300">Aktifkan minimal Fill atau Stroke agar shape terlihat.</p>
+                )}
+                <p className="text-[10px] text-slate-500">Seret di dalam kotak untuk geser · Shift: 1:1 / snap 15° · Alt: dari tengah · Enter: konfirmasi · Esc: batal.</p>
               </div>}
               {activeTool === 'info' && <div className="space-y-2 text-xs text-slate-300">
                             <p className="font-semibold text-slate-100">Image Texture nodes yang menggunakan data block ini</p>
@@ -3711,6 +5556,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 },
                 { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
                 { id: 'line', label: 'Line', icon: <PenLine className="w-4 h-4" /> },
+                { id: 'ruler', label: 'Ruler', icon: <Ruler className="w-4 h-4" /> },
                 { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
                 { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
                 { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
@@ -3719,18 +5565,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
                 { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
               ] as { id: typeof activeTool; label: string; icon: React.ReactNode; isSmearGroup?: boolean; isSelectGroup?: boolean }[]).map((tool) => {
-                const isActive = tool.isSmearGroup
-                  ? activeTool === 'smear' || activeTool === 'blur'
-                  : activeTool === tool.id;
+                const isActive = tool.id === 'ruler'
+                  ? rulersVisible
+                  : tool.isSmearGroup
+                    ? activeTool === 'smear' || activeTool === 'blur'
+                    : activeTool === tool.id;
                 return (
                 <button key={tool.isSmearGroup ? 'smear-group' : tool.id} type="button"
-                  title={tool.isSmearGroup ? 'Tap untuk memakai, tahan untuk memilih Smear / Blur' : tool.isSelectGroup ? 'Tap untuk memakai, tahan untuk memilih jenis seleksi' : undefined}
+                  title={tool.id === 'ruler' ? 'Tap untuk tampilkan/sembunyikan Ruler, tahan untuk pengaturan' : tool.isSmearGroup ? 'Tap untuk memakai, tahan untuk memilih Smear / Blur' : tool.isSelectGroup ? 'Tap untuk memakai, tahan untuk memilih jenis seleksi' : undefined}
                   onPointerDown={() => {
                     toolHoldTriggeredRef.current = false;
                     if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
                     toolHoldTimerRef.current = setTimeout(() => {
                       toolHoldTriggeredRef.current = true;
-                      if (tool.isSmearGroup) {
+                      if (tool.id === 'ruler') {
+                        setRulersVisible(true);
+                        setRulerSettingsOpen(true);
+                      } else if (tool.isSmearGroup) {
                         setToolSettingsOpen(false);
                         setSmearPickerOpen(true);
                       } else if (tool.isSelectGroup) {
@@ -3758,10 +5609,21 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                       toolHoldTriggeredRef.current = false;
                       return;
                     }
+                    if (tool.id === 'ruler') {
+                      setSmearPickerOpen(false);
+                      setSelectionModePickerOpen(false);
+                      setRulersVisible(prev => {
+                        const next = !prev;
+                        if (!next) setRulerSettingsOpen(false);
+                        return next;
+                      });
+                      return;
+                    }
                     setSmearPickerOpen(false);
                     setSelectionModePickerOpen(false);
                     setToolSettingsOpen(false);
                     if(activeTool==='line'&&tool.id!=='line'){setLineDraft(null);lineDragRef.current=null;clearShapePreview();}
+                    if(activeTool==='shape'&&tool.id!=='shape'){setPendingShape(null);shapeDragRef.current=null;shapeTransformDragRef.current=null;clearShapePreview();}
                     setActiveTool(tool.id);
                     if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
                     if (tool.id === 'unwrap') onAutoUnwrap();
