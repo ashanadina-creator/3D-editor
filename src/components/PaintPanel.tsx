@@ -2293,6 +2293,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (activeTool === 'shape') {
       const pt = getCanvasPoint(e);
       setPendingShape(null);
+      setPendingShape(null);
       shapeDragRef.current = { pointerId: e.pointerId, start: pt, end: pt };
       e.currentTarget.setPointerCapture(e.pointerId);
       drawShapePreview(pt, pt);
