@@ -2292,6 +2292,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     }
     if (activeTool === 'shape') {
       const pt = getCanvasPoint(e);
+      setPendingShape(null);
       shapeDragRef.current = { pointerId: e.pointerId, start: pt, end: pt };
       e.currentTarget.setPointerCapture(e.pointerId);
       drawShapePreview(pt, pt);
@@ -2411,8 +2412,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       } else {
         const left = Math.min(drag.start.x, drag.end.x), right = Math.max(drag.start.x, drag.end.x);
         const top = Math.min(drag.start.y, drag.end.y), bottom = Math.max(drag.start.y, drag.end.y);
-        const xs = [left, (left+right)/2, right], ys = [top, (top+bottom)/2, bottom];
-        const col = drag.handleIndex % 3, row = Math.floor(drag.handleIndex / 3);
+        const cols = [0,1,2,0,2,0,1,2], rows = [0,0,0,1,1,2,2,2];
+        const col = cols[drag.handleIndex], row = rows[drag.handleIndex];
         const oppositeX = col === 0 ? right : col === 2 ? left : (left+right)/2;
         const oppositeY = row === 0 ? bottom : row === 2 ? top : (top+bottom)/2;
         const nextStart = { x: col === 1 ? left : (col === 0 ? Math.min(pt.x, oppositeX) : Math.min(oppositeX, pt.x)), y: row === 1 ? top : (row === 0 ? Math.min(pt.y, oppositeY) : Math.min(oppositeY, pt.y)) };
