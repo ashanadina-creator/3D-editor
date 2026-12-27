@@ -135,6 +135,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const shapeDragRef = useRef<{ pointerId: number; start: {x:number;y:number}; end: {x:number;y:number} } | null>(null);
   const shapePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const shapePreviewSequenceRef = useRef(0);
+  const [pendingShape, setPendingShape] = useState<{ start: {x:number;y:number}; end: {x:number;y:number}; rotation: number } | null>(null);
+  const shapeTransformDragRef = useRef<{ pointerId:number; handleIndex:number; bounds:{x:number;y:number;width:number;height:number}; start:{x:number;y:number}; end:{x:number;y:number}; rotation:number; startAngle:number } | null>(null);
   const [smearGroupTool, setSmearGroupTool] = useState<'smear' | 'blur'>('smear');
   const [smearPickerOpen, setSmearPickerOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState<'freehand' | 'polygon'>('freehand');
@@ -2104,19 +2106,22 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     return { tag: 'polygon', attrs: `points="${points.map(p=>p.join(',')).join(' ')}"` };
   };
 
-  const shapeSvgElement = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+  const shapeSvgElement = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const geometry = getShapeGeometry(start, end);
     const fill = shapeFill && shapeType !== 'line' ? paintSettings.color : 'none';
     const stroke = shapeStroke ? paintSettings.color : 'none';
-    return `<${geometry.tag} ${geometry.attrs} fill="${fill}" stroke="${stroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
+    const element = `<${geometry.tag} ${geometry.attrs} fill="${fill}" stroke="${stroke}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
+    if (!rotation) return element;
+    const cx = (start.x + end.x) / 2, cy = (start.y + end.y) / 2;
+    return `<g transform="rotate(${rotation} ${cx} ${cy})">${element}</g>`;
   };
 
-  const drawShapePreview = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+  const drawShapePreview = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const canvas = shapePreviewRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
     ctx.clearRect(0,0,canvas.width,canvas.height);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${shapeSvgElement(start,end)}</svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${shapeSvgElement(start,end,rotation)}</svg>`;
     const sequence = ++shapePreviewSequenceRef.current;
     const image = new Image();
     image.onload = () => {
@@ -2133,11 +2138,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     ctx?.clearRect(0,0,1024,1024);
   };
 
-  const commitShape = (start: {x:number;y:number}, end: {x:number;y:number}) => {
+  const commitShape = (start: {x:number;y:number}, end: {x:number;y:number}, rotation = 0) => {
     const canvas = paintCanvasRef.current;
     if (!canvas || !canvasReadyRef.current || !selectedLayer) return;
     if (Math.hypot(end.x-start.x,end.y-start.y) < 1) return;
-    const element = shapeSvgElement(start,end);
+    const element = shapeSvgElement(start,end,rotation);
     if (shapeMode === 'vector') {
       const existingVector = selectedLayer.kind === 'vector';
       const id = existingVector ? selectedLayer.id : 'vector-' + Date.now();
@@ -2395,17 +2400,32 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       setPickerPreview({ color: pickerDragRef.current.color ?? paintSettings.color, x: e.clientX, y: e.clientY });
       return;
     }
+    if (activeTool === 'shape' && shapeTransformDragRef.current?.pointerId === e.pointerId) {
+      const drag = shapeTransformDragRef.current;
+      const pt = getCanvasPoint(e);
+      if (drag.handleIndex === 8) {
+        const angle = Math.atan2(pt.y - (drag.bounds.y + drag.bounds.height/2), pt.x - (drag.bounds.x + drag.bounds.width/2));
+        const rotation = drag.rotation + (angle - drag.startAngle) * 180 / Math.PI;
+        setPendingShape({ start: drag.start, end: drag.end, rotation });
+        drawShapePreview(drag.start, drag.end, rotation);
+      } else {
+        const left = Math.min(drag.start.x, drag.end.x), right = Math.max(drag.start.x, drag.end.x);
+        const top = Math.min(drag.start.y, drag.end.y), bottom = Math.max(drag.start.y, drag.end.y);
+        const xs = [left, (left+right)/2, right], ys = [top, (top+bottom)/2, bottom];
+        const col = drag.handleIndex % 3, row = Math.floor(drag.handleIndex / 3);
+        const oppositeX = col === 0 ? right : col === 2 ? left : (left+right)/2;
+        const oppositeY = row === 0 ? bottom : row === 2 ? top : (top+bottom)/2;
+        const nextStart = { x: col === 1 ? left : (col === 0 ? Math.min(pt.x, oppositeX) : Math.min(oppositeX, pt.x)), y: row === 1 ? top : (row === 0 ? Math.min(pt.y, oppositeY) : Math.min(oppositeY, pt.y)) };
+        const nextEnd = { x: col === 1 ? right : Math.max(pt.x, oppositeX), y: row === 1 ? bottom : Math.max(pt.y, oppositeY) };
+        setPendingShape({ start: nextStart, end: nextEnd, rotation: drag.rotation });
+        drawShapePreview(nextStart, nextEnd, drag.rotation);
+      }
+      return;
+    }
     if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
       const pt = getCanvasPoint(e);
       shapeDragRef.current.end = pt;
       drawShapePreview(shapeDragRef.current.start, pt);
-      return;
-    }
-    if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
-      const drag = shapeDragRef.current;
-      shapeDragRef.current = null;
-      clearShapePreview();
-      if (e.type !== 'pointercancel') commitShape(drag.start, getCanvasPoint(e));
       return;
     }
     if (activeTool === 'move' && moveDragRef.current?.pointerId === e.pointerId) {
@@ -2462,6 +2482,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) return;
+    if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
+      const drag = shapeDragRef.current;
+      shapeDragRef.current = null;
+      if (e.type !== 'pointercancel') {
+        const end = getCanvasPoint(e);
+        if (Math.hypot(end.x - drag.start.x, end.y - drag.start.y) >= 2) {
+          const draft = { start: drag.start, end, rotation: 0 };
+          setPendingShape(draft);
+          drawShapePreview(draft.start, draft.end, draft.rotation);
+        } else clearShapePreview();
+      } else clearShapePreview();
+      return;
+    }
+    if (activeTool === 'shape' && shapeTransformDragRef.current?.pointerId === e.pointerId) {
+      shapeTransformDragRef.current = null;
+      return;
+    }
     if (activeTool === 'picker' && pickerDragRef.current?.pointerId === e.pointerId) {
       const picked = e.type === 'pointercancel' ? null : pickerDragRef.current.color;
       pickerDragRef.current = null;
@@ -3007,6 +3044,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
                 <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                {activeTool === 'shape' && pendingShape && (() => { const left=Math.min(pendingShape.start.x,pendingShape.end.x), right=Math.max(pendingShape.start.x,pendingShape.end.x), top=Math.min(pendingShape.start.y,pendingShape.end.y), bottom=Math.max(pendingShape.start.y,pendingShape.end.y), cx=(left+right)/2, cy=(top+bottom)/2; const pts=[[left,top],[cx,top],[right,top],[left,cy],[right,cy],[left,bottom],[cx,bottom],[right,bottom]]; return <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{touchAction:'none'}}><g transform={`rotate(${pendingShape.rotation} ${cx} ${cy})`}><rect x={left} y={top} width={Math.max(1,right-left)} height={Math.max(1,bottom-top)} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="8 5" pointerEvents="none"/><line x1={cx} y1={top} x2={cx} y2={top-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none"/><circle cx={cx} cy={top-52} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{touchAction:'none',cursor:'grab'}} onPointerDown={e=>{e.preventDefault();e.stopPropagation();const pt=clientToCanvas(e.clientX,e.clientY);shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:8,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:Math.atan2(pt.y-cy,pt.x-cx)};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>{pts.map(([x,y],index)=><rect key={index} x={x-10} y={y-10} width="20" height="20" rx="3" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{touchAction:'none',cursor:'nwse-resize'}} pointerEvents="all" onPointerDown={e=>{e.preventDefault();e.stopPropagation();shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:index,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:0};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>)}</g></svg>; })()}
                 {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[45] w-full h-full overflow-visible" style={{touchAction:'none'}}>
                   <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
                   <line x1={layerTransformBounds.x+layerTransformBounds.width/2} y1={layerTransformBounds.y} x2={layerTransformBounds.x+layerTransformBounds.width/2} y2={layerTransformBounds.y-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
@@ -3037,6 +3075,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
               </div>}
             </div>
+            {activeTool === 'shape' && pendingShape && <div className="absolute bottom-4 right-4 z-[80] flex items-center gap-2"><button type="button" onClick={() => { setPendingShape(null); clearShapePreview(); }} className="h-12 w-12 rounded-full border border-white/15 bg-[#202733] text-slate-200 shadow-xl flex items-center justify-center" aria-label="Batalkan shape"><X className="w-5 h-5"/></button><button type="button" onClick={() => { const draft=pendingShape; commitShape(draft.start,draft.end,draft.rotation); setPendingShape(null); clearShapePreview(); }} className="h-14 w-14 rounded-full bg-emerald-500 text-white shadow-xl flex items-center justify-center border-2 border-white/80" aria-label="Konfirmasi shape" title="Konfirmasi shape"><Check className="w-7 h-7" strokeWidth={3}/></button></div>}
             {selectedLayer && <div className="absolute left-3 top-3 sm:left-5 sm:top-5 px-2.5 py-1.5 rounded-lg bg-[#11151d]/90 border border-white/10 text-[10px] text-slate-400 pointer-events-none">1024 × 1024 · Texture Canvas</div>}
             <div className="absolute right-3 top-3 sm:right-5 sm:top-5 flex items-center gap-1.5 rounded-lg bg-[#11151d]/95 border border-white/10 p-1.5 shadow-xl">
               <button type="button" onClick={() => zoomBy(0.8)} title="Zoom out" className="w-8 h-8 rounded-md hover:bg-white/10 flex items-center justify-center"><ZoomOut className="w-4 h-4" /></button>
