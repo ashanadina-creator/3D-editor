@@ -292,6 +292,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [selection, setSelection] = useState<{x:number;y:number}[]>([]);
   const [showTransformControls, setShowTransformControls] = useState(false);
   const [layerTransformBounds, setLayerTransformBounds] = useState<{x:number;y:number;width:number;height:number} | null>(null);
+  const transformDragRef = useRef<{pointerId:number;mode:'resize'|'scale'|'rotate';handleIndex:number;startPointer:{x:number;y:number};bounds:{x:number;y:number;width:number;height:number};center:{x:number;y:number};startAngle:number;source:HTMLCanvasElement}|null>(null);
   const moveDragRef = useRef<{pointerId:number;startX:number;startY:number;dx:number;dy:number;source:HTMLCanvasElement;cutout:HTMLCanvasElement;hasSelection:boolean}|null>(null);
   const selectionDraftRef = useRef<{x:number;y:number}[]>([]);
   const polygonLastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
@@ -2172,6 +2173,90 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   };
 
+  const beginLayerTransform = (e: React.PointerEvent<SVGSVGElement>, mode: 'resize'|'scale'|'rotate', handleIndex: number) => {
+    if (!layerTransformBounds || !paintCanvasRef.current || !canvasReadyRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const source = document.createElement('canvas');
+    source.width = source.height = 1024;
+    const sourceCtx = source.getContext('2d');
+    if (!sourceCtx) return;
+    sourceCtx.drawImage(paintCanvasRef.current, 0, 0);
+    const startPointer = clientToCanvas(e.clientX, e.clientY);
+    const center = { x: layerTransformBounds.x + layerTransformBounds.width / 2, y: layerTransformBounds.y + layerTransformBounds.height / 2 };
+    transformDragRef.current = { pointerId: e.pointerId, mode, handleIndex, startPointer, bounds: {...layerTransformBounds}, center, startAngle: Math.atan2(startPointer.y-center.y, startPointer.x-center.x), source };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const updateLayerTransform = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = transformDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const pt = clientToCanvas(e.clientX, e.clientY);
+    const b = drag.bounds;
+    const ctx = getCachedCtx(paintCanvasRef.current, paintCtxRef);
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 1024, 1024);
+    if (drag.mode === 'rotate') {
+      const angle = Math.atan2(pt.y-drag.center.y, pt.x-drag.center.x) - drag.startAngle;
+      ctx.save();
+      ctx.translate(drag.center.x, drag.center.y);
+      ctx.rotate(angle);
+      ctx.translate(-drag.center.x, -drag.center.y);
+      ctx.drawImage(drag.source, 0, 0);
+      ctx.restore();
+      const corners = [[b.x,b.y],[b.x+b.width,b.y],[b.x+b.width,b.y+b.height],[b.x,b.y+b.height]].map(([x,y]) => {
+        const dx=x-drag.center.x, dy=y-drag.center.y;
+        return {x:drag.center.x+dx*Math.cos(angle)-dy*Math.sin(angle),y:drag.center.y+dx*Math.sin(angle)+dy*Math.cos(angle)};
+      });
+      const xs=corners.map(p=>p.x), ys=corners.map(p=>p.y);
+      setLayerTransformBounds({x:Math.min(...xs),y:Math.min(...ys),width:Math.max(...xs)-Math.min(...xs),height:Math.max(...ys)-Math.min(...ys)});
+      return;
+    }
+    const cornerHandles = [0,2,5,7];
+    let sx=1, sy=1, anchorX=drag.center.x, anchorY=drag.center.y;
+    if (drag.mode === 'scale' && cornerHandles.includes(drag.handleIndex)) {
+      const anchors = [{x:b.x+b.width,y:b.y+b.height},{x:b.x,y:b.y+b.height},{x:b.x+b.width,y:b.y},{x:b.x,y:b.y}];
+      const anchor = anchors[[0,2,5,7].indexOf(drag.handleIndex)];
+      anchorX=anchor.x; anchorY=anchor.y;
+      const startDist=Math.hypot(drag.startPointer.x-anchorX,drag.startPointer.y-anchorY)||1;
+      const factor=Math.max(0.02,Math.hypot(pt.x-anchorX,pt.y-anchorY)/startDist);
+      sx=sy=factor;
+    } else {
+      const isLeft=[0,3,5].includes(drag.handleIndex), isRight=[2,4,7].includes(drag.handleIndex);
+      const isTop=[0,1,2].includes(drag.handleIndex), isBottom=[5,6,7].includes(drag.handleIndex);
+      if(isLeft){anchorX=b.x+b.width;sx=Math.max(0.02,(anchorX-pt.x)/b.width);}
+      if(isRight){anchorX=b.x;sx=Math.max(0.02,(pt.x-anchorX)/b.width);}
+      if(isTop){anchorY=b.y+b.height;sy=Math.max(0.02,(anchorY-pt.y)/b.height);}
+      if(isBottom){anchorY=b.y;sy=Math.max(0.02,(pt.y-anchorY)/b.height);}
+    }
+    ctx.save();
+    ctx.translate(anchorX,anchorY);
+    ctx.scale(sx,sy);
+    ctx.translate(-anchorX,-anchorY);
+    ctx.drawImage(drag.source,0,0);
+    ctx.restore();
+    const left = drag.mode==='scale' && cornerHandles.includes(drag.handleIndex) ? (drag.handleIndex===0||drag.handleIndex===5 ? b.x+b.width-sx*b.width : b.x) : ([0,3,5].includes(drag.handleIndex)?anchorX-sx*b.width:b.x);
+    const top = drag.mode==='scale' && cornerHandles.includes(drag.handleIndex) ? (drag.handleIndex===0||drag.handleIndex===2 ? b.y+b.height-sy*b.height : b.y) : ([0,1,2].includes(drag.handleIndex)?anchorY-sy*b.height:b.y);
+    setLayerTransformBounds({x:left,y:top,width:b.width*sx,height:b.height*sy});
+  };
+
+  const finishLayerTransform = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag=transformDragRef.current;
+    if(!drag || drag.pointerId!==e.pointerId)return;
+    transformDragRef.current=null;
+    if(e.type==='pointercancel'){
+      const ctx=getCachedCtx(paintCanvasRef.current,paintCtxRef);
+      if(ctx){ctx.clearRect(0,0,1024,1024);ctx.drawImage(drag.source,0,0);}
+      setLayerTransformBounds(drag.bounds);
+      return;
+    }
+    if(selectedLayerId) pushPaintHistoryRect(selectedLayerId,0,0,1024,1024);
+    eraserBackupDirtyRef.current=true;
+    isLayerDirtyRef.current=true;
+    saveActiveLayer(true);
+  };
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) {
       e.preventDefault();
@@ -2922,8 +3007,10 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
                 <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
-                {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-[45] w-full h-full overflow-visible">
-                  <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="none" stroke="#38bdf8" strokeWidth="2.5" />
+                {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[45] w-full h-full overflow-visible" style={{touchAction:'none'}}>
+                  <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
+                  <line x1={layerTransformBounds.x+layerTransformBounds.width/2} y1={layerTransformBounds.y} x2={layerTransformBounds.x+layerTransformBounds.width/2} y2={layerTransformBounds.y-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
+                  <circle cx={layerTransformBounds.x+layerTransformBounds.width/2} cy={layerTransformBounds.y-52} r="11" fill="#f59e0b" stroke="#fff" strokeWidth="3" style={{cursor:'grab',touchAction:'none'}} onPointerDown={e=>beginLayerTransform(e,'rotate',8)} onPointerMove={updateLayerTransform} onPointerUp={finishLayerTransform} onPointerCancel={finishLayerTransform}/>
                   {[
                     [layerTransformBounds.x, layerTransformBounds.y],
                     [layerTransformBounds.x + layerTransformBounds.width / 2, layerTransformBounds.y],
@@ -2933,7 +3020,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                     [layerTransformBounds.x, layerTransformBounds.y + layerTransformBounds.height],
                     [layerTransformBounds.x + layerTransformBounds.width / 2, layerTransformBounds.y + layerTransformBounds.height],
                     [layerTransformBounds.x + layerTransformBounds.width, layerTransformBounds.y + layerTransformBounds.height],
-                  ].map(([x,y], index) => <rect key={index} x={x - 7} y={y - 7} width="14" height="14" rx="1.5" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" />)}
+                  ].map(([x,y], index) => <rect key={index} x={x - 9} y={y - 9} width="18" height="18" rx="2" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{cursor:[0,2,5,7].includes(index)?'nwse-resize':'nesw-resize',touchAction:'none',pointerEvents:'auto'}} onPointerDown={e=>beginLayerTransform(e,[0,2,5,7].includes(index)?'scale':'resize',index)} onPointerMove={updateLayerTransform} onPointerUp={finishLayerTransform} onPointerCancel={finishLayerTransform} />)}
                 </svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
