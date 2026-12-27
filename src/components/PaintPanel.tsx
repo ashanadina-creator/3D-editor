@@ -2173,7 +2173,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   };
 
-  const beginLayerTransform = (e: React.PointerEvent<SVGSVGElement>, mode: 'resize'|'scale'|'rotate', handleIndex: number) => {
+  const beginLayerTransform = (e: React.PointerEvent<SVGElement>, mode: 'resize'|'scale'|'rotate', handleIndex: number) => {
     if (!layerTransformBounds || !paintCanvasRef.current || !canvasReadyRef.current) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2182,13 +2182,14 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     const sourceCtx = source.getContext('2d');
     if (!sourceCtx) return;
     sourceCtx.drawImage(paintCanvasRef.current, 0, 0);
+    if (selectedLayerId) pushPaintHistoryRect(selectedLayerId, 0, 0, 1024, 1024);
     const startPointer = clientToCanvas(e.clientX, e.clientY);
     const center = { x: layerTransformBounds.x + layerTransformBounds.width / 2, y: layerTransformBounds.y + layerTransformBounds.height / 2 };
     transformDragRef.current = { pointerId: e.pointerId, mode, handleIndex, startPointer, bounds: {...layerTransformBounds}, center, startAngle: Math.atan2(startPointer.y-center.y, startPointer.x-center.x), source };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const updateLayerTransform = (e: React.PointerEvent<SVGSVGElement>) => {
+  const updateLayerTransform = (e: React.PointerEvent<SVGElement>) => {
     const drag = transformDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     e.preventDefault();
@@ -2241,7 +2242,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     setLayerTransformBounds({x:left,y:top,width:b.width*sx,height:b.height*sy});
   };
 
-  const finishLayerTransform = (e: React.PointerEvent<SVGSVGElement>) => {
+  const finishLayerTransform = (e: React.PointerEvent<SVGElement>) => {
     const drag=transformDragRef.current;
     if(!drag || drag.pointerId!==e.pointerId)return;
     transformDragRef.current=null;
@@ -2251,7 +2252,6 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       setLayerTransformBounds(drag.bounds);
       return;
     }
-    if(selectedLayerId) pushPaintHistoryRect(selectedLayerId,0,0,1024,1024);
     eraserBackupDirtyRef.current=true;
     isLayerDirtyRef.current=true;
     saveActiveLayer(true);
