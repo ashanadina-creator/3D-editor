@@ -21,6 +21,7 @@ import {
   Vec3,
 } from './types';
 import { cloneVertexGroupCollections, cloneVertexGroups } from './vertexGroups';
+import { cloneEdgeGroups } from './edgeGroups';
 
 /** Returns true when a SceneObject is a Blender-style Empty controller (no mesh geometry). */
 export function isEmptyObject(obj: SceneObject | undefined | null): boolean {
@@ -375,6 +376,7 @@ export interface CreateSceneObjectInput {
   bumpMapDataUrl?: string;
   bumpScale?: number;
   vertexGroups?: SceneObject['vertexGroups'];
+  edgeGroups?: SceneObject['edgeGroups'];
   parentId?: string;
   collectionId?: string;
   collectionIds?: string[];
@@ -414,6 +416,7 @@ export function createSceneObject(input: CreateSceneObjectInput): SceneObject {
     ...(input.bumpMapDataUrl ? { bumpMapDataUrl: input.bumpMapDataUrl } : {}),
     ...(input.bumpScale !== undefined ? { bumpScale: input.bumpScale } : {}),
     ...(input.vertexGroups ? { vertexGroups: cloneVertexGroups(input.vertexGroups) } : {}),
+    ...(input.edgeGroups ? { edgeGroups: cloneEdgeGroups(input.edgeGroups) } : {}),
     ...(input.parentId ? { parentId: input.parentId } : {}),
     ...(input.collectionId ? { collectionId: input.collectionId } : {}),
     ...(input.collectionIds?.length ? { collectionIds: [...input.collectionIds] } : {}),
@@ -458,6 +461,7 @@ export function cloneSceneObject(
     origin,
     mirror: cloneMirrorConfig(options?.mirror ?? source.mirror),
     vertexGroups: cloneVertexGroups(source.vertexGroups),
+    edgeGroups: cloneEdgeGroups(source.edgeGroups),
     vertexGroupCollections: cloneVertexGroupCollections(source.vertexGroupCollections),
     collectionIds: source.collectionIds ? [...source.collectionIds] : undefined,
     ...(source.emptyRotation ? { emptyRotation: [...source.emptyRotation] as Vec3 } : {}),

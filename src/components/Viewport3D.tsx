@@ -44,8 +44,9 @@ import {
   worldDeltaToMirrorLocalDelta,
   worldToMirrorLocal,
 } from '../engine/mirrorModifier';
-import { cloneMeshData, makeEdgeKey } from '../engine/primitives';
+import { cloneMeshData, makeEdgeKey, parseEdgeKey } from '../engine/primitives';
 import { filterVisibleFacesMesh, getHiddenVertexIds } from '../engine/vertexGroups';
+import { collectHighlightedEdgesByColor } from '../engine/edgeGroups';
 import {
   buildRestArmatureSnapshot,
   cloneArmatureData,
@@ -277,6 +278,7 @@ interface Viewport3DProps {
     emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
   ) => void;
   objectGroups?: ObjectGroup[];
+  selectedGroupId?: string | null;
   onLiveMirrorOffset: (objectId: string, offset: [number, number, number]) => void;
   onCommitMirrorOffset: (
     objectId: string,
@@ -593,6 +595,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       }[];
       screenOutlineTargetMesh: THREE.Mesh | null;
       secondaryOutlineTargetMeshes: THREE.Mesh[];
+      groupOutlineTargetMeshes: THREE.Mesh[];
       emptyGroupsByObjId: Map<
         string,
         { group: THREE.Group; baseOrigin: Vec3; baseRot: Vec3; baseScale: Vec3 }
@@ -643,7 +646,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
       dragState: {
         dragging: boolean;
-        kind: 'mesh' | 'mirrorPlane' | 'bone' | 'ikTarget' | 'ikPole' | 'pie';
+        kind: 'mesh' | 'mirrorPlane' | 'bone' | 'armature' | 'ikTarget' | 'ikPole' | 'pie';
         isExtrude: boolean;
         isObjectTransform: boolean;
         moved: boolean;
@@ -676,6 +679,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         rigEditMode?: 'pose' | 'edit';
         rigTransformMode?: 'translate' | 'rotate' | 'scale' | 'extrude';
         rigBoneStarts?: { id: string; head: Vec3; tail: Vec3 }[];
+        rigIkStarts?: { id: string; targetPos: Vec3; polePos?: Vec3 }[];
         rigPrimaryStartHead?: Vec3;
         rigPrimaryStartTail?: Vec3;
         isEmptyTransform?: boolean;
@@ -1152,9 +1156,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
           if (
             propsRef.current.selectionHighlightMode === 'screenOutline' &&
-            propsRef.current.selectionMode === 'object' &&
+            (propsRef.current.selectionMode === 'object' || propsRef.current.selectionMode === 'group') &&
             propsRef.current.transformMode !== 'smear' &&
-            (runtime.screenOutlineTargetMesh || runtime.secondaryOutlineTargetMeshes.length > 0)
+            (runtime.screenOutlineTargetMesh ||
+              runtime.secondaryOutlineTargetMeshes.length > 0 ||
+              runtime.groupOutlineTargetMeshes.length > 0)
           ) {
             const renderMaskOutline = (srcMesh: THREE.Mesh, hexColor: number) => {
               renderer.getDrawingBufferSize(_drawBufSize);
@@ -1210,7 +1216,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               renderer.autoClear = prevAutoClear;
             };
 
-            // Draw secondary+ selections first with brighter gold outline, then primary active object on top
+            // Draw selected group members in vivid green, secondary selections in gold, then primary active object on top
+            for (const grpMesh of runtime.groupOutlineTargetMeshes) {
+              renderMaskOutline(grpMesh, 0x22c55e);
+            }
             for (const secMesh of runtime.secondaryOutlineTargetMeshes) {
               renderMaskOutline(secMesh, 0xffd966);
             }
@@ -1999,8 +2008,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       const _magnetWorld = new THREE.Vector3();
 
       const hasSelectionNow = (p: Viewport3DProps) =>
-        p.selectionMode === 'object'
-          ? Boolean(p.activeObjectId)
+        p.selectionMode === 'object' || p.selectionMode === 'group'
+          ? Boolean(p.activeObjectId) ||
+            (p.selectionMode === 'object' && Boolean(p.selectedGroupId)) ||
+            p.rigSelection?.kind === 'armature'
           : p.selectionMode === 'bone'
           ? p.rigSelection?.kind === 'bone'
           : p.selectionMode === 'vertex'
@@ -2143,9 +2154,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         _magnetVpMat.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
         const m = _magnetVpMat.elements;
 
-        if (p.selectionMode === 'object') {
+        if (p.selectionMode === 'object' || p.selectionMode === 'group') {
           const objById = new Map(p.objects.map((o) => [o.id, o]));
           const colById = new Map((p.collections ?? []).map((c) => [c.id, c]));
+          const grpById = new Map((p.objectGroups ?? []).map((g) => [g.id, g]));
           if (!magnetObjCentroidCache || magnetObjCentroidCache.objectsRef !== p.objects) {
             const ids: string[] = [];
             const centroids = new Float32Array(p.objects.length * 3);
@@ -2173,7 +2185,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           for (let i = 0; i < magnetObjCentroidCache.count; i++) {
             const objId = magnetObjCentroidCache.ids[i];
             const obj = objById.get(objId);
-            if (!obj || !isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            if (!obj || !isObjectEffectivelyVisible(obj, objById, colById, grpById)) continue;
+            if (p.selectionMode === 'group' && p.selectedGroupId && obj.groupId !== p.selectedGroupId) continue;
             const cx = magnetObjCentroidCache.centroids[i * 3];
             const cy = magnetObjCentroidCache.centroids[i * 3 + 1];
             const cz = magnetObjCentroidCache.centroids[i * 3 + 2];
@@ -2197,7 +2210,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           raycaster.setFromCamera(_magnetNdc, cam);
           const pickMeshes: THREE.Object3D[] = [];
           for (const obj of p.objects) {
-            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            if (!isObjectEffectivelyVisible(obj, objById, colById, grpById)) continue;
+            if (p.selectionMode === 'group' && p.selectedGroupId && obj.groupId !== p.selectedGroupId) continue;
             const entry = rt.cageHitMeshes.get(obj.id) ?? rt.baseHitMeshes.get(obj.id);
             if (entry) pickMeshes.push(entry.mesh);
           }
@@ -2448,7 +2462,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (isMagnet) {
           const isMagnetMulti = Boolean(p.cursorSelectionSettings?.magnetMultiSelect);
           const magnetHits = findMagnetTargets(vcPos.x, vcPos.y, radius, isMagnetMulti);
-          if (p.selectionMode === 'object') {
+          if (p.selectionMode === 'object' || p.selectionMode === 'group') {
             const primary = magnetHits[0];
             if (primary) {
               if (p.multiSelect || primary.objectId !== p.activeObjectId) {
@@ -2479,7 +2493,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const result = collectSelectionArea(vcPos.x, vcPos.y, radius);
 
-        if (p.selectionMode === 'object') {
+        if (p.selectionMode === 'object' || p.selectionMode === 'group') {
           const hitId = Array.from(result.objectIds).at(-1);
           if (hitId) {
             if (p.multiSelect || hitId !== p.activeObjectId) {
@@ -3603,7 +3617,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (now - lastFixedTapTime <= 340) {
               lastFixedTapTime = 0;
               const p = propsRef.current;
-              if (p.selectionMode === 'object') {
+              if (p.selectionMode === 'object' || p.selectionMode === 'group') {
                 if (p.activeObjectId) {
                   skipNextAutoCursorSelect = true;
                   p.onDeselectObject();
@@ -3650,7 +3664,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               lastNormalTapTime = 0;
               cursorGizmoLockedAxis = null;
               const p = propsRef.current;
-              if (p.selectionMode === 'object') {
+              if (p.selectionMode === 'object' || p.selectionMode === 'group') {
                 if (p.activeObjectId) {
                   skipNextAutoCursorSelect = true;
                   p.onDeselectObject();
@@ -4139,6 +4153,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             {
               useRestPose: useRest,
               highlightExtrudeTail: useRest && p.transformMode === 'extrude',
+              selectedGroupId: p.selectedGroupId,
+              wholeGroupOutline: p.selectionMode === 'object' && Boolean(p.selectedGroupId),
             }
           );
           rt.rigPickables = rigRes.pickables;
@@ -4217,7 +4233,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               p.activeArmatureId,
               p.rigSelection,
               p.rigMode,
-              evalCache
+              evalCache,
+              {
+                selectedGroupId: p.selectedGroupId,
+                wholeGroupOutline: p.selectionMode === 'object' && Boolean(p.selectedGroupId),
+              }
             );
             rt.rigPickables = rigRes.pickables;
             rt.rigEvaluatedById = rigRes.evaluatedById;
@@ -4384,6 +4404,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         }[],
         screenOutlineTargetMesh: null as THREE.Mesh | null,
         secondaryOutlineTargetMeshes: [] as THREE.Mesh[],
+        groupOutlineTargetMeshes: [] as THREE.Mesh[],
         emptyGroupsByObjId: new Map<
           string,
           { group: THREE.Group; baseOrigin: Vec3; baseRot: Vec3; baseScale: Vec3 }
@@ -4412,7 +4433,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         },
         dragState: {
           dragging: false,
-          kind: 'mesh' as 'mesh' | 'mirrorPlane' | 'bone' | 'ikTarget' | 'ikPole' | 'pie',
+          kind: 'mesh' as 'mesh' | 'mirrorPlane' | 'bone' | 'armature' | 'ikTarget' | 'ikPole' | 'pie',
           isExtrude: false,
           isObjectTransform: false,
           moved: false,
@@ -4445,6 +4466,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rigEditMode: 'pose' as 'pose' | 'edit',
           rigTransformMode: 'rotate' as 'translate' | 'rotate' | 'scale' | 'extrude',
           rigBoneStarts: undefined as { id: string; head: Vec3; tail: Vec3 }[] | undefined,
+          rigIkStarts: undefined as { id: string; targetPos: Vec3; polePos?: Vec3 }[] | undefined,
           rigPrimaryStartHead: undefined as Vec3 | undefined,
           rigPrimaryStartTail: undefined as Vec3 | undefined,
           isEmptyTransform: false,
@@ -4612,6 +4634,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigEditMode: 'pose',
               rigTransformMode: 'rotate',
               rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
               rigPrimaryStartHead: undefined,
               rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -4684,6 +4707,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                           rigEditMode: 'edit',
                           rigTransformMode: 'extrude',
                           rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
                           rigPrimaryStartHead: [...ext.newBone.head] as Vec3,
                           rigPrimaryStartTail: [...ext.newBone.tail] as Vec3,
                           startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -4752,6 +4776,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                       rigEditMode: 'edit',
                       rigTransformMode: rigTMode,
                       rigBoneStarts: boneStarts,
+                      rigIkStarts: undefined,
                       rigPrimaryStartHead: [...bone.head] as Vec3,
                       rigPrimaryStartTail: [...bone.tail] as Vec3,
                       startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -4811,6 +4836,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigEditMode: 'pose',
                     rigTransformMode: 'rotate',
                     rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
                     rigPrimaryStartHead: undefined,
                     rigPrimaryStartTail: undefined,
                     startPrePoseWorldQuatInv: prePoseWorldQuat.invert(),
@@ -4867,6 +4893,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     rigEditMode: 'pose',
                     rigTransformMode: 'translate',
                     rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
                     rigPrimaryStartHead: undefined,
                     rigPrimaryStartTail: undefined,
                     startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -4889,6 +4916,79 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                   };
                   return;
                 }
+              } else if (
+                rigSel.kind === 'armature' &&
+                (p.selectionMode === 'object' || p.selectionMode === 'group')
+              ) {
+                const rigTMode: 'translate' | 'rotate' | 'scale' =
+                  p.transformMode === 'scale'
+                    ? 'scale'
+                    : p.transformMode === 'rotate'
+                    ? 'rotate'
+                    : 'translate';
+                const boneStarts = armSnap.bones.map((b) => ({
+                  id: b.id,
+                  head: [...b.head] as Vec3,
+                  tail: [...b.tail] as Vec3,
+                }));
+                const ikStarts = armSnap.ikChains.map((ik) => ({
+                  id: ik.id,
+                  targetPos: [...ik.targetPos] as Vec3,
+                  polePos: ik.polePos ? ([...ik.polePos] as Vec3) : undefined,
+                }));
+                runtime.dragState = {
+                  dragging: true,
+                  kind: 'armature',
+                  isExtrude: false,
+                  isObjectTransform: true,
+                  moved: false,
+                  objectId: arm.id,
+                  beforeDragMesh: null,
+                  startMesh: null,
+                  beforeOrigin: null,
+                  latestOrigin: null,
+                  affectedVerts: [],
+                  proportionalWeights: undefined,
+                  startAnchorMatInv: anchor.matrixWorld.clone().invert(),
+                  startAnchorPos: anchor.position.clone(),
+                  latestMesh: null,
+                  reflectSign: [1, 1, 1],
+                  mirrorOffsets: [0, 0, 0],
+                  beforeMirror: null,
+                  shrinkwrapSurface: null,
+                  shrinkwrapOffset: 0,
+                  startMirrorOffset: [0, 0, 0],
+                  latestMirrorOffset: null,
+                  pendingSelection: null,
+                  beforeArmature: armSnap,
+                  latestArmature: cloneArmatureData(armSnap),
+                  rigBoneId: null,
+                  rigIkId: null,
+                  rigEditMode: 'edit',
+                  rigTransformMode: rigTMode,
+                  rigBoneStarts: boneStarts,
+                  rigIkStarts: ikStarts,
+                  rigPrimaryStartHead: undefined,
+                  rigPrimaryStartTail: undefined,
+                  startPrePoseWorldQuatInv: new THREE.Quaternion(),
+                  startBonePosePos: [0, 0, 0],
+                  startAnchorQuatInv: anchor.quaternion.clone().invert(),
+                  startMirrorConfig: null,
+                  latestMirrorConfig: null,
+                  startMirrorQuat: undefined,
+                  startMirrorScale: undefined,
+                  descendantStarts: undefined,
+                  latestChildUpdates: undefined,
+                  isEmptyTransform: false,
+                  beforeEmptyRotation: undefined,
+                  latestEmptyRotation: undefined,
+                  beforeEmptyScale: undefined,
+                  latestEmptyScale: undefined,
+                  pieStartAngleDeg: undefined,
+                  pieLatestAngleDeg: undefined,
+                  pieAxis: undefined,
+                };
+                return;
               }
             }
           }
@@ -4945,6 +5045,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigEditMode: 'pose',
               rigTransformMode: 'translate',
               rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
               rigPrimaryStartHead: undefined,
               rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -4968,7 +5069,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             return;
           }
 
-          const isObjectTransform = p.selectionMode === 'object';
+          const isObjectTransform = p.selectionMode === 'object' || p.selectionMode === 'group';
           const reflectSign: MirrorSign = isObjectTransform
             ? [1, 1, 1]
             : getActiveMirrorSign(runtime.mirrorPickSign, obj.mirror);
@@ -5035,6 +5136,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigEditMode: 'pose',
               rigTransformMode: 'translate',
               rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
               rigPrimaryStartHead: undefined,
               rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -5069,15 +5171,25 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             if (!isEmptyTarget && affected.length === 0) return;
 
             const descendantStarts = isObjectTransform
-              ? Array.from(getDescendantObjectIds(p.objects, obj.id))
-                  .map((descId) => p.objects.find((o) => o.id === descId))
-                  .filter((o): o is SceneObject => Boolean(o))
-                  .map((desc) => ({
-                    id: desc.id,
-                    startMesh: cloneMeshData(desc.mesh),
-                    startOrigin: [...getObjectOrigin(desc)] as Vec3,
-                    startMirror: { ...desc.mirror },
-                  }))
+              ? (() => {
+                  const idSet = new Set(getDescendantObjectIds(p.objects, obj.id));
+                  if (p.selectionMode === 'object' && p.selectedGroupId) {
+                    for (const member of p.objects) {
+                      if (member.groupId === p.selectedGroupId && member.id !== obj.id) {
+                        idSet.add(member.id);
+                      }
+                    }
+                  }
+                  return Array.from(idSet)
+                    .map((descId) => p.objects.find((o) => o.id === descId))
+                    .filter((o): o is SceneObject => Boolean(o))
+                    .map((desc) => ({
+                      id: desc.id,
+                      startMesh: cloneMeshData(desc.mesh),
+                      startOrigin: [...getObjectOrigin(desc)] as Vec3,
+                      startMirror: { ...desc.mirror },
+                    }));
+                })()
               : [];
 
             anchor.updateMatrixWorld();
@@ -5136,6 +5248,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               rigEditMode: 'pose',
               rigTransformMode: 'translate',
               rigBoneStarts: undefined,
+                  rigIkStarts: undefined,
               rigPrimaryStartHead: undefined,
               rigPrimaryStartTail: undefined,
               startPrePoseWorldQuatInv: new THREE.Quaternion(),
@@ -5164,7 +5277,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
           const ds = runtime.dragState;
           if (ds.dragging && ds.objectId) {
-            if (ds.kind === 'bone' || ds.kind === 'ikTarget' || ds.kind === 'ikPole') {
+            if (ds.kind === 'bone' || ds.kind === 'armature' || ds.kind === 'ikTarget' || ds.kind === 'ikPole') {
               if (ds.moved && ds.beforeArmature && ds.latestArmature) {
                 p.onCommitArmatureChange(ds.beforeArmature, ds.latestArmature);
                 if (ds.kind === 'bone' && ds.isExtrude && ds.rigBoneId) {
@@ -5258,6 +5371,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.pendingSelection = null;
           runtime.dragState.beforeArmature = null;
           runtime.dragState.latestArmature = null;
+          runtime.dragState.rigIkStarts = undefined;
           runtime.dragState.rigBoneId = null;
           runtime.dragState.rigIkId = null;
         }
@@ -5319,6 +5433,97 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             ds.moved = true;
             propsRef.current.onLivePieRotate?.(activeAxisMode, nextSignedDeg);
           }
+          return;
+        }
+
+        if (ds.kind === 'armature' && ds.beforeArmature) {
+          const nextArm = cloneArmatureData(ds.beforeArmature);
+          const boneStarts = ds.rigBoneStarts ?? [];
+          const boneStartMap = new Map(boneStarts.map((s) => [s.id, s]));
+          const ikStarts = ds.rigIkStarts ?? [];
+          const ikStartMap = new Map(ikStarts.map((s) => [s.id, s]));
+          const pivot = ds.startAnchorPos;
+
+          if (ds.rigTransformMode === 'translate') {
+            const dx = anchor.position.x - pivot.x;
+            const dy = anchor.position.y - pivot.y;
+            const dz = anchor.position.z - pivot.z;
+            for (const b of nextArm.bones) {
+              const s = boneStartMap.get(b.id);
+              if (!s) continue;
+              b.head = [s.head[0] + dx, s.head[1] + dy, s.head[2] + dz];
+              b.tail = [s.tail[0] + dx, s.tail[1] + dy, s.tail[2] + dz];
+            }
+            for (const ik of nextArm.ikChains) {
+              const s = ikStartMap.get(ik.id);
+              if (!s) continue;
+              ik.targetPos = [s.targetPos[0] + dx, s.targetPos[1] + dy, s.targetPos[2] + dz];
+              if (s.polePos) {
+                ik.polePos = [s.polePos[0] + dx, s.polePos[1] + dy, s.polePos[2] + dz];
+              }
+            }
+            ds.moved = Math.hypot(dx, dy, dz) > 0.0005 || ds.moved;
+          } else if (ds.rigTransformMode === 'rotate') {
+            const qInv = ds.startAnchorQuatInv ?? new THREE.Quaternion();
+            const deltaQ = anchor.quaternion.clone().multiply(qInv);
+            for (const b of nextArm.bones) {
+              const s = boneStartMap.get(b.id);
+              if (!s) continue;
+              _vec3A.set(s.head[0] - pivot.x, s.head[1] - pivot.y, s.head[2] - pivot.z).applyQuaternion(deltaQ);
+              _vec3B.set(s.tail[0] - pivot.x, s.tail[1] - pivot.y, s.tail[2] - pivot.z).applyQuaternion(deltaQ);
+              b.head = [pivot.x + _vec3A.x, pivot.y + _vec3A.y, pivot.z + _vec3A.z];
+              b.tail = [pivot.x + _vec3B.x, pivot.y + _vec3B.y, pivot.z + _vec3B.z];
+            }
+            for (const ik of nextArm.ikChains) {
+              const s = ikStartMap.get(ik.id);
+              if (!s) continue;
+              _vec3A.set(s.targetPos[0] - pivot.x, s.targetPos[1] - pivot.y, s.targetPos[2] - pivot.z).applyQuaternion(deltaQ);
+              ik.targetPos = [pivot.x + _vec3A.x, pivot.y + _vec3A.y, pivot.z + _vec3A.z];
+              if (s.polePos) {
+                _vec3B.set(s.polePos[0] - pivot.x, s.polePos[1] - pivot.y, s.polePos[2] - pivot.z).applyQuaternion(deltaQ);
+                ik.polePos = [pivot.x + _vec3B.x, pivot.y + _vec3B.y, pivot.z + _vec3B.z];
+              }
+            }
+            ds.moved = true;
+          } else if (ds.rigTransformMode === 'scale') {
+            const sx = Math.max(0.05, Math.abs(anchor.scale.x || 1));
+            const sy = Math.max(0.05, Math.abs(anchor.scale.y || 1));
+            const sz = Math.max(0.05, Math.abs(anchor.scale.z || 1));
+            for (const b of nextArm.bones) {
+              const s = boneStartMap.get(b.id);
+              if (!s) continue;
+              b.head = [
+                pivot.x + (s.head[0] - pivot.x) * sx,
+                pivot.y + (s.head[1] - pivot.y) * sy,
+                pivot.z + (s.head[2] - pivot.z) * sz,
+              ];
+              b.tail = [
+                pivot.x + (s.tail[0] - pivot.x) * sx,
+                pivot.y + (s.tail[1] - pivot.y) * sy,
+                pivot.z + (s.tail[2] - pivot.z) * sz,
+              ];
+            }
+            for (const ik of nextArm.ikChains) {
+              const s = ikStartMap.get(ik.id);
+              if (!s) continue;
+              ik.targetPos = [
+                pivot.x + (s.targetPos[0] - pivot.x) * sx,
+                pivot.y + (s.targetPos[1] - pivot.y) * sy,
+                pivot.z + (s.targetPos[2] - pivot.z) * sz,
+              ];
+              if (s.polePos) {
+                ik.polePos = [
+                  pivot.x + (s.polePos[0] - pivot.x) * sx,
+                  pivot.y + (s.polePos[1] - pivot.y) * sy,
+                  pivot.z + (s.polePos[2] - pivot.z) * sz,
+                ];
+              }
+            }
+            ds.moved = Math.hypot(sx - 1, sy - 1, sz - 1) > 0.001 || ds.moved;
+          }
+
+          ds.latestArmature = nextArm;
+          runtime.applyLiveArmaturePreview(nextArm);
           return;
         }
 
@@ -5907,11 +6112,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const rectWidth = canvasRect.width;
         const rectHeight = canvasRect.height;
 
-        if (p.selectionMode === 'object') {
+        if (p.selectionMode === 'object' || p.selectionMode === 'group') {
           const objById = new Map(p.objects.map((o) => [o.id, o]));
           const colById = new Map((p.collections ?? []).map((c) => [c.id, c]));
+          const grpById = new Map((p.objectGroups ?? []).map((g) => [g.id, g]));
           for (const obj of p.objects) {
-            if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+            if (!isObjectEffectivelyVisible(obj, objById, colById, grpById)) continue;
+            if (p.selectionMode === 'group' && p.selectedGroupId && obj.groupId !== p.selectedGroupId) continue;
             const projectedVerts = obj.mesh.vertices
               .map((vertex) => project(vertex.pos))
               .filter((point): point is { x: number; y: number } => point !== null);
@@ -5943,7 +6150,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (!bounds && result.objectIds.size === 0) {
             const pickMeshes: THREE.Object3D[] = [];
             for (const obj of p.objects) {
-              if (!isObjectEffectivelyVisible(obj, objById, colById)) continue;
+              if (!isObjectEffectivelyVisible(obj, objById, colById, grpById)) continue;
+              if (p.selectionMode === 'group' && p.selectedGroupId && obj.groupId !== p.selectedGroupId) continue;
               const entry = runtime.cageHitMeshes.get(obj.id) ?? runtime.baseHitMeshes.get(obj.id);
               if (entry) pickMeshes.push(entry.mesh);
             }
@@ -6093,7 +6301,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       ) => {
         const p = propsRef.current;
         const result = collectSelectionArea(px, py, radius, bounds);
-        if (p.selectionMode === 'object') {
+        if (p.selectionMode === 'object' || p.selectionMode === 'group') {
           const objectId = Array.from(result.objectIds).at(-1);
           if (objectId) p.onSelectObject(objectId, p.multiSelect ? { multi: true } : undefined);
           return;
@@ -6868,25 +7076,39 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         const curCam = runtime.activeCamera;
 
-        // Prioritize picking bones & IK handles when Rig is visible in Object/Bone mode (or when Rig drawer is open)
+        // Prioritize picking bones & IK handles when Rig is visible in Object/Group/Bone mode (or when Rig drawer is open)
         if (
           p.rigMode &&
           runtime.rigPickables.length > 0 &&
-          (p.selectionMode === 'object' || p.selectionMode === 'bone' || p.rigDrawerOpen)
+          (p.selectionMode === 'object' ||
+            p.selectionMode === 'group' ||
+            p.selectionMode === 'bone' ||
+            p.rigDrawerOpen)
         ) {
           raycaster.setFromCamera(pointerNdc, curCam);
           const pickObjs = runtime.rigPickables.map((entry) => entry.object);
           const hits = raycaster.intersectObjects(pickObjs, false);
           if (hits.length > 0) {
-            // Prefer IK handles over bones if overlapping
-            const ikHit = hits.find((h) => {
-              const entry = runtime.rigPickables.find((rp) => rp.object === h.object);
-              return entry && (entry.selection.kind === 'ikTarget' || entry.selection.kind === 'ikPole');
-            });
+            // In Object/Group Mode, never select an individual bone; select the whole armature (or its group via App handler).
+            const isWholeArmaturePick =
+              p.selectionMode === 'object' || p.selectionMode === 'group';
+            const ikHit = !isWholeArmaturePick
+              ? hits.find((h) => {
+                  const entry = runtime.rigPickables.find((rp) => rp.object === h.object);
+                  return entry && (entry.selection.kind === 'ikTarget' || entry.selection.kind === 'ikPole');
+                })
+              : undefined;
             const chosenObj = (ikHit ?? hits[0]).object;
             const chosen = runtime.rigPickables.find((rp) => rp.object === chosenObj);
             if (chosen) {
-              p.onSelectRig(chosen.selection);
+              if (isWholeArmaturePick && chosen.selection) {
+                p.onSelectRig({
+                  kind: 'armature',
+                  armatureId: chosen.selection.armatureId,
+                });
+              } else {
+                p.onSelectRig(chosen.selection);
+              }
               return;
             }
           }
@@ -6895,7 +7117,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           return;
         }
 
-        if (p.selectionMode === 'object') {
+        if (p.selectionMode === 'object' || p.selectionMode === 'group') {
           raycaster.setFromCamera(pointerNdc, curCam);
           const targets: THREE.Object3D[] = [];
           const meshToId = new Map<THREE.Object3D, string>();
@@ -7309,6 +7531,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       rt.secondarySilhouetteStates = [];
       rt.screenOutlineTargetMesh = null;
       rt.secondaryOutlineTargetMeshes = [];
+      rt.groupOutlineTargetMeshes = [];
       rt.emptyGroupsByObjId.clear();
       if (rt.lockedMirrorOutlineMesh) {
         rt.lockedMirrorOutlineMesh.geometry.dispose();
@@ -7342,16 +7565,22 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           emptyGroup.rotation.set(rot[0], rot[1], rot[2]);
           emptyGroup.scale.set(sc[0], sc[1], sc[2]);
 
-          const isAnySelected = isActive || isSecondarySelected;
-          const accentHex = isActive
-            ? 0xf59e0b
-            : isSecondarySelected
-              ? 0xfde68a
-              : obj.ikLink?.role === 'target'
-                ? 0x22d3ee
-                : obj.ikLink?.role === 'pole'
-                  ? 0xf472b6
-                  : new THREE.Color(obj.color || '#cbd5e1').getHex();
+          const isInSelectedGroup = Boolean(props.selectedGroupId && obj.groupId === props.selectedGroupId);
+          const isGreenGroup =
+            isInSelectedGroup &&
+            (props.selectionMode === 'object' || (props.selectionMode === 'group' && !isActive));
+          const isAnySelected = isActive || isSecondarySelected || isGreenGroup;
+          const accentHex = isGreenGroup
+            ? 0x22c55e
+            : isActive
+              ? 0xf59e0b
+              : isSecondarySelected
+                ? 0xfde68a
+                : obj.ikLink?.role === 'target'
+                  ? 0x22d3ee
+                  : obj.ikLink?.role === 'pole'
+                    ? 0xf472b6
+                    : new THREE.Color(obj.color || '#cbd5e1').getHex();
 
           if (display === 'diamond') {
             const dGeo = new THREE.OctahedronGeometry(size, 0);
@@ -7834,7 +8063,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const showWire =
           props.shadingMode === 'wireframe' ||
           props.shadingMode === 'xray' ||
-          (isActive && props.selectionMode !== 'object' && props.selectionMode !== 'bone');
+          (isActive &&
+            props.selectionMode !== 'object' &&
+            props.selectionMode !== 'group' &&
+            props.selectionMode !== 'bone');
         if (showWire) {
           const wireMat = new THREE.LineBasicMaterial({
             vertexColors: true,
@@ -7896,6 +8128,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             evalStack.hasPostMirrorModifiers &&
             isActive &&
             props.selectionMode !== 'object' &&
+            props.selectionMode !== 'group' &&
             props.selectionMode !== 'edge'
           ) {
             const cageLines = new THREE.LineSegments(
@@ -7918,16 +8151,62 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
 
-        // Object Mode selection highlight: full EdgesGeometry, camera silhouette edges, or full screen-space post-process outline.
-        // First/active object uses current amber (0xffa21a); 2nd+ selected objects use brighter gold (0xffd966).
+        // Edge Group highlights (Mark Seam / Mark Crease / Highlight Edge)
+        if (obj.edgeGroups && obj.edgeGroups.length > 0 && obj.visible) {
+          const highlightedByColor = collectHighlightedEdgesByColor(obj.edgeGroups);
+          if (highlightedByColor.size > 0) {
+            const egVertMap = getVertMap(cageMeshData);
+            const egSize = rt.renderer.getSize(new THREE.Vector2());
+            for (const [colorHex, keySet] of highlightedByColor.entries()) {
+              const positions: number[] = [];
+              for (const ek of keySet) {
+                const [aId, bId] = parseEdgeKey(ek);
+                const vA = egVertMap.get(aId);
+                const vB = egVertMap.get(bId);
+                if (!vA || !vB) continue;
+                positions.push(
+                  vA.pos[0], vA.pos[1], vA.pos[2],
+                  vB.pos[0], vB.pos[1], vB.pos[2]
+                );
+              }
+              if (positions.length > 0) {
+                const egGeo = new LineSegmentsGeometry();
+                egGeo.setPositions(positions);
+                const egMat = new LineMaterial({
+                  color: new THREE.Color(colorHex).getHex(),
+                  linewidth: isActive ? 3.2 : 2.2,
+                  transparent: true,
+                  opacity: isActive ? 0.96 : 0.72,
+                  depthTest: props.shadingMode !== 'xray',
+                });
+                egMat.resolution.set(egSize.x, egSize.y);
+                const egLines = new LineSegments2(egGeo, egMat);
+                egLines.computeLineDistances();
+                egLines.renderOrder = 4;
+                rt.overlayGroup.add(egLines);
+              }
+            }
+          }
+        }
+
+        // Object/Group Mode selection highlight:
+        // - Members of selectedGroupId use vivid green (0x22c55e) in Object Mode (and non-active members in Group Mode).
+        // - Active object uses amber (0xffa21a); 2nd+ selected objects outside a group use gold (0xffd966).
+        const isInSelectedGroup = Boolean(props.selectedGroupId && obj.groupId === props.selectedGroupId);
+        const showGreenGroupOutline =
+          isInSelectedGroup &&
+          (props.selectionMode === 'object' || (props.selectionMode === 'group' && !isActive));
         if (
-          (isActive || isSecondarySelected) &&
-          props.selectionMode === 'object' &&
+          (isActive || isSecondarySelected || showGreenGroupOutline) &&
+          (props.selectionMode === 'object' || props.selectionMode === 'group') &&
           obj.visible &&
           props.transformMode !== 'smear'
         ) {
+          const highlightHex = showGreenGroupOutline ? 0x22c55e : isActive ? 0xffa21a : 0xffd966;
           if (props.selectionHighlightMode === 'screenOutline') {
-            if (isActive) {
+            if (showGreenGroupOutline) {
+              rt.groupOutlineTargetMeshes.push(activeDisplayMesh);
+            } else if (isActive) {
               rt.screenOutlineTargetMesh = activeDisplayMesh;
             } else {
               rt.secondaryOutlineTargetMeshes.push(activeDisplayMesh);
@@ -7935,8 +8214,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           } else {
             const viewportSize = rt.renderer.getSize(new THREE.Vector2());
             const outlineMaterial = new LineMaterial({
-              color: isActive ? 0xffa21a : 0xffd966,
-              linewidth: props.selectionHighlightMode === 'outline' ? (isActive ? 3 : 2.6) : (isActive ? 2.5 : 2.2),
+              color: highlightHex,
+              linewidth: props.selectionHighlightMode === 'outline' ? (isActive || showGreenGroupOutline ? 3 : 2.6) : (isActive || showGreenGroupOutline ? 2.5 : 2.2),
               transparent: true,
               opacity: 1,
               depthTest: props.shadingMode !== 'xray',
@@ -7952,14 +8231,14 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 const outline = new LineSegments2(wideGeometry, outlineMaterial);
                 outline.visible = false;
                 outline.frustumCulled = false;
-                outline.renderOrder = isActive ? 7 : 6;
+                outline.renderOrder = showGreenGroupOutline ? 6 : isActive ? 7 : 6;
                 rt.overlayGroup.add(outline);
                 const stateEntry = {
                   line: outline,
                   edges: silEdges,
                   lastCamKey: '',
                 };
-                if (isActive) {
+                if (isActive && !showGreenGroupOutline) {
                   rt.silhouetteState = stateEntry;
                 } else {
                   rt.secondarySilhouetteStates.push(stateEntry);
@@ -7976,7 +8255,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 wideGeometry.setPositions(Array.from(outlinePositions.array as ArrayLike<number>));
                 const outline = new LineSegments2(wideGeometry, outlineMaterial);
                 outline.computeLineDistances();
-                outline.renderOrder = isActive ? 7 : 6;
+                outline.renderOrder = showGreenGroupOutline ? 6 : isActive ? 7 : 6;
                 rt.overlayGroup.add(outline);
               } else {
                 outlineMaterial.dispose();
@@ -8212,6 +8491,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         {
           useRestPose: useBoneRestPose,
           highlightExtrudeTail: useBoneRestPose && props.transformMode === 'extrude',
+          selectedGroupId: props.selectedGroupId,
+          wholeGroupOutline: props.selectionMode === 'object' && Boolean(props.selectedGroupId),
         }
       );
       rt.rigPickables = rigRes.pickables;
@@ -8290,6 +8571,40 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           rt.anchor.scale.set(1, 1, 1);
           rt.transform.setSpace('world');
           rt.transform.setMode('translate');
+          rt.anchor.updateMatrixWorld();
+          rt.transform.attach(rt.anchor);
+          return true;
+        }
+        if (
+          sel &&
+          sel.kind === 'armature' &&
+          (props.selectionMode === 'object' || props.selectionMode === 'group') &&
+          props.transformMode !== 'select' &&
+          props.transformMode !== 'smear' &&
+          props.transformMode !== 'extrude'
+        ) {
+          let sx = 0, sy = 0, sz = 0, cnt = 0;
+          for (const eb of evalArm.bonesById.values()) {
+            sx += eb.head.x + eb.tail.x;
+            sy += eb.head.y + eb.tail.y;
+            sz += eb.head.z + eb.tail.z;
+            cnt += 2;
+          }
+          if (cnt > 0) {
+            rt.anchor.position.set(sx / cnt, sy / cnt, sz / cnt);
+          } else {
+            rt.anchor.position.set(0, 0, 0);
+          }
+          rt.anchor.rotation.set(0, 0, 0);
+          rt.anchor.scale.set(1, 1, 1);
+          const gizmoMode =
+            props.transformMode === 'scale'
+              ? 'scale'
+              : props.transformMode === 'rotate'
+              ? 'rotate'
+              : 'translate';
+          rt.transform.setSpace('world');
+          rt.transform.setMode(gizmoMode);
           rt.anchor.updateMatrixWorld();
           rt.transform.attach(rt.anchor);
           return true;
@@ -8476,14 +8791,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           !rt.dragState.dragging &&
           activeObj &&
           activeObj.visible &&
-          (isActiveEmpty ? props.selectionMode === 'object' : affected.length > 0) &&
+          (isActiveEmpty
+            ? props.selectionMode === 'object' || props.selectionMode === 'group'
+            : affected.length > 0) &&
           (props.transformMode === 'extrude'
             ? canAttachExtrude
             : props.transformMode !== 'select' && props.transformMode !== 'smear');
 
         if (shouldAttachGizmo && activeObj) {
           const objOrigin = getObjectOrigin(activeObj);
-          const isObjMode = props.selectionMode === 'object';
+          const isObjMode = props.selectionMode === 'object' || props.selectionMode === 'group';
           const activeSign: MirrorSign = isObjMode
             ? [1, 1, 1]
             : getActiveMirrorSign(rt.mirrorPickSign, activeObj.mirror);
@@ -8633,6 +8950,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         activeObj.visible &&
         !isEmptyObject(activeObj) &&
         props.selectionMode !== 'object' &&
+        props.selectionMode !== 'group' &&
         props.selectionMode !== 'bone' &&
         !props.paintSettings.enabled &&
         !props.navigationOnly &&
@@ -8761,6 +9079,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.objectGroups,
       props.activeObjectId,
       props.selectedObjectIds,
+      props.selectedGroupId,
       props.selectionMode,
       props.selectionHighlightMode,
       props.transformMode,
@@ -8973,8 +9292,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             props.transformMode === 'rotate' ||
             props.transformMode === 'scale' ||
             props.transformMode === 'extrude') &&
-            (props.selectionMode === 'object'
-              ? !props.activeObjectId
+            (props.selectionMode === 'object' || props.selectionMode === 'group'
+              ? !props.activeObjectId &&
+                !(props.selectionMode === 'object' && props.selectedGroupId) &&
+                props.rigSelection?.kind !== 'armature'
               : props.selectionMode === 'bone'
               ? props.rigSelection?.kind !== 'bone'
               : props.selectionMode === 'vertex'
@@ -8995,6 +9316,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       props.pendingTransformMode,
       props.selectionMode,
       props.activeObjectId,
+      props.selectedGroupId,
       props.selectedVerts.length,
       props.selectedEdges.length,
       props.selectedFaces.length,

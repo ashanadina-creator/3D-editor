@@ -155,6 +155,7 @@ import {
   VertexDisplaySettings,
   VertexGroup,
   VertexGroupCollection,
+  EdgeGroup,
 } from './engine/types';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
@@ -204,6 +205,10 @@ import {
   protectLockedVertexPositions,
   pruneDeletedVertexIdsFromGroups,
 } from './engine/vertexGroups';
+import {
+  getSeamEdgeKeys,
+  pruneDeletedEdgesFromGroups,
+} from './engine/edgeGroups';
 import { clearAndDeleteDataBlockDatabase, getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
@@ -3322,7 +3327,12 @@ export default function App() {
     if (!activeObject) return;
     const next = objects.map((o) =>
       o.id === activeObject.id
-        ? { ...o, mesh: nextMesh, vertexGroups: pruneDeletedVertexIdsFromGroups(nextMesh, o.vertexGroups) }
+        ? {
+            ...o,
+            mesh: nextMesh,
+            vertexGroups: pruneDeletedVertexIdsFromGroups(nextMesh, o.vertexGroups),
+            edgeGroups: pruneDeletedEdgesFromGroups(nextMesh, o.edgeGroups),
+          }
         : o
     );
     pushHistory(next);
@@ -4727,12 +4737,19 @@ export default function App() {
 
   const handleAutoUnwrap = useCallback(() => {
     if (!activeObject) return;
-    const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh);
+    const seamEdgeKeys = getSeamEdgeKeys(activeObject.edgeGroups);
+    const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh, {
+      seamEdgeKeys,
+    });
     const next = objects.map((o) =>
       o.id === activeObject.id ? { ...o, mesh: unwrapped } : o
     );
     pushHistory(next);
-    showToast(`Auto UV Unwrap selesai (${islandCount} UV island)`);
+    showToast(
+      seamEdgeKeys.size > 0
+        ? `UV Wrap (Seam) selesai — ${islandCount} island (${seamEdgeKeys.size} seam)`
+        : `Auto UV Unwrap selesai (${islandCount} UV island)`
+    );
   }, [activeObject, objects, pushHistory, showToast]);
 
   useEffect(() => {
@@ -4741,9 +4758,16 @@ export default function App() {
       if (!detail?.objectId) return;
       const target = objects.find((item) => item.id === detail.objectId);
       if (!target) return;
-      const { mesh: unwrapped } = autoUnwrapMesh(target.mesh);
+      const seamEdgeKeys = getSeamEdgeKeys(target.edgeGroups);
+      const { mesh: unwrapped, islandCount } = autoUnwrapMesh(target.mesh, {
+        seamEdgeKeys,
+      });
       pushHistory(objects.map((item) => item.id === target.id ? { ...item, mesh: unwrapped } : item));
-      showToast('UV Wrap selesai');
+      showToast(
+        seamEdgeKeys.size > 0
+          ? `UV Wrap (Seam) selesai — ${islandCount} island`
+          : `UV Wrap selesai (${islandCount} island)`
+      );
     };
     window.addEventListener('forma3d-request-uv-unwrap', requestUnwrap);
     return () => window.removeEventListener('forma3d-request-uv-unwrap', requestUnwrap);
@@ -4795,7 +4819,9 @@ export default function App() {
     (objectId: string, block: { id: string; name: string; dataUrl: string }) => {
       const next = objects.map((o) => {
         if (o.id !== objectId) return o;
-        const { mesh: unwrapped } = autoUnwrapMesh(o.mesh);
+        const { mesh: unwrapped } = autoUnwrapMesh(o.mesh, {
+          seamEdgeKeys: getSeamEdgeKeys(o.edgeGroups),
+        });
         const existingNodes = o.materialNodes ?? [];
         const existingLinks = o.materialLinks ?? [];
         const hasOnlyDefaultGraph =
@@ -7889,6 +7915,119 @@ export default function App() {
             showToast('Vertex dipindahkan ke group');
           }
         }}
+        edgeGroups={activeObject?.edgeGroups ?? []}
+        onCreateEdgeGroup={(name, opts) => {
+          if (!activeObject) return;
+          const existing = activeObject.edgeGroups ?? [];
+          const newGroup: EdgeGroup = {
+            id: createUniqueId('eg'),
+            name,
+            edgeKeys: Array.from(new Set(selectedEdges)),
+            highlight: true,
+            markSeam: Boolean(opts?.markSeam),
+            markCrease: Boolean(opts?.markCrease),
+            creaseWeight: 1,
+          };
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, edgeGroups: [...existing, newGroup] }
+                : obj
+            )
+          );
+          showToast(
+            selectedEdges.length > 0
+              ? `Edge Group "${name}" dibuat (${selectedEdges.length} edge)`
+              : `Edge Group "${name}" dibuat`
+          );
+        }}
+        onUpdateEdgeGroup={(groupId, patch) => {
+          if (!activeObject) return;
+          const existing = activeObject.edgeGroups ?? [];
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    edgeGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, ...patch } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+        }}
+        onDeleteEdgeGroup={(groupId) => {
+          if (!activeObject) return;
+          const existing = activeObject.edgeGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, edgeGroups: existing.filter((g) => g.id !== groupId) }
+                : obj
+            )
+          );
+          if (target) showToast(`Edge Group "${target.name}" dihapus`);
+        }}
+        onAssignSelectedEdgesToGroup={(groupId) => {
+          if (!activeObject || selectedEdges.length === 0) return;
+          const existing = activeObject.edgeGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          if (!target || target.locked) {
+            showToast('Edge group terkunci');
+            return;
+          }
+          const merged = Array.from(new Set([...target.edgeKeys, ...selectedEdges]));
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    edgeGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, edgeKeys: merged } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+          showToast(`${selectedEdges.length} edge ditambahkan ke "${target.name}"`);
+        }}
+        onRemoveSelectedEdgesFromGroup={(groupId) => {
+          if (!activeObject || selectedEdges.length === 0) return;
+          const existing = activeObject.edgeGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          if (!target || target.locked) {
+            showToast('Edge group terkunci');
+            return;
+          }
+          const rem = new Set(selectedEdges);
+          const filtered = target.edgeKeys.filter((k) => !rem.has(k));
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    edgeGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, edgeKeys: filtered } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+          showToast(`Edge terpilih dihapus dari "${target.name}"`);
+        }}
+        onSelectEdgeGroupEdges={(groupId) => {
+          if (!activeObject) return;
+          const target = (activeObject.edgeGroups ?? []).find((g) => g.id === groupId);
+          if (!target) return;
+          setSelectionMode('edge');
+          setSelectedVerts([]);
+          setSelectedFaces([]);
+          setSelectedEdges([...target.edgeKeys]);
+          showToast(`${target.edgeKeys.length} edge dipilih dari "${target.name}"`);
+        }}
+        onRunUvUnwrap={handleAutoUnwrap}
         objects={objects}
         collections={collections}
         objectGroups={objectGroups}

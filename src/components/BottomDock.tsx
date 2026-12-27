@@ -51,6 +51,7 @@ import {
   BridgeSettings,
   CursorSelectionSettings,
   CursorTrackingMode,
+  EdgeGroup,
   LoopCutSettings,
   ObjectGroup,
   PieToolSettings,
@@ -72,6 +73,7 @@ import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
 import { CollectionTreeView } from './CollectionTreeView';
 import { VertexGroupsPanel } from './VertexGroupsPanel';
+import { EdgeGroupsPanel } from './EdgeGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
@@ -154,6 +156,14 @@ interface BottomDockProps {
   onToggleVertexGroupLock: (groupId: string) => void;
   onToggleVertexGroupExclusive: (groupId: string) => void;
   onAssignSelectedToGroup: (groupId: string) => void;
+  edgeGroups?: EdgeGroup[];
+  onCreateEdgeGroup?: (name: string, options?: { markSeam?: boolean; markCrease?: boolean }) => void;
+  onUpdateEdgeGroup?: (groupId: string, patch: Partial<EdgeGroup>) => void;
+  onDeleteEdgeGroup?: (groupId: string) => void;
+  onAssignSelectedEdgesToGroup?: (groupId: string) => void;
+  onRemoveSelectedEdgesFromGroup?: (groupId: string) => void;
+  onSelectEdgeGroupEdges?: (groupId: string) => void;
+  onRunUvUnwrap?: () => void;
   objects: SceneObject[];
   collections: SceneCollection[];
   objectGroups?: ObjectGroup[];
@@ -318,6 +328,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleVertexGroupLock,
   onToggleVertexGroupExclusive,
   onAssignSelectedToGroup,
+  edgeGroups = [],
+  onCreateEdgeGroup,
+  onUpdateEdgeGroup,
+  onDeleteEdgeGroup,
+  onAssignSelectedEdgesToGroup,
+  onRemoveSelectedEdgesFromGroup,
+  onSelectEdgeGroupEdges,
+  onRunUvUnwrap,
   objects,
   collections,
   objectGroups,
@@ -388,11 +406,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onCancelLoopCut,
   children,
 }) => {
-  const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups'>('collections');
-  const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode === 'vertex';
+  const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups'>('collections');
+  const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
+  const canShowEdgeGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
   const effectiveCollectionSubTab =
     canShowVertexGroupSubTab && collectionSubTab === 'vertexGroups'
       ? 'vertexGroups'
+      : canShowEdgeGroupSubTab && collectionSubTab === 'edgeGroups'
+      ? 'edgeGroups'
       : 'collections';
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
@@ -1833,8 +1854,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
           <div className="max-w-3xl mx-auto">
-            <Tabs<'collections' | 'vertexGroups'>
-              ariaLabel="Collection dan Vertex Groups"
+            <Tabs<'collections' | 'vertexGroups' | 'edgeGroups'>
+              ariaLabel="Collection, Vertex Groups, dan Edge Groups"
               value={effectiveCollectionSubTab}
               onChange={(next) => setCollectionSubTab(next)}
               accent="amber"
@@ -1844,6 +1865,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 { id: 'collections', label: 'Collection', badge: collections.length, icon: <Folder className="w-3.5 h-3.5" /> },
                 ...(canShowVertexGroupSubTab
                   ? [{ id: 'vertexGroups' as const, label: 'Vertex Groups', badge: `${selectedVertexCount}v`, icon: <Users className="w-3.5 h-3.5" /> }]
+                  : []),
+                ...(canShowEdgeGroupSubTab
+                  ? [{ id: 'edgeGroups' as const, label: 'Edge Groups', badge: edgeGroups.length > 0 ? edgeGroups.length : `${selectedEdgeCount}e`, icon: <Scissors className="w-3.5 h-3.5" /> }]
                   : []),
               ]}
               rightSlot={
@@ -1921,7 +1945,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onAssignObjectToGroup={onAssignObjectToGroup}
                   onAssignArmatureToGroup={onAssignArmatureToGroup}
                 />
-              ) : (
+              ) : effectiveCollectionSubTab === 'vertexGroups' ? (
                 <div className="space-y-2">
                   <label className="flex items-center gap-2 text-xs text-slate-200">
                     <span className="w-24 shrink-0">Ukuran Vertex</span>
@@ -1959,6 +1983,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onAssignSelectedToGroup={onAssignSelectedToGroup}
                   />
                 </div>
+              ) : (
+                <EdgeGroupsPanel
+                  edgeGroups={edgeGroups}
+                  selectedEdgeCount={selectedEdgeCount}
+                  onCreateEdgeGroup={(name, opts) => onCreateEdgeGroup?.(name, opts)}
+                  onUpdateEdgeGroup={(groupId, patch) => onUpdateEdgeGroup?.(groupId, patch)}
+                  onDeleteEdgeGroup={(groupId) => onDeleteEdgeGroup?.(groupId)}
+                  onAssignSelectedEdges={(groupId) => onAssignSelectedEdgesToGroup?.(groupId)}
+                  onRemoveSelectedEdges={(groupId) => onRemoveSelectedEdgesFromGroup?.(groupId)}
+                  onSelectGroupEdges={(groupId) => onSelectEdgeGroupEdges?.(groupId)}
+                  onRunUvUnwrap={() => onRunUvUnwrap?.()}
+                />
               )}
             </Tabs>
           </div>

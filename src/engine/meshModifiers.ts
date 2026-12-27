@@ -2,6 +2,7 @@ import { evaluateGeometryNodeGraph } from './geometryNodes';
 import { computeFaceCentroid, getEdgeMap, getVertMap } from './meshOps';
 import { applyMirrorModifierWithOrigins, MirrorEvalResult } from './mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from './primitives';
+import { getCreaseEdgeWeights } from './edgeGroups';
 import { applyArmatureModifier, getArmatureModifierConfig } from './rigging';
 import {
   ArmatureData,
@@ -265,9 +266,15 @@ function subdivideSimpleOnce(mesh: MeshData): MeshData {
   return working;
 }
 
-function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
+function subdivideCatmullClarkOnce(
+  mesh: MeshData,
+  creaseWeights?: Map<EdgeKey, number>
+): { mesh: MeshData; nextCreases: Map<EdgeKey, number> } {
   const working = cloneMeshData(mesh);
-  if (working.faces.length === 0 || working.vertices.length === 0) return working;
+  const nextCreases = new Map<EdgeKey, number>();
+  if (working.faces.length === 0 || working.vertices.length === 0) {
+    return { mesh: working, nextCreases };
+  }
 
   const vertMap = getVertMap(working);
   const edgeMap = getEdgeMap(working);
@@ -292,16 +299,18 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
     }
   }
 
-  // 2. Compute Edge Points & adjacency
+  // 2. Compute Edge Points & adjacency (honoring crease weights)
   const edgeVertIds = new Map<EdgeKey, number>();
   const edgeMidpoints = new Map<EdgeKey, Vec3>();
   const edgePoints = new Map<EdgeKey, Vec3>();
   const vertIncidentEdges = new Map<number, EdgeKey[]>();
   const vertBoundaryNeighbors = new Map<number, number[]>();
+  const vertCreaseNeighbors = new Map<number, { nid: number; weight: number }[]>();
 
   for (const v of working.vertices) {
     vertIncidentEdges.set(v.id, []);
     vertBoundaryNeighbors.set(v.id, []);
+    vertCreaseNeighbors.set(v.id, []);
   }
 
   for (const edge of edgeMap.values()) {
@@ -318,16 +327,30 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
     vertIncidentEdges.get(edge.a)?.push(edge.key);
     vertIncidentEdges.get(edge.b)?.push(edge.key);
 
+    const creaseW = Math.max(0, Math.min(1, creaseWeights?.get(edge.key) ?? 0));
+    if (creaseW > 0) {
+      vertCreaseNeighbors.get(edge.a)?.push({ nid: edge.b, weight: creaseW });
+      vertCreaseNeighbors.get(edge.b)?.push({ nid: edge.a, weight: creaseW });
+    }
+
     let ep: Vec3;
     if (edge.faceIds.length === 2) {
       const f1 = facePoints.get(edge.faceIds[0]);
       const f2 = facePoints.get(edge.faceIds[1]);
       if (f1 && f2) {
-        ep = [
+        const smoothEp: Vec3 = [
           (vA.pos[0] + vB.pos[0] + f1[0] + f2[0]) * 0.25,
           (vA.pos[1] + vB.pos[1] + f1[1] + f2[1]) * 0.25,
           (vA.pos[2] + vB.pos[2] + f1[2] + f2[2]) * 0.25,
         ];
+        ep =
+          creaseW > 0
+            ? [
+                smoothEp[0] + (mid[0] - smoothEp[0]) * creaseW,
+                smoothEp[1] + (mid[1] - smoothEp[1]) * creaseW,
+                smoothEp[2] + (mid[2] - smoothEp[2]) * creaseW,
+              ]
+            : smoothEp;
       } else {
         ep = mid;
       }
@@ -339,8 +362,15 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
       }
     }
 
+    const newEdgeVid = working.nextVertId++;
     edgePoints.set(edge.key, ep);
-    edgeVertIds.set(edge.key, working.nextVertId++);
+    edgeVertIds.set(edge.key, newEdgeVid);
+    // Propagate reduced crease weight (Blender-style sharpness decay or exact if 1.0) to split sub-edges
+    if (creaseW > 0) {
+      const childW = creaseW >= 0.999 ? 1 : creaseW;
+      nextCreases.set(makeEdgeKey(edge.a, newEdgeVid), childW);
+      nextCreases.set(makeEdgeKey(edge.b, newEdgeVid), childW);
+    }
   }
 
   // 3. Update Original Vertex Positions (Catmull-Clark rule with boundary preservation)
@@ -407,6 +437,32 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
           (qz + 2 * rz + (n - 3) * v.pos[2]) / n,
         ];
       }
+      const cNeighbors = vertCreaseNeighbors.get(v.id) ?? [];
+      if (cNeighbors.length >= 2) {
+        const avgWeight = Math.max(
+          0,
+          Math.min(1, cNeighbors.reduce((s, c) => s + c.weight, 0) / cNeighbors.length)
+        );
+        let sharpPos: Vec3;
+        if (cNeighbors.length >= 3) {
+          // Sharp corner rule: pin original vertex
+          sharpPos = [v.pos[0], v.pos[1], v.pos[2]];
+        } else {
+          // Sharp crease rule: 3/4 * V + 1/8 * (N1 + N2)
+          const p1 = vertMap.get(cNeighbors[0].nid)?.pos ?? v.pos;
+          const p2 = vertMap.get(cNeighbors[1].nid)?.pos ?? v.pos;
+          sharpPos = [
+            v.pos[0] * 0.75 + (p1[0] + p2[0]) * 0.125,
+            v.pos[1] * 0.75 + (p1[1] + p2[1]) * 0.125,
+            v.pos[2] * 0.75 + (p1[2] + p2[2]) * 0.125,
+          ];
+        }
+        newPos = [
+          newPos[0] + (sharpPos[0] - newPos[0]) * avgWeight,
+          newPos[1] + (sharpPos[1] - newPos[1]) * avgWeight,
+          newPos[2] + (sharpPos[2] - newPos[2]) * avgWeight,
+        ];
+      }
     }
 
     outVertices.push({ id: v.id, pos: newPos, ...(v.attrs ? { attrs: v.attrs } : {}) });
@@ -451,28 +507,36 @@ function subdivideCatmullClarkOnce(mesh: MeshData): MeshData {
   }
 
   return {
-    vertices: outVertices,
-    faces: newFaces,
-    nextVertId: working.nextVertId,
-    nextFaceId: working.nextFaceId,
+    mesh: {
+      vertices: outVertices,
+      faces: newFaces,
+      nextVertId: working.nextVertId,
+      nextFaceId: working.nextFaceId,
+    },
+    nextCreases,
   };
 }
 
 export function applySubdivideModifier(
   mesh: MeshData,
-  config?: SubdivideModifierConfig
+  config?: SubdivideModifierConfig,
+  creaseWeights?: Map<EdgeKey, number>
 ): MeshData {
   if (!config || !config.enabled || config.levels <= 0) return mesh;
   const levels = Math.max(1, Math.min(3, Math.round(config.levels)));
   let current = cloneMeshData(mesh);
+  let activeCreases = creaseWeights;
 
   for (let i = 0; i < levels; i++) {
     // Safety cap to keep real-time mobile WebGL smooth
     if (current.faces.length > 4500) break;
-    current =
-      config.mode === 'simple'
-        ? subdivideSimpleOnce(current)
-        : subdivideCatmullClarkOnce(current);
+    if (config.mode === 'simple') {
+      current = subdivideSimpleOnce(current);
+    } else {
+      const step = subdivideCatmullClarkOnce(current, activeCreases);
+      current = step.mesh;
+      activeCreases = step.nextCreases;
+    }
   }
   return current;
 }
@@ -1414,7 +1478,8 @@ export function evaluateObjectModifiers(
   const subCfg = getSubdivideConfig(obj);
   const hasSubdivide = subCfg.enabled && subCfg.levels > 0;
   if (hasSubdivide) {
-    currentMesh = applySubdivideModifier(currentMesh, subCfg);
+    const creaseWeights = getCreaseEdgeWeights(obj.edgeGroups);
+    currentMesh = applySubdivideModifier(currentMesh, subCfg, creaseWeights);
   }
 
   const smoothCfg = getSmoothModifierConfig(obj);

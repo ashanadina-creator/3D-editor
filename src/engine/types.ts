@@ -559,6 +559,23 @@ export interface VertexGroup {
   parentGroupId?: string;
 }
 
+export interface EdgeGroup {
+  id: string;
+  name: string;
+  edgeKeys: EdgeKey[];
+  /** Highlight member edges in the 3D viewport even when not selected. */
+  highlight: boolean;
+  /** Mark member edges as UV seams used by UV unwrap. */
+  markSeam?: boolean;
+  /** Mark member edges as sharp creases for Catmull-Clark Subdivide modifier. */
+  markCrease?: boolean;
+  /** Crease weight (0..1, default 1) when markCrease is enabled. */
+  creaseWeight?: number;
+  /** Optional custom highlight hex color. */
+  color?: string;
+  locked?: boolean;
+}
+
 export type TextureProjection = 'uv' | 'generated' | 'object' | 'normal' | 'spherical' | 'planar' | 'cubic';
 export type MappingVectorType = 'point' | 'texture' | 'vector';
 export type MixBlendMode = 'mix' | 'multiply' | 'add' | 'overlay' | 'subtract' | 'screen';
@@ -948,6 +965,7 @@ export interface SceneObject {
   visible: boolean;
   textureDataUrl?: string;
   vertexGroups?: VertexGroup[];
+  edgeGroups?: EdgeGroup[];
   /** Optional folders organizing this object's Vertex Groups (separate cases such as Modeling vs Rigging). */
   vertexGroupCollections?: VertexGroupCollection[];
   /** Active VertexGroupCollection ID used as the sole basis for editing, locking, and visibility (undefined = Root). */
