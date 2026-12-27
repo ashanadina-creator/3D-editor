@@ -13,6 +13,7 @@ import {
   Info,
   Layers,
   Lasso,
+  PenLine,
   Plus,
   Redo2,
   Trash2,
@@ -125,7 +126,9 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const toolHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toolHoldTriggeredRef = useRef(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'smear' | 'blur' | 'fill' | 'new' | 'info' | 'unwrap' | 'reset' | 'select' | 'warp' | 'layers' | 'edit' | 'picker' | 'move' | 'shape' | 'line'>('brush');
+  const [lineDraft, setLineDraft] = useState<{start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number};stage:1|2|3}|null>(null);
+  const lineDragRef = useRef<{pointerId:number}|null>(null);
   const [navigationOnly, setNavigationOnly] = useState(false);
   const [shapeType, setShapeType] = useState<'rectangle' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'arrow'>('rectangle');
   const [shapeMode, setShapeMode] = useState<'vector' | 'raster'>('vector');
@@ -2178,6 +2181,37 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   };
 
+
+  const lineSvgElement = (d: {start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number}}) =>
+    `<path d="M ${d.start.x} ${d.start.y} Q ${d.control.x} ${d.control.y} ${d.end.x} ${d.end.y}" fill="none" stroke="${paintSettings.color}" stroke-width="${shapeStrokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${paintSettings.opacity}"/>`;
+  const drawLinePreview = (d: {start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number}}) => {
+    const canvas=shapePreviewRef.current,ctx=canvas?.getContext('2d');if(!canvas||!ctx)return;
+    const seq=++shapePreviewSequenceRef.current;
+    const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${lineSvgElement(d)}<circle cx="${d.start.x}" cy="${d.start.y}" r="5" fill="#38bdf8"/><circle cx="${d.end.x}" cy="${d.end.y}" r="5" fill="#38bdf8"/></svg>`;
+    const img=new Image();img.onload=()=>{if(seq!==shapePreviewSequenceRef.current)return;ctx.clearRect(0,0,1024,1024);ctx.drawImage(img,0,0);};img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+  };
+  const commitLine = (d: {start:{x:number;y:number};end:{x:number;y:number};control:{x:number;y:number}}) => {
+    const canvas=paintCanvasRef.current;if(!canvas||!canvasReadyRef.current||!selectedLayer)return;
+    const element=lineSvgElement(d);
+    if(shapeMode==='vector'){
+      const existing=selectedLayer.kind==='vector',id=existing?selectedLayer.id:'vector-'+Date.now(),name=existing?selectedLayer.name:'Vector Layer';
+      const content=(existing?selectedLayer.svgContent||'':'')+element;
+      const svgContent=`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${content}</svg>`;
+      const dataUrl='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svgContent);
+      const layer:PaintLayer={id,name,dataUrl,visible:true,opacity:1,kind:'vector',svgContent:content};
+      const i=layers.findIndex(x=>x.id===selectedLayerId);
+      const next=existing?layers.map(x=>x.id===id?layer:x):[...layers.slice(0,Math.max(0,i+1)),layer,...layers.slice(Math.max(0,i+1))];
+      if(isLayerDirtyRef.current)saveActiveLayer(true);setLayers(next);setSelectedLayerId(id);resetPaintHistory();return;
+    }
+    const ctx=getCachedCtx(canvas,paintCtxRef);if(!ctx)return;ensureUndoSnapshot();
+    const img=new Image(),svg=`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">${element}</svg>`;
+    img.onload=()=>{ctx.drawImage(img,0,0);const p=shapeStrokeWidth+2;
+      pushPaintHistoryRect(selectedLayerId,Math.max(0,Math.min(d.start.x,d.end.x,d.control.x)-p),Math.max(0,Math.min(d.start.y,d.end.y,d.control.y)-p),Math.min(1024,Math.max(d.start.x,d.end.x,d.control.x)+p),Math.min(1024,Math.max(d.start.y,d.end.y,d.control.y)+p));
+      eraserBackupDirtyRef.current=true;isLayerDirtyRef.current=true;
+      if(selectedLayer.kind==='vector')setLayers(cur=>cur.map(x=>x.id===selectedLayerId?{...x,kind:'raster',svgContent:undefined}:x));saveActiveLayer(true);
+    };img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+  };
+
   const beginLayerTransform = (e: React.PointerEvent<SVGElement>, mode: 'resize'|'scale'|'rotate', handleIndex: number) => {
     if (!layerTransformBounds || !paintCanvasRef.current || !canvasReadyRef.current) return;
     e.preventDefault();
@@ -2290,6 +2324,13 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
+    if(activeTool==='line'){
+      e.preventDefault();const pt=getCanvasPoint(e);
+      if(!lineDraft){const d={start:pt,end:pt,control:pt,stage:1 as const};setLineDraft(d);drawLinePreview(d);}
+      else if(lineDraft.stage===1){const d={...lineDraft,end:pt,control:{x:(lineDraft.start.x+pt.x)/2,y:(lineDraft.start.y+pt.y)/2},stage:2 as const};setLineDraft(d);drawLinePreview(d);}
+      else if(lineDraft.stage===2){const d={...lineDraft,control:pt,stage:3 as const};setLineDraft(d);lineDragRef.current={pointerId:e.pointerId};e.currentTarget.setPointerCapture(e.pointerId);drawLinePreview(d);}
+      else{commitLine(lineDraft);setLineDraft(null);lineDragRef.current=null;clearShapePreview();}return;
+    }
     if (activeTool === 'shape') {
       const pt = getCanvasPoint(e);
       setPendingShape(null);
@@ -2394,6 +2435,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if(activeTool==='line'&&lineDragRef.current?.pointerId===e.pointerId&&lineDraft?.stage===3){const pt=getCanvasPoint(e);const d={...lineDraft,control:pt};setLineDraft(d);drawLinePreview(d);return;}
+
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) return;
     if (activeTool === 'picker' && pickerDragRef.current?.pointerId === e.pointerId) {
       const pt = clientToCanvas(e.clientX, e.clientY);
@@ -2483,6 +2526,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if(activeTool==='line'&&lineDragRef.current?.pointerId===e.pointerId){lineDragRef.current=null;return;}
+
     if (touchGestureLockedRef.current || e.pointerType === 'touch' && isStrokeTool(activeTool)) return;
     if (activeTool === 'shape' && shapeDragRef.current?.pointerId === e.pointerId) {
       const drag = shapeDragRef.current;
@@ -3046,7 +3091,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
                 <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
                 {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
-                {activeTool === 'shape' && pendingShape && (() => { const left=Math.min(pendingShape.start.x,pendingShape.end.x), right=Math.max(pendingShape.start.x,pendingShape.end.x), top=Math.min(pendingShape.start.y,pendingShape.end.y), bottom=Math.max(pendingShape.start.y,pendingShape.end.y), cx=(left+right)/2, cy=(top+bottom)/2; const pts=[[left,top],[cx,top],[right,top],[left,cy],[right,cy],[left,bottom],[cx,bottom],[right,bottom]]; return <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{touchAction:'none'}}><g transform={`rotate(${pendingShape.rotation} ${cx} ${cy})`}><rect x={left} y={top} width={Math.max(1,right-left)} height={Math.max(1,bottom-top)} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="8 5" pointerEvents="none"/><line x1={cx} y1={top} x2={cx} y2={top-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none"/><circle cx={cx} cy={top-52} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{touchAction:'none',cursor:'grab'}} onPointerDown={e=>{e.preventDefault();e.stopPropagation();const pt=clientToCanvas(e.clientX,e.clientY);shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:8,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:Math.atan2(pt.y-cy,pt.x-cx)};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>{pts.map(([x,y],index)=><rect key={index} x={x-10} y={y-10} width="20" height="20" rx="3" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{touchAction:'none',cursor:'nwse-resize'}} pointerEvents="all" onPointerDown={e=>{e.preventDefault();e.stopPropagation();shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:index,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:0};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>)}</g></svg>; })()}
+                {activeTool === 'shape' && pendingShape && (() => {                {activeTool === 'line' && lineDraft && <div className="absolute left-3 bottom-16 z-[79] max-w-[min(75%,320px)] rounded-lg border border-sky-400/30 bg-[#11151d]/95 px-3 py-2 text-[11px] text-sky-100 shadow-xl pointer-events-none">{lineDraft.stage===1?'Line: ketuk titik kedua':lineDraft.stage===2?'Line: ketuk lalu seret titik ketiga untuk melengkungkan':'Line: ketuk titik keempat untuk konfirmasi'}</div>}
+                 const left=Math.min(pendingShape.start.x,pendingShape.end.x), right=Math.max(pendingShape.start.x,pendingShape.end.x), top=Math.min(pendingShape.start.y,pendingShape.end.y), bottom=Math.max(pendingShape.start.y,pendingShape.end.y), cx=(left+right)/2, cy=(top+bottom)/2; const pts=[[left,top],[cx,top],[right,top],[left,cy],[right,cy],[left,bottom],[cx,bottom],[right,bottom]]; return <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[46] w-full h-full overflow-visible" style={{touchAction:'none'}}><g transform={`rotate(${pendingShape.rotation} ${cx} ${cy})`}><rect x={left} y={top} width={Math.max(1,right-left)} height={Math.max(1,bottom-top)} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="8 5" pointerEvents="none"/><line x1={cx} y1={top} x2={cx} y2={top-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none"/><circle cx={cx} cy={top-52} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3" pointerEvents="all" style={{touchAction:'none',cursor:'grab'}} onPointerDown={e=>{e.preventDefault();e.stopPropagation();const pt=clientToCanvas(e.clientX,e.clientY);shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:8,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:Math.atan2(pt.y-cy,pt.x-cx)};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>{pts.map(([x,y],index)=><rect key={index} x={x-10} y={y-10} width="20" height="20" rx="3" fill="#fff" stroke="#0ea5e9" strokeWidth="2.5" style={{touchAction:'none',cursor:'nwse-resize'}} pointerEvents="all" onPointerDown={e=>{e.preventDefault();e.stopPropagation();shapeTransformDragRef.current={pointerId:e.pointerId,handleIndex:index,bounds:{x:left,y:top,width:right-left,height:bottom-top},start:pendingShape.start,end:pendingShape.end,rotation:pendingShape.rotation,startAngle:0};e.currentTarget.setPointerCapture(e.pointerId);}} onPointerMove={handleCanvasPointerMove as any} onPointerUp={handleCanvasPointerUp as any} onPointerCancel={handleCanvasPointerUp as any}/>)}</g></svg>; })()}
                 {activeTool === 'select' && showTransformControls && layerTransformBounds && <svg viewBox="0 0 1024 1024" className="absolute inset-0 z-[45] w-full h-full overflow-visible" style={{touchAction:'none'}}>
                   <rect x={layerTransformBounds.x} y={layerTransformBounds.y} width={layerTransformBounds.width} height={layerTransformBounds.height} fill="rgba(56,189,248,0.025)" stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
                   <line x1={layerTransformBounds.x+layerTransformBounds.width/2} y1={layerTransformBounds.y} x2={layerTransformBounds.x+layerTransformBounds.width/2} y2={layerTransformBounds.y-42} stroke="#38bdf8" strokeWidth="2.5" pointerEvents="none" />
@@ -3664,6 +3710,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   isSmearGroup: true,
                 },
                 { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
+                { id: 'line', label: 'Line', icon: <PenLine className="w-4 h-4" /> },
                 { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
                 { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
                 { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
@@ -3714,6 +3761,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                     setSmearPickerOpen(false);
                     setSelectionModePickerOpen(false);
                     setToolSettingsOpen(false);
+                    if(activeTool==='line'&&tool.id!=='line'){setLineDraft(null);lineDragRef.current=null;clearShapePreview();}
                     setActiveTool(tool.id);
                     if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
                     if (tool.id === 'unwrap') onAutoUnwrap();
