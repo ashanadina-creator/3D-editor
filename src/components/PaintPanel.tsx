@@ -3740,7 +3740,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                       } else {
                         setSmearPickerOpen(false);
                         setActiveTool(tool.id);
-                        setToolSettingsOpen(true);
+                        setToolSettingsOpen(tool.id !== 'line');
                       }
                     }, 400);
                   }}
