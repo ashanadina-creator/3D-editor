@@ -183,6 +183,8 @@ interface DrawerPanelsProps {
   onToggleSceneAnimPlay: () => void;
   onScrubSceneAnimTime: (time: number) => void;
   onResetSceneAnimPreview: () => void;
+  showViewportAnimSlider?: boolean;
+  onToggleViewportAnimSlider?: (show: boolean) => void;
   onKeyframeObject: () => void;
   onKeyframeMaterial: () => void;
   onKeyframeModifier: () => void;
@@ -358,6 +360,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onToggleSceneAnimPlay,
   onScrubSceneAnimTime,
   onResetSceneAnimPreview,
+  showViewportAnimSlider,
+  onToggleViewportAnimSlider,
   onKeyframeObject,
   onKeyframeMaterial,
   onKeyframeModifier,
@@ -1491,6 +1495,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onDeleteTrack={onDeleteAnimTrack}
           onDeleteKeyframe={onDeleteAnimKeyframe}
           onClearAllTracks={onClearAllAnimTracks}
+          showViewportAnimSlider={showViewportAnimSlider}
+          onToggleViewportAnimSlider={onToggleViewportAnimSlider}
         />
       )}
 

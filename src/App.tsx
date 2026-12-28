@@ -16,6 +16,7 @@ import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
 import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { ViewportSnapBar } from './components/ViewportSnapBar';
+import { ViewportAnimSlider } from './components/ViewportAnimSlider';
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
@@ -89,9 +90,11 @@ import {
   createObjectTurntablePreset,
   deleteTrackKeyframe,
   evaluateSceneAnimation,
+  getActiveObjectClip,
   getShapeKeyAnimationPropertyId,
   getTrackOwnerObjectId,
   samplePropertyValue,
+  selectObjectClip,
   replaceTrackByKindAndTarget,
   syncObjectTracksIntoClip,
   syncSharedTracksIntoActiveAction,
@@ -238,6 +241,7 @@ const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
 const SNAP_MERGE_STORAGE_KEY = 'forma3d_snap_merge_v1';
+const VIEWPORT_ANIM_SLIDER_STORAGE_KEY = 'forma3d_viewport_anim_slider_v1';
 const ADDONS_STORAGE_KEY = 'zeliya_addons_state_v1';
 
 const AUTOSAVE_DB_NAME = 'forma3d-project-autosave';
@@ -864,6 +868,23 @@ export default function App() {
   });
   const [sceneAnimPlaying, setSceneAnimPlaying] = useState(false);
   const [sceneAnimTime, setSceneAnimTime] = useState(0);
+  const [showViewportAnimSlider, setShowViewportAnimSlider] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(VIEWPORT_ANIM_SLIDER_STORAGE_KEY);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      // Ignore storage errors
+    }
+    return false;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEWPORT_ANIM_SLIDER_STORAGE_KEY, showViewportAnimSlider ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [showViewportAnimSlider]);
   const sceneAnimRef = useRef<SceneAnimationState>(sceneAnimation);
   useEffect(() => {
     sceneAnimRef.current = sceneAnimation;
@@ -1205,17 +1226,9 @@ export default function App() {
         objectGroupsRef.current = loadedGroups;
       }
       if (Array.isArray(state.armatures)) {
-        const loadedObjs = Array.isArray(state.objects) ? (state.objects as SceneObject[]) : [];
-        const synced = ensureIKControllerEmpties(loadedArms, loadedObjs, loadedGroups, {
-          createGroupIfMissing: false,
-        });
-        setArmatures(synced.armatures);
-        if (synced.changed && loadedObjs.length > 0) {
-          setObjects(synced.objects);
-          setObjectGroups(synced.groups);
-        }
+        setArmatures(loadedArms);
         setActiveArmatureId(
-          state.activeArmatureId ?? (synced.armatures.length > 0 ? synced.armatures[0].id : null)
+          state.activeArmatureId ?? (loadedArms.length > 0 ? loadedArms[0].id : null)
         );
       }
       if (Array.isArray(state.constraints) || loadedArms.length > 0) {
@@ -1324,44 +1337,6 @@ export default function App() {
     }, 450);
     return () => window.clearTimeout(t);
   }, [objects, collections, objectGroups, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, persistSuppressed]);
-
-  // Auto-promote any legacy armature IK target/pole handles into real Empty objects parented to the root bone
-  useEffect(() => {
-    if (!autoSaveReady || armatures.length === 0) return;
-    const needsSync = armatures.some((arm) => {
-      const rootBoneId = arm.bones.find((b) => !b.parentId)?.id ?? arm.bones[0]?.id;
-      return arm.ikChains.some((ik) => {
-        const tObj = ik.targetObjectId
-          ? objects.find((o) => o.id === ik.targetObjectId && isEmptyObject(o))
-          : undefined;
-        const pObj = ik.poleObjectId
-          ? objects.find((o) => o.id === ik.poleObjectId && isEmptyObject(o))
-          : undefined;
-        const tMissingParent =
-          !tObj ||
-          tObj.parentArmatureId !== arm.id ||
-          (Boolean(rootBoneId) && !tObj.parentBoneId);
-        const pMissingParent =
-          Boolean(ik.polePos) &&
-          (!pObj ||
-            pObj.parentArmatureId !== arm.id ||
-            (Boolean(rootBoneId) && !pObj.parentBoneId));
-        return tMissingParent || pMissingParent;
-      });
-    });
-    if (!needsSync) return;
-    const synced = ensureIKControllerEmpties(armatures, objects, objectGroups, {
-      createGroupIfMissing: true,
-    });
-    if (synced.changed) {
-      setObjects(synced.objects);
-      setArmatures(synced.armatures);
-      setObjectGroups(synced.groups);
-      setConstraints((prev) =>
-        synced.armatures.reduce((acc, arm) => upsertIKConstraintsForArmature(acc, arm), prev)
-      );
-    }
-  }, [autoSaveReady, armatures, objects, objectGroups]);
 
   useEffect(() => {
     if (suppressPersistAfterResetRef.current || persistSuppressed) return;
@@ -2416,9 +2391,32 @@ export default function App() {
       afterOrigin?: Vec3,
       childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
       nextMirror?: MirrorConfig,
-      emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
+      emptyTransform?: { rotation?: Vec3; scale?: Vec3 },
+      objectTransformDelta?: { rotationQuat?: [number, number, number, number]; scale?: Vec3 }
     ) => {
       if (bridgeSession) setBridgeSession(null);
+      const isObjOrGroup = selectionMode === 'object' || selectionMode === 'group';
+      const autoKeyActive = Boolean(sceneAnimRef.current.autoKey);
+      const targetObjBefore = objects.find((o) => o.id === objectId);
+      const isTargetEmpty = targetObjBefore ? isEmptyObject(targetObjBefore) : false;
+
+      // Determine whether an Object Mode transform rotated/scaled so Auto-Key stores
+      // non-destructive Pos/Rot/Scale on the track instead of double-applying baked vertices.
+      const dq = objectTransformDelta?.rotationQuat;
+      const ds = objectTransformDelta?.scale;
+      const didRotate = Boolean(
+        dq &&
+          (Math.abs(dq[0]) > 1e-4 || Math.abs(dq[1]) > 1e-4 || Math.abs(dq[2]) > 1e-4)
+      );
+      const didScale = Boolean(
+        ds &&
+          (Math.abs(ds[0] - 1) > 1e-4 ||
+            Math.abs(ds[1] - 1) > 1e-4 ||
+            Math.abs(ds[2] - 1) > 1e-4)
+      );
+      const useNonDestructiveAutoKey =
+        autoKeyActive && isObjOrGroup && !isTargetEmpty && (didRotate || didScale);
+
       const childMap = childUpdates?.length
         ? new Map(childUpdates.map((u) => [u.id, u]))
         : null;
@@ -2446,13 +2444,17 @@ export default function App() {
                 : {}),
             };
           }
+          // When Auto-Key records a rotate/scale in Object Mode, keep the rest mesh unbaked
+          // so animation playback drives the exact pivot matrix without double-transforming.
+          if (useNonDestructiveAutoKey) {
+            return o;
+          }
           const lockedVertexIds = getLockedVertexIds(
             o.mesh,
             o.vertexGroups,
             o.activeVertexGroupCollectionId,
             o.vertexGroupCollections
           );
-          const isObjOrGroup = selectionMode === 'object' || selectionMode === 'group';
           let nextMesh = cloneMeshData(
             isObjOrGroup
               ? afterMesh
@@ -2564,8 +2566,14 @@ export default function App() {
         }
         return o;
       });
+
+      // Strict Auto-Key recording (NEVER runs when autoKey is OFF)
+      let nextArmsForHistory: ArmatureData[] | null = null;
+      let animToPreview: SceneAnimationState | null = null;
+      let autoKeyToastMsg: string | null = null;
+
       if (movedIKLinks.length > 0) {
-        const nextArms = armaturesRef.current.map((arm) => {
+        let nextArms = armaturesRef.current.map((arm) => {
           const hits = movedIKLinks.filter((h) => h.armatureId === arm.id);
           if (hits.length === 0) return arm;
           return {
@@ -2582,12 +2590,190 @@ export default function App() {
             }),
           };
         });
-        pushHistory(next, nextArms);
+
+        if (autoKeyActive) {
+          const t = sceneAnimTimeRef.current;
+          let updatedAnim = sceneAnimRef.current;
+          const touchedArmIds = new Set(movedIKLinks.map((h) => h.armatureId));
+          nextArms = nextArms.map((arm) => {
+            if (!touchedArmIds.has(arm.id)) return arm;
+            const clipId = arm.activeAnimationId ?? arm.animations[0]?.id;
+            if (!clipId) return arm;
+            const kf = captureArmatureKeyframe(arm, t);
+            let nextClipDur = kf.time;
+            const nextArm: ArmatureData = {
+              ...arm,
+              animations: arm.animations.map((clip) => {
+                if (clip.id !== clipId) return clip;
+                const filtered = clip.keyframes.filter((k) => Math.abs(k.time - kf.time) > 0.03);
+                nextClipDur = Math.max(clip.duration, kf.time);
+                return {
+                  ...clip,
+                  duration: nextClipDur,
+                  keyframes: [...filtered, kf].sort((a, b) => a.time - b.time),
+                };
+              }),
+            };
+            const exists = updatedAnim.tracks.some(
+              (tr) => tr.kind === 'armature' && tr.targetId === nextArm.id
+            );
+            const nextTracks = exists
+              ? updatedAnim.tracks.map((tr) =>
+                  tr.kind === 'armature' && tr.targetId === nextArm.id ? { ...tr, clipId } : tr
+                )
+              : [...updatedAnim.tracks, createArmatureClipTrack(nextArm, clipId)];
+            const rawAnim: SceneAnimationState = {
+              ...updatedAnim,
+              duration: Math.max(updatedAnim.duration, nextClipDur),
+              tracks: nextTracks,
+            };
+            const boundObj = next.find((o) => o.armature?.armatureId === nextArm.id);
+            updatedAnim = boundObj
+              ? syncObjectTracksIntoClip(updatedAnim, next, boundObj.id, rawAnim)
+              : rawAnim;
+            return nextArm;
+          });
+          sceneAnimRef.current = updatedAnim;
+          setSceneAnimation(updatedAnim);
+          animToPreview = updatedAnim;
+          autoKeyToastMsg = `Auto-Key: IK disimpan @ ${t.toFixed(2)}s`;
+        }
+        nextArmsForHistory = nextArms;
+      }
+
+      if (autoKeyActive && isObjOrGroup && targetObjBefore && !isTargetEmpty) {
+        const t = sceneAnimTimeRef.current;
+        const baseAnim = sceneAnimRef.current;
+        const existingTrack = baseAnim.tracks.find(
+          (tr) => tr.kind === 'object' && tr.targetId === targetObjBefore.id
+        );
+        const beforeOrig: Vec3 = [
+          ...(_beforeOrigin ?? targetObjBefore.origin ?? [0, 0, 0]),
+        ] as Vec3;
+        const afterOrig: Vec3 = [...(afterOrigin ?? beforeOrig)] as Vec3;
+        const baseOrigin: Vec3 = existingTrack?.baseOrigin ?? beforeOrig;
+
+        // Evaluate current animated transform at t so rotate/scale/move compose smoothly
+        const curEval = evaluateSceneAnimation(
+          baseAnim,
+          t,
+          nextArmsForHistory ?? armaturesRef.current,
+          next,
+          sceneCustomPropertiesRef.current,
+          constraintsRef.current
+        );
+        const curObjState = curEval.preview.objects?.[targetObjBefore.id];
+        const prevRot: Vec3 = curObjState?.rotation ?? [0, 0, 0];
+        const prevScale: Vec3 = curObjState?.scale ?? [1, 1, 1];
+        const moveDelta: Vec3 = [
+          afterOrig[0] - beforeOrig[0],
+          afterOrig[1] - beforeOrig[1],
+          afterOrig[2] - beforeOrig[2],
+        ];
+        const prevPosAtBase: Vec3 = curObjState
+          ? [
+              curObjState.posOffset[0] + (beforeOrig[0] - baseOrigin[0]),
+              curObjState.posOffset[1] + (beforeOrig[1] - baseOrigin[1]),
+              curObjState.posOffset[2] + (beforeOrig[2] - baseOrigin[2]),
+            ]
+          : [beforeOrig[0] - baseOrigin[0], beforeOrig[1] - baseOrigin[1], beforeOrig[2] - baseOrigin[2]];
+
+        const posOffset: Vec3 = useNonDestructiveAutoKey
+          ? [
+              prevPosAtBase[0] + moveDelta[0],
+              prevPosAtBase[1] + moveDelta[1],
+              prevPosAtBase[2] + moveDelta[2],
+            ]
+          : [
+              afterOrig[0] - baseOrigin[0],
+              afterOrig[1] - baseOrigin[1],
+              afterOrig[2] - baseOrigin[2],
+            ];
+
+        let nextRot: Vec3 = [...prevRot] as Vec3;
+        if (didRotate && dq) {
+          const prevQ = new Quaternion().setFromEuler(
+            new Euler(prevRot[0], prevRot[1], prevRot[2], 'XYZ')
+          );
+          const deltaQ = new Quaternion(dq[0], dq[1], dq[2], dq[3]);
+          const composedQ = deltaQ.multiply(prevQ).normalize();
+          const e = new Euler().setFromQuaternion(composedQ, 'XYZ');
+          nextRot = [e.x, e.y, e.z];
+        }
+
+        let nextScale: Vec3 = [...prevScale] as Vec3;
+        if (didScale && ds) {
+          nextScale = [
+            Math.max(0.01, prevScale[0] * ds[0]),
+            Math.max(0.01, prevScale[1] * ds[1]),
+            Math.max(0.01, prevScale[2] * ds[2]),
+          ];
+        }
+
+        const rawUpsert = upsertTrackKeyframe(
+          baseAnim,
+          'object',
+          targetObjBefore.id,
+          targetObjBefore.name,
+          {
+            time: t,
+            object: {
+              posOffset,
+              rotation: nextRot,
+              scale: nextScale,
+              visible: targetObjBefore.visible,
+            },
+          }
+        );
+        const withBaseOrigin: SceneAnimationState = existingTrack
+          ? rawUpsert
+          : {
+              ...rawUpsert,
+              tracks: rawUpsert.tracks.map((tr) =>
+                tr.kind === 'object' && tr.targetId === targetObjBefore.id
+                  ? { ...tr, baseOrigin }
+                  : tr
+              ),
+            };
+        const synced = syncObjectTracksIntoClip(baseAnim, next, targetObjBefore.id, withBaseOrigin);
+        sceneAnimRef.current = synced;
+        setSceneAnimation(synced);
+        animToPreview = synced;
+        const kindLabel = didRotate
+          ? 'Rotasi'
+          : didScale
+          ? 'Scale'
+          : 'Posisi';
+        autoKeyToastMsg = `Auto-Key: ${kindLabel} "${targetObjBefore.name}" @ ${t.toFixed(2)}s`;
+      }
+
+      if (nextArmsForHistory) {
+        pushHistory(next, nextArmsForHistory);
         setConstraints((prev) =>
-          nextArms.reduce((acc, arm) => upsertIKConstraintsForArmature(acc, arm), prev)
+          nextArmsForHistory!.reduce((acc, arm) => upsertIKConstraintsForArmature(acc, arm), prev)
         );
       } else {
         pushHistory(next);
+      }
+
+      if (animToPreview) {
+        const previewState = animToPreview;
+        const previewArms = nextArmsForHistory ?? armaturesRef.current;
+        const previewTime = sceneAnimTimeRef.current;
+        requestAnimationFrame(() => {
+          const evaluated = evaluateSceneAnimation(
+            previewState,
+            previewTime,
+            previewArms,
+            next,
+            sceneCustomPropertiesRef.current,
+            constraintsRef.current
+          );
+          viewportRef.current?.previewAnimationFrame(evaluated.preview);
+        });
+      }
+      if (autoKeyToastMsg) {
+        showToast(autoKeyToastMsg);
       }
     },
     [
@@ -5449,11 +5635,17 @@ export default function App() {
                   tr.kind === 'armature' && tr.targetId === committed.id ? { ...tr, clipId } : tr
                 )
               : [...prev.tracks, createArmatureClipTrack(committed, clipId)];
-            return {
+            const rawAnim: SceneAnimationState = {
               ...prev,
               duration: Math.max(prev.duration, nextClipDuration),
               tracks: nextTracks,
             };
+            const boundObj = objectsRef.current.find((o) => o.armature?.armatureId === committed.id);
+            const synced = boundObj
+              ? syncObjectTracksIntoClip(prev, objectsRef.current, boundObj.id, rawAnim)
+              : rawAnim;
+            sceneAnimRef.current = synced;
+            return synced;
           });
         }
       }
@@ -5640,13 +5832,9 @@ export default function App() {
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
         showToast(`Humanoid Rig + IK Empty dibuat & digrup ke "${activeObject.name}"`);
       } else {
-        const synced = ensureIKControllerEmpties([newArm], objects, objectGroups, {
-          createGroupIfMissing: true,
-          preferGroupNameByArmId: { [newArm.id]: `${newArm.name} Group` },
-        });
-        const nextArms = [...armaturesRef.current, ...synced.armatures];
-        pushArmatureHistory(nextArms, synced.changed ? synced.objects : objects, undefined, synced.groups);
-        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, synced.armatures));
+        const nextArms = [...armaturesRef.current, newArm];
+        pushArmatureHistory(nextArms, objects, undefined, objectGroups);
+        setConstraints((prev) => mergeArmatureIKIntoConstraints(prev, [newArm]));
         setActiveArmatureId(newArm.id);
         setRigSelection(
           selectionModeRef.current === 'bone'
@@ -5656,7 +5844,7 @@ export default function App() {
         setActiveDrawer('rig');
         setEditMirrorPlane(false);
         setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
-        showToast('Preset Humanoid Skeleton + IK Empty ditambahkan');
+        showToast('Preset Humanoid Skeleton ditambahkan');
       }
       setSceneAnimTime(0);
     },
@@ -5913,21 +6101,6 @@ export default function App() {
             ? objects.find((o) => o.id !== ownerId)?.id ?? null
             : null,
       });
-      if (ownerKind === 'bone' && kind === 'ik' && created.ik) {
-        const emptyTarget = createEmptyObject({
-          id: `empty-ik-t-${ownerId}-${created.id}`,
-          name: `IK Target · ${created.name}`,
-          origin: [...created.ik.targetPos] as Vec3,
-          emptyDisplay: 'diamond',
-          emptySize: 0.085,
-          color: '#22d3ee',
-          groupId: targetArm?.groupId,
-          ikLink: { armatureId: ownerId, ikId: created.id, role: 'target' },
-        });
-        created.targetObjectId = emptyTarget.id;
-        created.ik.targetObjectId = emptyTarget.id;
-        pushHistory([...objects, emptyTarget]);
-      }
       setConstraints((prev) => {
         const next = [...prev, created];
         if (ownerKind === 'bone' && kind === 'ik') {
@@ -5936,18 +6109,13 @@ export default function App() {
               a.id === ownerId ? syncArmatureIKChainsFromConstraints(a, next) : a
             )
           );
-          if (created.ik?.targetObjectId) {
-            setActiveObjectId(created.ik.targetObjectId);
-            setSelectionMode('object');
-          } else {
-            setRigSelection({ kind: 'ikTarget', armatureId: ownerId, ikId: created.id });
-          }
+          setRigSelection({ kind: 'ikTarget', armatureId: ownerId, ikId: created.id });
         }
         return next;
       });
       showToast(`Constraint "${created.name}" ditambahkan`);
     },
-    [objects, pushHistory, showToast]
+    [objects, showToast]
   );
 
   const handleUpdateConstraint = useCallback(
@@ -6212,6 +6380,72 @@ export default function App() {
     },
     [activeArmature, objects]
   );
+
+  // Strictly scoped to the selected Object Animation Clip (never multi-object Actions)
+  const activeViewportAnimClip = useMemo(() => {
+    if (!activeObjectId) return undefined;
+    return getActiveObjectClip(sceneAnimation, activeObjectId);
+  }, [sceneAnimation, activeObjectId]);
+
+  const ensureSelectedAnimationLoaded = useCallback(() => {
+    if (!activeObjectId || !activeViewportAnimClip) return null;
+    const nextAnim = selectObjectClip(
+      sceneAnimRef.current,
+      objectsRef.current,
+      activeObjectId,
+      activeViewportAnimClip.id
+    );
+    sceneAnimRef.current = nextAnim;
+    setSceneAnimation(nextAnim);
+    return nextAnim;
+  }, [activeObjectId, activeViewportAnimClip]);
+
+  const handleViewportAnimTogglePlay = useCallback(() => {
+    if (!activeViewportAnimClip) return;
+    if (!sceneAnimPlaying) {
+      ensureSelectedAnimationLoaded();
+    }
+    setSceneAnimPlaying((p) => !p);
+  }, [activeViewportAnimClip, sceneAnimPlaying, ensureSelectedAnimationLoaded]);
+
+  const handleViewportAnimStop = useCallback(() => {
+    setSceneAnimPlaying(false);
+    setSceneAnimTime(0);
+    const loaded = ensureSelectedAnimationLoaded() ?? sceneAnimRef.current;
+    const evaluated = evaluateSceneAnimation(
+      loaded,
+      0,
+      armaturesRef.current,
+      objectsRef.current,
+      sceneCustomPropertiesRef.current,
+      constraintsRef.current
+    );
+    viewportRef.current?.previewAnimationFrame(evaluated.preview);
+  }, [ensureSelectedAnimationLoaded]);
+
+  const handleViewportAnimScrub = useCallback(
+    (t: number) => {
+      if (!activeViewportAnimClip) return;
+      ensureSelectedAnimationLoaded();
+      handleScrubRigTime(t);
+    },
+    [activeViewportAnimClip, ensureSelectedAnimationLoaded, handleScrubRigTime]
+  );
+
+  const handleToggleAutoKey = useCallback(() => {
+    const nextAuto = !sceneAnimRef.current.autoKey;
+    const nextAnim: SceneAnimationState = {
+      ...sceneAnimRef.current,
+      autoKey: nextAuto,
+    };
+    sceneAnimRef.current = nextAnim;
+    setSceneAnimation(nextAnim);
+    showToast(
+      nextAuto
+        ? 'Auto-Key ON · pindah/rotasi/scale otomatis merekam key'
+        : 'Auto-Key OFF · perekaman otomatis nonaktif'
+    );
+  }, [showToast]);
 
   const handleSelectRigClip = useCallback(
     (clipId: string) => {
@@ -7076,16 +7310,9 @@ export default function App() {
         const loadedGroups = Array.isArray(state.objectGroups) ? (state.objectGroups as ObjectGroup[]) : [];
         setObjectGroups(loadedGroups);
         if (Array.isArray(state.armatures)) {
-          const synced = ensureIKControllerEmpties(loadedArms, loaded, loadedGroups, {
-            createGroupIfMissing: false,
-          });
-          setArmatures(synced.armatures);
-          if (synced.changed) {
-            setObjects(synced.objects);
-            setObjectGroups(synced.groups);
-          }
+          setArmatures(loadedArms);
           setActiveArmatureId(
-            state.activeArmatureId ?? (synced.armatures.length > 0 ? synced.armatures[0].id : null)
+            state.activeArmatureId ?? (loadedArms.length > 0 ? loadedArms[0].id : null)
           );
         } else {
           setArmatures([]);
@@ -8043,7 +8270,9 @@ export default function App() {
           title={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
           aria-label={navigationOnly ? 'Aktifkan interaksi tool viewport' : 'Navigasi saja'}
           aria-pressed={navigationOnly}
-          className={`absolute bottom-3 left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
+          className={`absolute ${
+            showViewportAnimSlider && !drawMode && !paintSettings.enabled ? 'bottom-12' : 'bottom-3'
+          } left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
             navigationOnly
               ? 'bg-amber-500 text-slate-950 border-amber-300'
               : 'bg-[#161920]/90 text-slate-200 border-white/15 hover:bg-[#222630]'
@@ -8055,9 +8284,29 @@ export default function App() {
 
         {/* Non-blocking Toast Banner */}
         {toast && (
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-xl bg-[#1c212b] border border-amber-500/40 text-xs font-medium text-slate-100 shadow-lg max-w-[90vw] text-center">
+          <div
+            className={`pointer-events-none absolute ${
+              showViewportAnimSlider && !drawMode && !paintSettings.enabled ? 'bottom-12' : 'bottom-3'
+            } left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-xl bg-[#1c212b] border border-amber-500/40 text-xs font-medium text-slate-100 shadow-lg max-w-[90vw] text-center`}
+          >
             {toast}
           </div>
+        )}
+
+        {/* Ultra-thin Viewport Animation Slider (Animation Clips ONLY, never Actions) */}
+        {showViewportAnimSlider && !drawMode && !paintSettings.enabled && (
+          <ViewportAnimSlider
+            clip={activeViewportAnimClip}
+            armatures={armatures}
+            fallbackDuration={sceneAnimation.duration}
+            playing={sceneAnimPlaying}
+            time={sceneAnimTime}
+            autoKey={sceneAnimation.autoKey}
+            onTogglePlay={handleViewportAnimTogglePlay}
+            onStop={handleViewportAnimStop}
+            onToggleAutoKey={handleToggleAutoKey}
+            onScrub={handleViewportAnimScrub}
+          />
         )}
       </main>
 
@@ -8730,6 +8979,8 @@ export default function App() {
             onToggleSceneAnimPlay={handleToggleSceneAnimPlay}
             onScrubSceneAnimTime={handleScrubSceneAnimTime}
             onResetSceneAnimPreview={handleResetSceneAnimPreview}
+            showViewportAnimSlider={showViewportAnimSlider}
+            onToggleViewportAnimSlider={setShowViewportAnimSlider}
             onKeyframeObject={handleKeyframeObject}
             onKeyframeMaterial={handleKeyframeMaterial}
             onKeyframeModifier={handleKeyframeModifier}

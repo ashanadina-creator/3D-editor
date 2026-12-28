@@ -163,19 +163,50 @@ export const RigPanel: React.FC<RigPanelProps> = ({
     return out;
   }, [displayArmature, selectedBone, isActiveBound, rigSelection]);
 
+  const getBoneRoleInIK = React.useCallback(
+    (
+      boneId: string,
+      ik: { effectorBoneId: string; chainLength: number; childBoneId?: string | null }
+    ): 'effector' | 'child' | 'chain' | null => {
+      if (ik.effectorBoneId === boneId) return 'effector';
+      if (ik.childBoneId && ik.childBoneId === boneId) return 'child';
+      if (!displayArmature) return null;
+      const boneMap = new Map(displayArmature.bones.map((b) => [b.id, b]));
+      const steps = Math.max(1, Math.round(ik.chainLength || 2));
+      let cur = boneMap.get(ik.effectorBoneId);
+      const visited = new Set<string>();
+      for (let i = 0; i < steps && cur; i++) {
+        if (visited.has(cur.id)) break;
+        visited.add(cur.id);
+        if (cur.id === boneId) return i === 0 ? 'effector' : 'chain';
+        cur = cur.parentId ? boneMap.get(cur.parentId) : undefined;
+      }
+      return null;
+    },
+    [displayArmature]
+  );
+
   const filteredIkConstraints = React.useMemo(() => {
     if (!displayArmature) return [];
     return constraints.filter((c) => {
       if (c.kind !== 'ik' || c.ownerKind !== 'bone' || !c.ik) return false;
       if (c.ownerId !== displayArmature.id) return false;
-      if (selectedBone) return c.ownerBoneId === selectedBone.id;
+      if (selectedBone) {
+        return (
+          getBoneRoleInIK(selectedBone.id, {
+            effectorBoneId: c.ownerBoneId ?? '',
+            chainLength: c.ik.chainLength,
+            childBoneId: c.ik.childBoneId,
+          }) !== null
+        );
+      }
       if (rigSelection?.kind === 'ikTarget' || rigSelection?.kind === 'ikPole') {
         return c.id === rigSelection.ikId;
       }
       if (isActiveBound) return true;
       return false;
     });
-  }, [constraints, displayArmature, selectedBone, rigSelection, isActiveBound]);
+  }, [constraints, displayArmature, selectedBone, rigSelection, isActiveBound, getBoneRoleInIK]);
 
   const deg = (rad: number) => Math.round((rad * 180) / Math.PI);
   const rad = (d: number) => (d * Math.PI) / 180;
@@ -540,13 +571,41 @@ export const RigPanel: React.FC<RigPanelProps> = ({
                       rigSelection?.kind === 'ikPole' &&
                       rigSelection.armatureId === displayArmature.id &&
                       rigSelection.ikId === c.id;
+                    const boneRole = selectedBone
+                      ? getBoneRoleInIK(selectedBone.id, {
+                          effectorBoneId: c.ownerBoneId ?? '',
+                          chainLength: ik.chainLength,
+                          childBoneId: ik.childBoneId,
+                        })
+                      : null;
                     return (
                       <div
                         key={c.id}
                         className="p-2.5 rounded-xl bg-[#222630] border border-white/10 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-slate-100">{c.name}</span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold text-slate-100 truncate">
+                              {c.name}
+                            </span>
+                            {boneRole && (
+                              <span
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide border ${
+                                  boneRole === 'effector'
+                                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                                    : boneRole === 'child'
+                                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                                    : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                                }`}
+                              >
+                                {boneRole === 'effector'
+                                  ? 'Effector'
+                                  : boneRole === 'child'
+                                  ? 'Child'
+                                  : 'Chain'}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"

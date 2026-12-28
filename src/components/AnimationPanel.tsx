@@ -5,6 +5,8 @@ import {
   Bone,
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clapperboard,
   Film,
   Hash,
@@ -105,6 +107,8 @@ interface AnimationPanelProps {
   onDeleteTrack: (trackId: string) => void;
   onDeleteKeyframe: (trackId: string, keyframeId: string) => void;
   onClearAllTracks: () => void;
+  showViewportAnimSlider?: boolean;
+  onToggleViewportAnimSlider?: (show: boolean) => void;
 }
 
 type MainTab = 'action' | 'animasi';
@@ -150,6 +154,250 @@ const shortTrackLabel = (track: AnimationTrack, isObjectScoped: boolean) => {
         : track.name;
   }
 };
+
+interface TrackChannelKeyPoint {
+  id: string;
+  time: number;
+  valueText: string;
+  changed: boolean;
+}
+
+interface TrackChannelRow {
+  id: string;
+  label: string;
+  color: string;
+  currentValue: string;
+  keys: TrackChannelKeyPoint[];
+}
+
+const RAD_TO_DEG = 180 / Math.PI;
+
+const fmtNum = (n: number | undefined, digits = 2): string =>
+  n !== undefined && Number.isFinite(n) ? n.toFixed(digits) : '—';
+
+const fmtDeg = (rad: number | undefined): string =>
+  rad !== undefined && Number.isFinite(rad) ? `${(rad * RAD_TO_DEG).toFixed(0)}°` : '—';
+
+function getNearestValueAtTime<T>(
+  samples: { time: number; val: T }[],
+  time: number,
+  interpolate?: (a: T, b: T, alpha: number) => T
+): T | undefined {
+  if (samples.length === 0) return undefined;
+  if (time <= samples[0].time) return samples[0].val;
+  const last = samples[samples.length - 1];
+  if (time >= last.time) return last.val;
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    if (time >= a.time && time <= b.time) {
+      if (interpolate) {
+        const span = Math.max(1e-6, b.time - a.time);
+        return interpolate(a.val, b.val, (time - a.time) / span);
+      }
+      return Math.abs(time - a.time) <= Math.abs(b.time - time) ? a.val : b.val;
+    }
+  }
+  return last.val;
+}
+
+function getTrackChannelRows(
+  tr: AnimationTrack,
+  armatures: ArmatureData[],
+  time: number
+): TrackChannelRow[] {
+  const sortedKfs = [...tr.keyframes].sort((a, b) => a.time - b.time);
+
+  const buildNumericRow = (
+    id: string,
+    label: string,
+    color: string,
+    extract: (kf: AnimationTrack['keyframes'][number]) => number | undefined,
+    format: (v: number) => string,
+    tol = 1e-3
+  ): TrackChannelRow | null => {
+    const samples: { id: string; time: number; val: number }[] = [];
+    for (const kf of sortedKfs) {
+      const v = extract(kf);
+      if (v !== undefined && Number.isFinite(v)) {
+        samples.push({ id: kf.id, time: kf.time, val: v });
+      }
+    }
+    if (samples.length === 0) return null;
+    const keys: TrackChannelKeyPoint[] = samples.map((s, idx) => ({
+      id: `${id}-${s.id}`,
+      time: s.time,
+      valueText: format(s.val),
+      changed: idx === 0 ? true : Math.abs(s.val - samples[idx - 1].val) > tol,
+    }));
+    const cur = getNearestValueAtTime(samples, time, (a, b, alpha) => a + (b - a) * alpha);
+    return { id, label, color, currentValue: cur !== undefined ? format(cur) : '—', keys };
+  };
+
+  const rows: TrackChannelRow[] = [];
+
+  if (tr.kind === 'object') {
+    const add = (r: TrackChannelRow | null) => {
+      if (r) rows.push(r);
+    };
+    add(buildNumericRow('pos-x', 'Pos X', '#f87171', (k) => k.object?.posOffset?.[0], (v) => fmtNum(v)));
+    add(buildNumericRow('pos-y', 'Pos Y', '#4ade80', (k) => k.object?.posOffset?.[1], (v) => fmtNum(v)));
+    add(buildNumericRow('pos-z', 'Pos Z', '#60a5fa', (k) => k.object?.posOffset?.[2], (v) => fmtNum(v)));
+    add(buildNumericRow('rot-x', 'Rot X', '#fb7185', (k) => k.object?.rotation?.[0], fmtDeg, 1e-3));
+    add(buildNumericRow('rot-y', 'Rot Y', '#34d399', (k) => k.object?.rotation?.[1], fmtDeg, 1e-3));
+    add(buildNumericRow('rot-z', 'Rot Z', '#38bdf8', (k) => k.object?.rotation?.[2], fmtDeg, 1e-3));
+    add(buildNumericRow('scl-x', 'Scale X', '#fca5a5', (k) => k.object?.scale?.[0], (v) => fmtNum(v)));
+    add(buildNumericRow('scl-y', 'Scale Y', '#86efac', (k) => k.object?.scale?.[1], (v) => fmtNum(v)));
+    add(buildNumericRow('scl-z', 'Scale Z', '#93c5fd', (k) => k.object?.scale?.[2], (v) => fmtNum(v)));
+
+    const visSamples = sortedKfs
+      .filter((k) => k.object?.visible !== undefined)
+      .map((k) => ({ id: k.id, time: k.time, val: Boolean(k.object?.visible) }));
+    if (visSamples.length > 0) {
+      const curVis = getNearestValueAtTime(visSamples, time);
+      rows.push({
+        id: 'vis',
+        label: 'Visible',
+        color: '#e2e8f0',
+        currentValue: curVis === undefined ? '—' : curVis ? 'ON' : 'OFF',
+        keys: visSamples.map((s, idx) => ({
+          id: `vis-${s.id}`,
+          time: s.time,
+          valueText: s.val ? 'ON' : 'OFF',
+          changed: idx === 0 ? true : s.val !== visSamples[idx - 1].val,
+        })),
+      });
+    }
+    return rows;
+  }
+
+  if (tr.kind === 'material') {
+    const colorSamples = sortedKfs
+      .filter((k) => Boolean(k.material?.color))
+      .map((k) => ({ id: k.id, time: k.time, val: k.material!.color! }));
+    if (colorSamples.length > 0) {
+      const curCol = getNearestValueAtTime(colorSamples, time);
+      rows.push({
+        id: 'mat-color',
+        label: 'Color',
+        color: curCol ?? '#c084fc',
+        currentValue: curCol ?? '—',
+        keys: colorSamples.map((s, idx) => ({
+          id: `col-${s.id}`,
+          time: s.time,
+          valueText: s.val,
+          changed: idx === 0 ? true : s.val !== colorSamples[idx - 1].val,
+        })),
+      });
+    }
+    const rOp = buildNumericRow('mat-op', 'Opacity', '#e879f9', (k) => k.material?.opacity, (v) => fmtNum(v));
+    const rRg = buildNumericRow('mat-rg', 'Roughness', '#c084fc', (k) => k.material?.roughness, (v) => fmtNum(v));
+    const rMt = buildNumericRow('mat-mt', 'Metalness', '#a78bfa', (k) => k.material?.metalness, (v) => fmtNum(v));
+    if (rOp) rows.push(rOp);
+    if (rRg) rows.push(rRg);
+    if (rMt) rows.push(rMt);
+    return rows;
+  }
+
+  if (tr.kind === 'modifier') {
+    const rSm = buildNumericRow('mod-sm', 'Smooth', '#34d399', (k) => k.modifier?.smoothFactor, (v) => fmtNum(v));
+    const rSw = buildNumericRow('mod-sw', 'Shrinkwrap', '#2dd4bf', (k) => k.modifier?.shrinkwrapOffset, (v) => fmtNum(v));
+    if (rSm) rows.push(rSm);
+    if (rSw) rows.push(rSw);
+    return rows;
+  }
+
+  if (tr.kind === 'camera') {
+    const add = (r: TrackChannelRow | null) => {
+      if (r) rows.push(r);
+    };
+    add(buildNumericRow('cam-px', 'Pos X', '#f87171', (k) => k.camera?.position?.[0], (v) => fmtNum(v)));
+    add(buildNumericRow('cam-py', 'Pos Y', '#4ade80', (k) => k.camera?.position?.[1], (v) => fmtNum(v)));
+    add(buildNumericRow('cam-pz', 'Pos Z', '#60a5fa', (k) => k.camera?.position?.[2], (v) => fmtNum(v)));
+    add(buildNumericRow('cam-tx', 'Target X', '#fda4af', (k) => k.camera?.target?.[0], (v) => fmtNum(v)));
+    add(buildNumericRow('cam-ty', 'Target Y', '#bef264', (k) => k.camera?.target?.[1], (v) => fmtNum(v)));
+    add(buildNumericRow('cam-tz', 'Target Z', '#7dd3fc', (k) => k.camera?.target?.[2], (v) => fmtNum(v)));
+    return rows;
+  }
+
+  if (tr.kind === 'armature') {
+    const arm = armatures.find((a) => a.id === tr.targetId);
+    const clip = arm?.animations.find((c) => c.id === (tr.clipId ?? arm.activeAnimationId));
+    if (!arm || !clip) return rows;
+    const speed = Math.max(0.1, tr.speed ?? 1);
+    const sortedSkel = [...clip.keyframes].sort((a, b) => a.time - b.time);
+    const boneIds = new Set<string>();
+    for (const sk of sortedSkel) {
+      for (const bId of Object.keys(sk.bones ?? {})) {
+        boneIds.add(bId);
+      }
+    }
+    for (const bId of boneIds) {
+      const bone = arm.bones.find((b) => b.id === bId);
+      const bLabel = bone?.name ?? bId;
+      const samples = sortedSkel
+        .filter((sk) => Boolean(sk.bones?.[bId]))
+        .map((sk) => {
+          const bv = sk.bones[bId];
+          const rot = bv.rotation;
+          const pos = bv.position;
+          const txt = rot
+            ? `${fmtDeg(rot[0])} ${fmtDeg(rot[1])} ${fmtDeg(rot[2])}`
+            : pos
+            ? `${fmtNum(pos[0], 1)},${fmtNum(pos[1], 1)},${fmtNum(pos[2], 1)}`
+            : 'Pose';
+          return { id: sk.id, time: sk.time / speed, val: txt };
+        });
+      if (samples.length === 0) continue;
+      const cur = getNearestValueAtTime(samples, time);
+      rows.push({
+        id: `bone-${bId}`,
+        label: bLabel,
+        color: '#fbbf24',
+        currentValue: cur ?? '—',
+        keys: samples.map((s, idx) => ({
+          id: `bone-${bId}-${s.id}`,
+          time: s.time,
+          valueText: s.val,
+          changed: idx === 0 ? true : s.val !== samples[idx - 1].val,
+        })),
+      });
+    }
+    return rows;
+  }
+
+  // Generic property track
+  const propSamples = sortedKfs
+    .filter((k) => k.property !== undefined)
+    .map((k) => {
+      const v = k.property!.value;
+      const txt =
+        typeof v === 'number'
+          ? fmtNum(v)
+          : typeof v === 'boolean'
+          ? v
+            ? 'ON'
+            : 'OFF'
+          : String(v);
+      return { id: k.id, time: k.time, val: txt };
+    });
+  if (propSamples.length > 0) {
+    const cur = getNearestValueAtTime(propSamples, time);
+    rows.push({
+      id: 'prop-val',
+      label: 'Nilai',
+      color: tr.color,
+      currentValue: cur ?? '—',
+      keys: propSamples.map((s, idx) => ({
+        id: `prop-${s.id}`,
+        time: s.time,
+        valueText: s.val,
+        changed: idx === 0 ? true : s.val !== propSamples[idx - 1].val,
+      })),
+    });
+  }
+  return rows;
+}
 
 interface TransportHeaderProps {
   animation: SceneAnimationState;
@@ -337,6 +585,26 @@ const UnifiedTimelineScrubber: React.FC<UnifiedTimelineScrubberProps> = ({
 }) => {
   const trackAreaRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const [expandedTrackIds, setExpandedTrackIds] = useState<Set<string>>(() => new Set());
+
+  const toggleExpandTrack = (trackId: string) => {
+    setExpandedTrackIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  };
+
+  const trackChannelMap = useMemo(() => {
+    const map = new Map<string, TrackChannelRow[]>();
+    for (const tr of tracks) {
+      if (expandedTrackIds.has(tr.id)) {
+        map.set(tr.id, getTrackChannelRows(tr, armatures, time));
+      }
+    }
+    return map;
+  }, [tracks, armatures, time, expandedTrackIds]);
 
   const safeDur = Math.max(0.2, duration);
   const playheadPct = Math.max(0, Math.min(100, (time / safeDur) * 100));
@@ -453,56 +721,93 @@ const UnifiedTimelineScrubber: React.FC<UnifiedTimelineScrubberProps> = ({
             ) : (
               tracks.map((tr) => {
                 const isSel = selectedTrack?.id === tr.id;
+                const isExpanded = expandedTrackIds.has(tr.id);
+                const subRows = isExpanded ? trackChannelMap.get(tr.id) ?? [] : [];
                 return (
-                  <div
-                    key={tr.id}
-                    onClick={() => onSelectTrack(tr.id)}
-                    className={`h-9 px-1.5 border-b border-white/5 flex items-center justify-between gap-1 cursor-pointer transition-colors ${
-                      isSel ? 'bg-white/10' : 'hover:bg-white/5'
-                    }`}
-                  >
+                  <React.Fragment key={tr.id}>
                     <div
-                      className="flex items-center gap-1 min-w-0 text-[11px] font-medium"
-                      style={{ color: tr.muted ? '#64748b' : tr.color }}
+                      onClick={() => onSelectTrack(tr.id)}
+                      className={`h-9 px-1 border-b border-white/5 flex items-center justify-between gap-0.5 cursor-pointer transition-colors ${
+                        isSel ? 'bg-white/10' : 'hover:bg-white/5'
+                      }`}
                     >
-                      {trackIcon(tr.kind)}
-                      <span className="truncate">
-                        {shortTrackLabel(tr, isObjectScoped)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {onToggleMute && (
+                      <div
+                        className="flex items-center gap-0.5 min-w-0 text-[10.5px] font-medium"
+                        style={{ color: tr.muted ? '#64748b' : tr.color }}
+                      >
                         <button
                           type="button"
-                          aria-label={tr.muted ? 'Aktifkan' : 'Bisukan'}
+                          aria-label={isExpanded ? 'Tutup detail channel' : 'Buka detail channel'}
+                          aria-expanded={isExpanded}
+                          title={isExpanded ? 'Tutup detail' : 'Expand detail key'}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onToggleMute(tr.id);
+                            toggleExpandTrack(tr.id);
                           }}
-                          className="w-5 h-5 rounded hover:bg-white/10 text-slate-400 flex items-center justify-center"
+                          className="w-4 h-5 rounded hover:bg-white/15 text-slate-300 flex items-center justify-center shrink-0"
                         >
-                          {tr.muted ? (
-                            <VolumeX className="w-2.5 h-2.5 text-slate-600" />
+                          {isExpanded ? (
+                            <ChevronDown className="w-3 h-3" />
                           ) : (
-                            <Volume2 className="w-2.5 h-2.5" />
+                            <ChevronRight className="w-3 h-3" />
                           )}
                         </button>
-                      )}
-                      {onDeleteTrack && (
-                        <button
-                          type="button"
-                          aria-label="Hapus channel"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteTrack(tr.id);
-                          }}
-                          className="w-5 h-5 rounded hover:bg-red-500/20 text-red-400/80 flex items-center justify-center"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
-                        </button>
-                      )}
+                        {trackIcon(tr.kind)}
+                        <span className="truncate ml-0.5">
+                          {shortTrackLabel(tr, isObjectScoped)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onToggleMute && (
+                          <button
+                            type="button"
+                            aria-label={tr.muted ? 'Aktifkan' : 'Bisukan'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleMute(tr.id);
+                            }}
+                            className="w-4 h-5 rounded hover:bg-white/10 text-slate-400 flex items-center justify-center"
+                          >
+                            {tr.muted ? (
+                              <VolumeX className="w-2.5 h-2.5 text-slate-600" />
+                            ) : (
+                              <Volume2 className="w-2.5 h-2.5" />
+                            )}
+                          </button>
+                        )}
+                        {onDeleteTrack && (
+                          <button
+                            type="button"
+                            aria-label="Hapus channel"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteTrack(tr.id);
+                            }}
+                            className="w-4 h-5 rounded hover:bg-red-500/20 text-red-400/80 flex items-center justify-center"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                    {isExpanded &&
+                      subRows.map((sub) => (
+                        <div
+                          key={`${tr.id}-lbl-${sub.id}`}
+                          className="h-7 pl-5 pr-1.5 border-b border-white/[0.04] bg-[#11151d] flex items-center justify-between gap-1 text-[9.5px]"
+                        >
+                          <span
+                            className="truncate font-medium"
+                            style={{ color: tr.muted ? '#64748b' : sub.color }}
+                          >
+                            {sub.label}
+                          </span>
+                          <span className="shrink-0 font-mono-num text-[9px] text-slate-300 tabular-nums">
+                            {sub.currentValue}
+                          </span>
+                        </div>
+                      ))}
+                  </React.Fragment>
                 );
               })
             )}
@@ -609,88 +914,136 @@ const UnifiedTimelineScrubber: React.FC<UnifiedTimelineScrubberProps> = ({
             ) : (
               tracks.map((tr) => {
                 const isSel = selectedTrack?.id === tr.id;
+                const isExpanded = expandedTrackIds.has(tr.id);
+                const subRows = isExpanded ? trackChannelMap.get(tr.id) ?? [] : [];
                 return (
-                  <div
-                    key={tr.id}
-                    className={`relative h-9 border-b border-white/5 shrink-0 ${
-                      isSel ? 'bg-white/[0.06]' : ''
-                    }`}
-                  >
-                    {/* Active span highlight bar between first & last keyframe */}
-                    {tr.kind !== 'armature' && tr.keyframes.length >= 2 && (() => {
-                      const sorted = [...tr.keyframes].sort((a, b) => a.time - b.time);
-                      const startPct = Math.max(0, Math.min(100, (sorted[0].time / safeDur) * 100));
-                      const endPct = Math.max(
-                        startPct,
-                        Math.min(100, (sorted[sorted.length - 1].time / safeDur) * 100)
-                      );
-                      return (
-                        <div
-                          style={{
-                            left: `${startPct}%`,
-                            width: `${Math.max(1, endPct - startPct)}%`,
-                            backgroundColor: tr.muted ? 'rgba(100,116,139,0.16)' : `${tr.color}22`,
-                            borderColor: tr.muted ? 'rgba(100,116,139,0.3)' : `${tr.color}55`,
-                          }}
-                          className="absolute top-1/2 -translate-y-1/2 h-4 rounded-sm border pointer-events-none"
-                        />
-                      );
-                    })()}
-
-                    {tr.kind === 'armature' ? (
-                      <div
-                        className="absolute inset-y-1.5 left-1 right-1 rounded px-2 flex items-center text-[10px] font-semibold truncate border pointer-events-none"
-                        style={{
-                          backgroundColor: tr.muted
-                            ? 'rgba(100,116,139,0.18)'
-                            : 'rgba(245,158,11,0.22)',
-                          borderColor: tr.muted
-                            ? 'rgba(100,116,139,0.35)'
-                            : 'rgba(245,158,11,0.55)',
-                          color: tr.muted ? '#94a3b8' : '#fde68a',
-                        }}
-                      >
-                        {(() => {
-                          const arm = armatures.find((a) => a.id === tr.targetId);
-                          const clip = arm?.animations.find(
-                            (c) => c.id === (tr.clipId ?? arm.activeAnimationId)
-                          );
-                          return clip
-                            ? `${clip.name} · ${(tr.speed ?? 1).toFixed(1)}x`
-                            : 'Rig Clip';
-                        })()}
-                      </div>
-                    ) : (
-                      tr.keyframes.map((kf) => {
-                        const pct = Math.max(2, Math.min(98, (kf.time / safeDur) * 100));
-                        const isNear = Math.abs(kf.time - time) < 0.05;
+                  <React.Fragment key={tr.id}>
+                    <div
+                      className={`relative h-9 border-b border-white/5 shrink-0 ${
+                        isSel ? 'bg-white/[0.06]' : ''
+                      }`}
+                    >
+                      {/* Active span highlight bar between first & last keyframe */}
+                      {tr.kind !== 'armature' && tr.keyframes.length >= 2 && (() => {
+                        const sorted = [...tr.keyframes].sort((a, b) => a.time - b.time);
+                        const startPct = Math.max(0, Math.min(100, (sorted[0].time / safeDur) * 100));
+                        const endPct = Math.max(
+                          startPct,
+                          Math.min(100, (sorted[sorted.length - 1].time / safeDur) * 100)
+                        );
                         return (
-                          <button
-                            key={kf.id}
-                            data-kf="1"
-                            type="button"
-                            title={`${tr.name} @ ${kf.time.toFixed(2)}s (${
-                              kf.easing ?? defaultEasing
-                            })`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectTrack(tr.id);
-                              onScrubTime(kf.time);
-                            }}
+                          <div
                             style={{
-                              left: `${pct}%`,
-                              backgroundColor: isNear ? '#fef08a' : tr.muted ? '#64748b' : tr.color,
+                              left: `${startPct}%`,
+                              width: `${Math.max(1, endPct - startPct)}%`,
+                              backgroundColor: tr.muted ? 'rgba(100,116,139,0.16)' : `${tr.color}22`,
+                              borderColor: tr.muted ? 'rgba(100,116,139,0.3)' : `${tr.color}55`,
                             }}
-                            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rotate-45 border border-slate-950 transition-transform ${
-                              isNear
-                                ? 'scale-125 ring-2 ring-amber-300/70 z-10'
-                                : 'hover:scale-110'
-                            }`}
+                            className="absolute top-1/2 -translate-y-1/2 h-4 rounded-sm border pointer-events-none"
                           />
                         );
-                      })
-                    )}
-                  </div>
+                      })()}
+
+                      {tr.kind === 'armature' ? (
+                        <div
+                          className="absolute inset-y-1.5 left-1 right-1 rounded px-2 flex items-center text-[10px] font-semibold truncate border pointer-events-none"
+                          style={{
+                            backgroundColor: tr.muted
+                              ? 'rgba(100,116,139,0.18)'
+                              : 'rgba(245,158,11,0.22)',
+                            borderColor: tr.muted
+                              ? 'rgba(100,116,139,0.35)'
+                              : 'rgba(245,158,11,0.55)',
+                            color: tr.muted ? '#94a3b8' : '#fde68a',
+                          }}
+                        >
+                          {(() => {
+                            const arm = armatures.find((a) => a.id === tr.targetId);
+                            const clip = arm?.animations.find(
+                              (c) => c.id === (tr.clipId ?? arm.activeAnimationId)
+                            );
+                            return clip
+                              ? `${clip.name} · ${(tr.speed ?? 1).toFixed(1)}x`
+                              : 'Rig Clip';
+                          })()}
+                        </div>
+                      ) : (
+                        tr.keyframes.map((kf) => {
+                          const pct = Math.max(2, Math.min(98, (kf.time / safeDur) * 100));
+                          const isNear = Math.abs(kf.time - time) < 0.05;
+                          return (
+                            <button
+                              key={kf.id}
+                              data-kf="1"
+                              type="button"
+                              title={`${tr.name} @ ${kf.time.toFixed(2)}s (${
+                                kf.easing ?? defaultEasing
+                              })`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectTrack(tr.id);
+                                onScrubTime(kf.time);
+                              }}
+                              style={{
+                                left: `${pct}%`,
+                                backgroundColor: isNear ? '#fef08a' : tr.muted ? '#64748b' : tr.color,
+                              }}
+                              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rotate-45 border border-slate-950 transition-transform ${
+                                isNear
+                                  ? 'scale-125 ring-2 ring-amber-300/70 z-10'
+                                  : 'hover:scale-110'
+                              }`}
+                            />
+                          );
+                        })
+                      )}
+                    </div>
+                    {isExpanded &&
+                      subRows.map((sub) => (
+                        <div
+                          key={`${tr.id}-lane-${sub.id}`}
+                          className="relative h-7 border-b border-white/[0.04] bg-[#0b0e14]/80 shrink-0"
+                        >
+                          <div
+                            className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-px pointer-events-none"
+                            style={{ backgroundColor: `${sub.color}22` }}
+                          />
+                          {sub.keys.map((kf) => {
+                            const pct = Math.max(2, Math.min(98, (kf.time / safeDur) * 100));
+                            const isNear = Math.abs(kf.time - time) < 0.05;
+                            return (
+                              <button
+                                key={kf.id}
+                                data-kf="1"
+                                type="button"
+                                title={`${sub.label}: ${kf.valueText} @ ${kf.time.toFixed(2)}s`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTrack(tr.id);
+                                  onScrubTime(kf.time);
+                                }}
+                                style={{
+                                  left: `${pct}%`,
+                                  backgroundColor: isNear
+                                    ? '#fef08a'
+                                    : tr.muted
+                                    ? '#64748b'
+                                    : kf.changed
+                                    ? sub.color
+                                    : '#1e293b',
+                                  borderColor: kf.changed || isNear ? '#020617' : sub.color,
+                                }}
+                                className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 border transition-transform ${
+                                  isNear
+                                    ? 'scale-125 ring-1 ring-amber-300/80 z-10'
+                                    : 'hover:scale-110'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      ))}
+                  </React.Fragment>
                 );
               })
             )}
@@ -1681,6 +2034,8 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
   onDeleteTrack,
   onDeleteKeyframe,
   onClearAllTracks,
+  showViewportAnimSlider = false,
+  onToggleViewportAnimSlider,
 }) => {
   const [mainTab, setMainTab] = useState<MainTab>('action');
   const [subTab, setSubTab] = useState<AnimSubTab>('timeline');
@@ -2231,6 +2586,22 @@ export const AnimationPanel: React.FC<AnimationPanelProps> = ({
         {/* ================================================================ */}
         {mainTab === 'animasi' && (
           <div className="space-y-2.5">
+            {onToggleViewportAnimSlider && (
+              <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#181c24] border border-white/10 cursor-pointer select-none">
+                <span className="flex items-center gap-2 min-w-0">
+                  <Film className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="text-xs font-medium text-slate-200 truncate">
+                    Tampilkan Slider di Viewport
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showViewportAnimSlider}
+                  onChange={(e) => onToggleViewportAnimSlider(e.target.checked)}
+                  className="w-4 h-4 rounded accent-sky-400 shrink-0"
+                />
+              </label>
+            )}
             {!activeObject ? (
               <div className="p-5 rounded-xl bg-[#181c24] border border-white/10 text-center text-xs text-slate-300 space-y-1">
                 <div className="font-semibold text-slate-100">

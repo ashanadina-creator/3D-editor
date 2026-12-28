@@ -286,7 +286,8 @@ interface Viewport3DProps {
     afterOrigin?: Vec3,
     childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
     nextMirror?: MirrorConfig,
-    emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
+    emptyTransform?: { rotation?: Vec3; scale?: Vec3 },
+    objectTransformDelta?: { rotationQuat?: [number, number, number, number]; scale?: Vec3 }
   ) => void;
   objectGroups?: ObjectGroup[];
   selectedGroupId?: string | null;
@@ -700,6 +701,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         latestEmptyRotation?: Vec3;
         beforeEmptyScale?: Vec3;
         latestEmptyScale?: Vec3;
+        latestObjectDeltaQuat?: [number, number, number, number];
+        latestObjectDeltaScale?: Vec3;
         pieStartAngleDeg?: number;
         pieLatestAngleDeg?: number;
         pieAxis?: Vec3;
@@ -4507,6 +4510,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           latestEmptyRotation: undefined as Vec3 | undefined,
           beforeEmptyScale: undefined as Vec3 | undefined,
           latestEmptyScale: undefined as Vec3 | undefined,
+          latestObjectDeltaQuat: undefined as [number, number, number, number] | undefined,
+          latestObjectDeltaScale: undefined as Vec3 | undefined,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
           startAnchorQuatInv: undefined as THREE.Quaternion | undefined,
@@ -4684,6 +4689,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestEmptyRotation: undefined,
               beforeEmptyScale: undefined,
               latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
               pieStartAngleDeg: p.pieSession.angleDeg,
               pieLatestAngleDeg: p.pieSession.angleDeg,
               pieAxis: [...p.pieSession.axis] as Vec3,
@@ -4757,6 +4764,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                           latestEmptyRotation: undefined,
                           beforeEmptyScale: undefined,
                           latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
                           pieStartAngleDeg: undefined,
                           pieLatestAngleDeg: undefined,
                           pieAxis: undefined,
@@ -4826,6 +4835,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                       latestEmptyRotation: undefined,
                       beforeEmptyScale: undefined,
                       latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
                       pieStartAngleDeg: undefined,
                       pieLatestAngleDeg: undefined,
                       pieAxis: undefined,
@@ -4886,6 +4897,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     latestEmptyRotation: undefined,
                     beforeEmptyScale: undefined,
                     latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -4943,6 +4956,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     latestEmptyRotation: undefined,
                     beforeEmptyScale: undefined,
                     latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -5017,6 +5032,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                   latestEmptyRotation: undefined,
                   beforeEmptyScale: undefined,
                   latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
                   pieStartAngleDeg: undefined,
                   pieLatestAngleDeg: undefined,
                   pieAxis: undefined,
@@ -5095,6 +5112,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestEmptyRotation: undefined,
               beforeEmptyScale: undefined,
               latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5186,6 +5205,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestEmptyRotation: undefined,
               beforeEmptyScale: undefined,
               latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5249,6 +5270,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestEmptyRotation: undefined,
               beforeEmptyScale: isEmptyTarget ? ([...(obj.emptyScale ?? [1, 1, 1])] as Vec3) : undefined,
               latestEmptyScale: undefined,
+latestObjectDeltaQuat: undefined,
+latestObjectDeltaScale: undefined,
               moved: false,
               objectId: obj.id,
               beforeDragMesh: snap,
@@ -5383,6 +5406,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                       rotation: ds.latestEmptyRotation,
                       scale: ds.latestEmptyScale,
                     }
+                  : undefined,
+                ds.isObjectTransform && !ds.isEmptyTransform
+                  ? {
+                      rotationQuat: ds.latestObjectDeltaQuat,
+                      scale: ds.latestObjectDeltaScale,
+                    }
                   : undefined
               );
             }
@@ -5396,6 +5425,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.latestEmptyRotation = undefined;
           runtime.dragState.beforeEmptyScale = undefined;
           runtime.dragState.latestEmptyScale = undefined;
+          runtime.dragState.latestObjectDeltaQuat = undefined;
+          runtime.dragState.latestObjectDeltaScale = undefined;
           runtime.dragState.moved = false;
           runtime.dragState.beforeDragMesh = null;
           runtime.dragState.startMesh = null;
@@ -6020,21 +6051,34 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           ds.latestOrigin = [_vec3A.x, _vec3A.y, _vec3A.z];
         }
 
-        // Keep Object-local mirror basis synchronized with Object Mode rotate & scale
+        // Track exact Object Mode delta quaternion & scale for Auto-Key and Object-local mirror basis
         let nextMirrorConfig: MirrorConfig | undefined;
         let deltaQuatWorld: THREE.Quaternion | null = null;
-        if (ds.isObjectTransform && ds.startMirrorConfig && ds.startAnchorQuatInv && ds.startMirrorQuat && ds.startMirrorScale) {
+        if (ds.isObjectTransform && ds.startAnchorQuatInv) {
           deltaQuatWorld = effectiveQuat.clone().multiply(ds.startAnchorQuatInv);
-          const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
-          const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(effectiveScale.x || 1));
-          const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(effectiveScale.y || 1));
-          const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(effectiveScale.z || 1));
-          nextMirrorConfig = {
-            ...ds.startMirrorConfig,
-            localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
-            localScale: [sx, sy, sz],
-          };
-          ds.latestMirrorConfig = nextMirrorConfig;
+          ds.latestObjectDeltaQuat = [
+            deltaQuatWorld.x,
+            deltaQuatWorld.y,
+            deltaQuatWorld.z,
+            deltaQuatWorld.w,
+          ];
+          ds.latestObjectDeltaScale = [
+            Math.max(0.01, Math.abs(effectiveScale.x || 1)),
+            Math.max(0.01, Math.abs(effectiveScale.y || 1)),
+            Math.max(0.01, Math.abs(effectiveScale.z || 1)),
+          ];
+          if (ds.startMirrorConfig && ds.startMirrorQuat && ds.startMirrorScale) {
+            const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
+            const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(effectiveScale.x || 1));
+            const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(effectiveScale.y || 1));
+            const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(effectiveScale.z || 1));
+            nextMirrorConfig = {
+              ...ds.startMirrorConfig,
+              localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
+              localScale: [sx, sy, sz],
+            };
+            ds.latestMirrorConfig = nextMirrorConfig;
+          }
         }
 
         let childUpdates: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[] | undefined;
