@@ -6,8 +6,11 @@ import {
   Brush,
   ChevronDown,
   ChevronUp,
+  Circle,
   Copy,
   Crosshair,
+  Grid3x3,
+  Sparkles,
   Film,
   FlipHorizontal2,
   Folder,
@@ -68,6 +71,13 @@ import {
   VertexGroupCollection,
 } from '../engine/types';
 import { PROPORTIONAL_FALLOFF_META } from '../engine/proportionalEditing';
+import {
+  DEFAULT_LOOP_TOOLS_SETTINGS,
+  FillHoleMethod,
+  FlattenPlaneMode,
+  LoopToolsAction,
+  LoopToolsSettings,
+} from '../engine/loopTools';
 import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
@@ -242,6 +252,10 @@ interface BottomDockProps {
   onUpdateLoopCut: (slide: number, cuts: number) => void;
   onCommitLoopCut: () => void;
   onCancelLoopCut: () => void;
+  loopToolsSettings?: LoopToolsSettings;
+  onUpdateLoopToolsSettings?: (patch: Partial<LoopToolsSettings>) => void;
+  onRunLoopTool?: (action: LoopToolsAction) => void;
+  onFillHoles?: (method: FillHoleMethod, allHolesIfEmpty: boolean) => void;
   children?: React.ReactNode;
 }
 
@@ -404,6 +418,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateLoopCut,
   onCommitLoopCut,
   onCancelLoopCut,
+  loopToolsSettings = DEFAULT_LOOP_TOOLS_SETTINGS,
+  onUpdateLoopToolsSettings,
+  onRunLoopTool,
+  onFillHoles,
   children,
 }) => {
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups'>('collections');
@@ -939,11 +957,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       )}
 
       {openToolSettings === 'more' && !activeDrawer && !paintEnabled && (
-        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-cyan-500/40">
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-cyan-500/40 max-h-[65vh] overflow-y-auto">
           <div className="max-w-3xl mx-auto space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-cyan-300">
-                Lainnya · Parent, Flip / Mirror & Duplicate
+                Lainnya · LoopTools, Fill Holes, Flip & Duplicate
               </span>
               <button
                 type="button"
@@ -1167,6 +1185,232 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 Flip membalik arah normal otomatis. Duplicate Face/Edge/Vert mengaktifkan Geser agar langsung bisa dipindahkan.
               </p>
             </div>
+
+            {/* LoopTools (Blender-style) */}
+            {onRunLoopTool && (() => {
+              const isEdit =
+                selectionMode === 'vertex' ||
+                selectionMode === 'edge' ||
+                selectionMode === 'face';
+              const disabled = !canDeleteObject || !isEdit;
+              const ltActions: { id: LoopToolsAction; label: string; hint: string }[] = [
+                { id: 'circle', label: 'Circle', hint: 'Bulatkan loop menjadi lingkaran sempurna' },
+                { id: 'flatten', label: 'Flatten', hint: 'Ratakan ke bidang terbaik / axis' },
+                { id: 'space', label: 'Space', hint: 'Jarak vertex merata sepanjang loop' },
+                { id: 'relax', label: 'Relax', hint: 'Haluskan lengkungan loop' },
+                { id: 'curve', label: 'Curve', hint: 'Interpolasi kurva Catmull-Rom mulus' },
+                { id: 'gstretch', label: 'Gstretch', hint: 'Luruskan loop antara ujung awal & akhir' },
+                { id: 'bridge', label: 'Bridge', hint: 'Jembatani tepat 2 edge loop' },
+                { id: 'loft', label: 'Loft', hint: 'Hubungkan 2+ edge loop berurutan' },
+              ];
+              return (
+                <div className="border-t border-white/10 pt-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-300">
+                      <Circle className="w-3.5 h-3.5" />
+                      <span>LoopTools</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono-num">
+                      {isEdit ? `Influence ${Math.round(loopToolsSettings.influence * 100)}%` : 'Khusus Edit Mode'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {ltActions.map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        disabled={disabled}
+                        title={act.hint}
+                        onClick={() => onRunLoopTool(act.id)}
+                        className="min-h-[38px] px-1.5 rounded-lg border border-violet-500/35 bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-35 text-violet-100 text-[11px] font-semibold flex items-center justify-center transition-colors"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {onUpdateLoopToolsSettings && (
+                    <div className="rounded-lg bg-[#222630] border border-white/10 p-2 space-y-2">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-400">Influence</span>
+                            <span className="font-mono text-violet-300">
+                              {Math.round(loopToolsSettings.influence * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={1}
+                            step={0.05}
+                            value={loopToolsSettings.influence}
+                            onChange={(e) =>
+                              onUpdateLoopToolsSettings({ influence: Number(e.target.value) })
+                            }
+                            className="w-full accent-violet-400 h-1.5"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-400">Relax Iterasi</span>
+                            <span className="font-mono text-violet-300">
+                              {loopToolsSettings.iterations}×
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            step={1}
+                            value={loopToolsSettings.iterations}
+                            onChange={(e) =>
+                              onUpdateLoopToolsSettings({ iterations: Number(e.target.value) })
+                            }
+                            className="w-full accent-violet-400 h-1.5"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10.5px] text-slate-200">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={loopToolsSettings.regular}
+                            onChange={(e) =>
+                              onUpdateLoopToolsSettings({ regular: e.target.checked })
+                            }
+                            className="accent-violet-400 rounded"
+                          />
+                          Regular Spacing
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={loopToolsSettings.flattenCircle}
+                            onChange={(e) =>
+                              onUpdateLoopToolsSettings({ flattenCircle: e.target.checked })
+                            }
+                            className="accent-violet-400 rounded"
+                          />
+                          Flatten Circle
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] text-slate-400 mr-1">Flatten:</span>
+                          {(['bestFit', 'normal', 'x', 'y', 'z'] as FlattenPlaneMode[]).map((pl) => (
+                            <button
+                              key={pl}
+                              type="button"
+                              onClick={() => onUpdateLoopToolsSettings({ flattenPlane: pl })}
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border transition-colors ${
+                                loopToolsSettings.flattenPlane === pl
+                                  ? 'bg-violet-500/30 border-violet-400 text-violet-100'
+                                  : 'bg-white/5 border-white/10 text-slate-400 hover:bg-white/10'
+                              }`}
+                            >
+                              {pl === 'bestFit' ? 'Best' : pl === 'normal' ? 'Norm' : pl.toUpperCase()}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] text-slate-300">
+                          <label className="flex items-center gap-1">
+                            <span>Seg</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={8}
+                              value={loopToolsSettings.bridgeSegments}
+                              onChange={(e) =>
+                                onUpdateLoopToolsSettings({
+                                  bridgeSegments: Math.max(1, Math.min(8, Number(e.target.value) || 1)),
+                                })
+                              }
+                              className="w-10 px-1 py-0.5 rounded bg-[#161920] border border-white/15 text-center font-mono"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1">
+                            <span>Twist</span>
+                            <input
+                              type="number"
+                              min={-8}
+                              max={8}
+                              value={loopToolsSettings.bridgeTwist}
+                              onChange={(e) =>
+                                onUpdateLoopToolsSettings({
+                                  bridgeTwist: Math.max(-8, Math.min(8, Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-10 px-1 py-0.5 rounded bg-[#161920] border border-white/15 text-center font-mono"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Fill Holes (Berbagai Metode) */}
+            {onFillHoles && (() => {
+              const isEdit =
+                selectionMode === 'vertex' ||
+                selectionMode === 'edge' ||
+                selectionMode === 'face';
+              const disabled = !canDeleteObject || !isEdit;
+              const methods: { id: FillHoleMethod; label: string; sub: string }[] = [
+                { id: 'grid', label: 'Quad Grid', sub: 'Genap (Coons)' },
+                { id: 'earclip', label: 'Smart Tri', sub: 'Cekung / Bebas' },
+                { id: 'strip', label: 'Strip Fill', sub: 'Bridge sisi' },
+                { id: 'fan', label: 'Tri Fan', sub: 'Titik tengah' },
+                { id: 'ngon', label: 'N-Gon', sub: '1 Face rata' },
+              ];
+              return (
+                <div className="border-t border-white/10 pt-2.5 space-y-2 pb-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                      <Grid3x3 className="w-3.5 h-3.5" />
+                      <span>Fill Holes (Tutup Lubang)</span>
+                    </span>
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-400/70" />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {methods.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          onUpdateLoopToolsSettings?.({ fillMethod: m.id });
+                          onFillHoles(m.id, loopToolsSettings.fillAllHoles);
+                        }}
+                        className="min-h-[42px] px-2 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-35 text-emerald-100 flex flex-col items-center justify-center transition-colors"
+                      >
+                        <span className="text-[11px] font-semibold leading-tight">{m.label}</span>
+                        <span className="text-[9px] text-emerald-200/75 leading-tight">{m.sub}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[10.5px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={loopToolsSettings.fillAllHoles}
+                      onChange={(e) =>
+                        onUpdateLoopToolsSettings?.({ fillAllHoles: e.target.checked })
+                      }
+                      className="accent-emerald-400 rounded"
+                    />
+                    Isi semua lubang terbuka otomatis jika tidak ada edge terpilih
+                  </label>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

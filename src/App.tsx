@@ -170,6 +170,14 @@ import {
   remapSelectionAfterMerge,
   remapVertexGroupsAfterMerge,
 } from './engine/snapMerge';
+import {
+  applyLoopToolsOperation,
+  DEFAULT_LOOP_TOOLS_SETTINGS,
+  FillHoleMethod,
+  fillHolesInMesh,
+  LoopToolsAction,
+  LoopToolsSettings,
+} from './engine/loopTools';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
@@ -911,6 +919,9 @@ export default function App() {
     }
     return { ...DEFAULT_AUTO_MERGE_SETTINGS };
   });
+  const [loopToolsSettings, setLoopToolsSettings] = useState<LoopToolsSettings>(
+    DEFAULT_LOOP_TOOLS_SETTINGS
+  );
   const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
     segments: 2,
     twist: 0,
@@ -2659,6 +2670,94 @@ export default function App() {
     pushHistory,
     showToast,
   ]);
+
+  const handleRunLoopTool = useCallback(
+    (action: LoopToolsAction) => {
+      if (
+        !activeObjectId ||
+        (selectionMode !== 'vertex' && selectionMode !== 'edge' && selectionMode !== 'face')
+      ) {
+        showToast('Masuk Edit Mode (Vertex/Edge/Face) terlebih dahulu');
+        return;
+      }
+      const targetObj = objects.find((o) => o.id === activeObjectId);
+      if (!targetObj || isEmptyObject(targetObj)) {
+        showToast('Pilih objek mesh aktif');
+        return;
+      }
+      const res = applyLoopToolsOperation(
+        targetObj.mesh,
+        action,
+        selectionMode,
+        selectedVerts,
+        selectedEdges,
+        selectedFaces,
+        loopToolsSettings
+      );
+      if ('error' in res) {
+        showToast(res.error);
+        return;
+      }
+      const protectedMesh = protectLockedVertexPositions(
+        res.mesh,
+        targetObj.mesh,
+        targetObj.vertexGroups,
+        targetObj.activeVertexGroupCollectionId,
+        targetObj.vertexGroupCollections
+      );
+      const nextObjects = objects.map((o) =>
+        o.id === targetObj.id ? { ...o, mesh: protectedMesh } : o
+      );
+      if (res.createdFaceIds && res.createdFaceIds.length > 0 && selectionMode === 'face') {
+        setSelectedFaces(res.createdFaceIds);
+      }
+      pushHistory(nextObjects);
+      showToast(res.summary);
+    },
+    [
+      activeObjectId,
+      selectionMode,
+      objects,
+      selectedVerts,
+      selectedEdges,
+      selectedFaces,
+      loopToolsSettings,
+      pushHistory,
+      showToast,
+    ]
+  );
+
+  const handleFillHoles = useCallback(
+    (method: FillHoleMethod, allHolesIfEmpty: boolean) => {
+      if (
+        !activeObjectId ||
+        (selectionMode !== 'vertex' && selectionMode !== 'edge' && selectionMode !== 'face')
+      ) {
+        showToast('Masuk Edit Mode (Vertex/Edge/Face) terlebih dahulu');
+        return;
+      }
+      const targetObj = objects.find((o) => o.id === activeObjectId);
+      if (!targetObj || isEmptyObject(targetObj)) {
+        showToast('Pilih objek mesh aktif');
+        return;
+      }
+      const edgeScope = selectionMode === 'edge' ? selectedEdges : [];
+      const res = fillHolesInMesh(targetObj.mesh, method, edgeScope, allHolesIfEmpty);
+      if ('error' in res) {
+        showToast(res.error);
+        return;
+      }
+      const nextObjects = objects.map((o) =>
+        o.id === targetObj.id ? { ...o, mesh: res.mesh } : o
+      );
+      if (res.createdFaceIds && res.createdFaceIds.length > 0) {
+        setSelectedFaces(res.createdFaceIds);
+      }
+      pushHistory(nextObjects);
+      showToast(res.summary);
+    },
+    [activeObjectId, selectionMode, objects, selectedEdges, pushHistory, showToast]
+  );
 
   const handleCycleShading = useCallback(() => {
     setShadingMode((prev) => {
@@ -8137,6 +8236,12 @@ export default function App() {
         onFlipActiveObject={handleFlipActiveObject}
         onDuplicateActiveObject={handleDuplicateActiveObject}
         onDuplicateComponents={handleDuplicateComponents}
+        loopToolsSettings={loopToolsSettings}
+        onUpdateLoopToolsSettings={(patch) =>
+          setLoopToolsSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onRunLoopTool={handleRunLoopTool}
+        onFillHoles={handleFillHoles}
         onCreateVertexGroup={(name, parentGroupId, collectionId) => {
           if (!activeObject) return;
           const cols = activeObject.vertexGroupCollections ?? [];
