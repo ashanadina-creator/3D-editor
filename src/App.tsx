@@ -4855,22 +4855,34 @@ export default function App() {
     showToast(`"${emptyObj.name}" ditambahkan`);
   }, [objects, pushHistory, showToast]);
 
-  const handleAutoUnwrap = useCallback(() => {
+  const handleAutoUnwrap = useCallback((options?: { strictSeamOnly?: boolean }) => {
     if (!activeObject) return;
     const seamEdgeKeys = getSeamEdgeKeys(activeObject.edgeGroups);
+    const strictSeamOnly = Boolean(options?.strictSeamOnly);
     const { mesh: unwrapped, islandCount } = autoUnwrapMesh(activeObject.mesh, {
       seamEdgeKeys,
+      strictSeamOnly,
     });
     const next = objects.map((o) =>
       o.id === activeObject.id ? { ...o, mesh: unwrapped } : o
     );
     pushHistory(next);
     showToast(
-      seamEdgeKeys.size > 0
-        ? `UV Wrap (Seam) selesai — ${islandCount} island (${seamEdgeKeys.size} seam)`
-        : `Auto UV Unwrap selesai (${islandCount} UV island)`
+      strictSeamOnly
+        ? `UV Wrap (Seam Ketat) selesai — ${islandCount} island (${seamEdgeKeys.size} seam)`
+        : seamEdgeKeys.size > 0
+          ? `UV Wrap (Seam) selesai — ${islandCount} island (${seamEdgeKeys.size} seam)`
+          : `Auto UV Unwrap selesai (${islandCount} UV island)`
     );
   }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleUpdateObjectMesh = useCallback((objectId: string, nextMesh: MeshData, toastMessage?: string) => {
+    const next = objects.map((o) =>
+      o.id === objectId ? { ...o, mesh: nextMesh } : o
+    );
+    pushHistory(next);
+    if (toastMessage) showToast(toastMessage);
+  }, [objects, pushHistory, showToast]);
 
   useEffect(() => {
     const requestUnwrap = (event: Event) => {
@@ -8350,6 +8362,11 @@ export default function App() {
               setPaintSettings((prev) => ({ ...prev, ...patch }))
             }
             onAutoUnwrap={handleAutoUnwrap}
+            onUpdateObjectMesh={handleUpdateObjectMesh}
+            onUndoMesh={handleUndo}
+            onRedoMesh={handleRedo}
+            canUndoMesh={historyIndex > 0}
+            canRedoMesh={historyIndex < history.length - 1}
             onCommitTexture={handleCommitTexture}
             onSyncImageBlockData={handleSyncImageBlockData}
             onCreateImageDatablockForObject={handleCreateImageDatablockForObject}

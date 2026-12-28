@@ -37,11 +37,25 @@ import {
   Unlock,
   Upload,
   X,
+  BoxSelect,
+  FlipVertical2,
+  LayoutGrid,
+  RotateCw,
+  Scissors,
+  Waves,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { MaterialNode, PaintSettings, SceneObject } from '../engine/types';
-import { hasValidUVs } from '../engine/uvUnwrap';
+import { MaterialNode, MeshData, PaintSettings, SceneObject } from '../engine/types';
+import { getSeamEdgeKeys } from '../engine/edgeGroups';
+import {
+  extractUvIslands,
+  hasValidUVs,
+  relaxUvMesh,
+  repackUvMesh,
+  transformUvFaces,
+} from '../engine/uvUnwrap';
+import { UvEditOverlay, UvSelectMode } from './UvEditOverlay';
 import { useImageDataBlocks } from '../engine/dataBlocks';
 import {
   FRENCH_CURVE_VARIANTS,
@@ -88,7 +102,12 @@ interface PaintPanelProps {
   objects: SceneObject[];
   paintSettings: PaintSettings;
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
-  onAutoUnwrap: () => void;
+  onAutoUnwrap: (options?: { strictSeamOnly?: boolean }) => void;
+  onUpdateObjectMesh?: (objectId: string, nextMesh: MeshData, toastMessage?: string) => void;
+  onUndoMesh?: () => void;
+  onRedoMesh?: () => void;
+  canUndoMesh?: boolean;
+  canRedoMesh?: boolean;
   onCommitTexture: (objectId: string, dataUrl: string, imageBlockId?: string) => void;
   onSyncImageBlockData?: (imageBlockId: string, dataUrl: string) => void;
   onCreateImageDatablockForObject?: (objectId: string, block: { id: string; name: string; dataUrl: string }) => void;
@@ -139,6 +158,11 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   paintSettings,
   onUpdatePaintSettings,
   onAutoUnwrap,
+  onUpdateObjectMesh,
+  onUndoMesh,
+  onRedoMesh,
+  canUndoMesh,
+  canRedoMesh,
   onCommitTexture,
   onSyncImageBlockData,
   onCreateImageDatablockForObject,
@@ -146,6 +170,20 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   onDownloadTexture,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'paint' | 'uv'>('paint');
+  const [uvSelectMode, setUvSelectMode] = useState<UvSelectMode>('island');
+  const [uvSelectedFaceIds, setUvSelectedFaceIds] = useState<Set<number>>(() => new Set());
+  const [uvSelectedVertexKeys, setUvSelectedVertexKeys] = useState<Set<string>>(() => new Set());
+  const [uvRelaxMode, setUvRelaxMode] = useState<'preserve' | 'laplacian'>('preserve');
+  const [uvRelaxStrength, setUvRelaxStrength] = useState(0.65);
+  const [uvRelaxIterations, setUvRelaxIterations] = useState(28);
+  const [uvRelaxPinBoundary, setUvRelaxPinBoundary] = useState(false);
+  const [uvRepackPadding, setUvRepackPadding] = useState(0.02);
+  const [uvRepackNormalize, setUvRepackNormalize] = useState(true);
+  const [uvRepackRotate, setUvRepackRotate] = useState(true);
+  const [uvStrictSeamOnly, setUvStrictSeamOnly] = useState(false);
+  const [uvPopover, setUvPopover] = useState<'relax' | 'repack' | 'unwrap' | null>(null);
+  const uvStageRef = useRef<HTMLDivElement | null>(null);
   const [openTabs, setOpenTabs] = useState<Array<{ id: string; name: string; layers: PaintLayer[]; selectedLayerId: string }>>([]);
   const [paintSwatches, setPaintSwatches] = useState<string[]>(PAINT_SWATCHES);
   const [selectedSwatchIndex, setSelectedSwatchIndex] = useState<number>(() => {
@@ -1237,7 +1275,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    if (!activeObject || !paintSettings.showUvOverlay || !uvReady) return;
+    if (!activeObject || editorMode === 'uv' || !paintSettings.showUvOverlay || !uvReady) return;
 
     const w = canvas.width;
     const h = canvas.height;
@@ -1258,11 +1296,54 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
       ctx.fill();
       ctx.stroke();
     }
-  }, [activeObject, paintSettings.showUvOverlay, uvReady, editorOpen]);
+  }, [activeObject, paintSettings.showUvOverlay, uvReady, editorOpen, editorMode]);
+
+  useEffect(() => {
+    setUvSelectedFaceIds(new Set());
+    setUvSelectedVertexKeys(new Set());
+  }, [activeObject?.id]);
 
   if (!activeObject) {
     return <p className="text-xs text-slate-400">Pilih objek terlebih dahulu.</p>;
   }
+
+  const uvSeamEdgeKeys = getSeamEdgeKeys(activeObject.edgeGroups);
+  const uvIslandCount = uvReady ? extractUvIslands(activeObject.mesh).length : 0;
+
+  const commitUvMesh = (nextMesh: MeshData, toastMessage?: string) => {
+    if (!onUpdateObjectMesh) return;
+    onUpdateObjectMesh(activeObject.id, nextMesh, toastMessage);
+  };
+
+  const handleRelaxUv = () => {
+    if (!uvReady) return;
+    const selected = uvSelectMode !== 'vertex' && uvSelectedFaceIds.size > 0 ? uvSelectedFaceIds : undefined;
+    const { mesh: relaxed, islandCount } = relaxUvMesh(activeObject.mesh, {
+      mode: uvRelaxMode,
+      iterations: uvRelaxIterations,
+      strength: uvRelaxStrength,
+      pinBoundary: uvRelaxPinBoundary,
+      selectedFaceIds: selected,
+    });
+    commitUvMesh(relaxed, `Relax UV selesai (${islandCount} island)`);
+  };
+
+  const handleRepackUv = () => {
+    if (!uvReady) return;
+    const { mesh: packed, islandCount } = repackUvMesh(activeObject.mesh, {
+      padding: uvRepackPadding,
+      normalizeTexelDensity: uvRepackNormalize,
+      allowRotate: uvRepackRotate,
+    });
+    commitUvMesh(packed, `Repack UV selesai (${islandCount} island)`);
+  };
+
+  const handleQuickUvTransform = (action: 'rotate90' | 'rotateNeg90' | 'flipU' | 'flipV' | 'center') => {
+    if (!uvReady) return;
+    const selected = uvSelectMode !== 'vertex' && uvSelectedFaceIds.size > 0 ? uvSelectedFaceIds : undefined;
+    const next = transformUvFaces(activeObject.mesh, action, selected);
+    commitUvMesh(next);
+  };
 
   const getCachedCtx = (
     canvas: HTMLCanvasElement | null,
@@ -1276,14 +1357,16 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const getPaintRect = () => {
-    const canvas = paintCanvasRef.current;
-    if (!canvas) return null;
+    const el = paintCanvasRef.current ?? uvStageRef.current;
+    if (!el) return null;
+    const canvasW = el instanceof HTMLCanvasElement ? el.width : 1024;
+    const canvasH = el instanceof HTMLCanvasElement ? el.height : 1024;
     const cached = canvasRectRef.current;
-    if (cached && cached.canvasW === canvas.width && cached.canvasH === canvas.height && cached.width > 0 && cached.height > 0) {
+    if (cached && cached.canvasW === canvasW && cached.canvasH === canvasH && cached.width > 0 && cached.height > 0) {
       return cached;
     }
-    const r = canvas.getBoundingClientRect();
-    const next = { left: r.left, top: r.top, width: r.width || 1, height: r.height || 1, canvasW: canvas.width, canvasH: canvas.height };
+    const r = el.getBoundingClientRect();
+    const next = { left: r.left, top: r.top, width: r.width || 1, height: r.height || 1, canvasW, canvasH };
     canvasRectRef.current = next;
     return next;
   };
@@ -3539,6 +3622,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
     if ((e.target as HTMLElement | null)?.closest?.('[data-ruler-ui="true"]')) return;
+    const isUvUiTarget = Boolean((e.target as HTMLElement | null)?.closest?.('[data-uv-edit-ui="true"]'));
     if (e.pointerType === 'touch') {
       touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchPointsRef.current.size >= 2) {
@@ -3564,6 +3648,15 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         drawingRef.current.active = false;
         e.preventDefault();
         e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (editorMode === 'uv') {
+        if (isUvUiTarget) return;
+        e.preventDefault();
+        e.stopPropagation();
+        canvasRectRef.current = null;
+        panRef.current = { active: true, pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
@@ -3826,32 +3919,89 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
 
       {editorOpen && (
         <div className="fixed inset-0 z-[100] w-screen h-[100dvh] bg-[#090b10] text-slate-100 flex flex-col overflow-hidden">
-          <header className="h-14 sm:h-16 shrink-0 px-3 sm:px-5 border-b border-white/10 bg-[#11151d] flex items-center justify-between gap-3">
+          <header className="h-14 sm:h-16 shrink-0 px-3 sm:px-5 border-b border-white/10 bg-[#11151d] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-300 flex items-center justify-center"><Grid className="w-4 h-4" /></div>
-              <div className="min-w-0">
+              <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${editorMode === 'uv' ? 'bg-amber-500/15 text-amber-300' : 'bg-sky-500/15 text-sky-300'}`}>
+                {editorMode === 'uv' ? <LayoutGrid className="w-4 h-4" /> : <Grid className="w-4 h-4" />}
+              </div>
+              <div className="min-w-0 hidden sm:block">
                 <p className="text-sm font-bold leading-tight">UV Image Editor</p>
-                <p className="text-[10px] sm:text-xs text-slate-400 truncate">{activeObject.name}</p>
+                <p className="text-[10px] sm:text-xs text-slate-400 truncate">
+                  {activeObject.name}
+                  {editorMode === 'uv' && uvReady ? ` · ${uvIslandCount} island` : ''}
+                </p>
+              </div>
+              <div className="flex items-center p-0.5 rounded-lg bg-white/5 border border-white/10 shrink-0" role="tablist" aria-label="Mode UV Editor">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === 'paint'}
+                  onClick={() => {
+                    setEditorMode('paint');
+                    setUvPopover(null);
+                  }}
+                  className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    editorMode === 'paint'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Brush className="w-3.5 h-3.5" />
+                  <span>Paint</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === 'uv'}
+                  onClick={() => {
+                    flushPendingLayerSave();
+                    cancelBufferedStroke();
+                    setToolSettingsOpen(false);
+                    setRulerSettingsOpen(false);
+                    setUvPopover(null);
+                    setEditorMode('uv');
+                  }}
+                  className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    editorMode === 'uv'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Edit UV</span>
+                </button>
               </div>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <div className="flex items-center gap-1">
-                <button type="button" onClick={() => applyPaintHistory('undo')} disabled={!historyState.canUndo}
-                  title="Undo Paint (Ctrl+Z)" aria-label="Undo Paint"
-                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed">
+                <button
+                  type="button"
+                  onClick={() => (editorMode === 'uv' ? onUndoMesh?.() : applyPaintHistory('undo'))}
+                  disabled={editorMode === 'uv' ? !canUndoMesh : !historyState.canUndo}
+                  title={editorMode === 'uv' ? 'Undo UV (Ctrl+Z)' : 'Undo Paint (Ctrl+Z)'}
+                  aria-label={editorMode === 'uv' ? 'Undo UV' : 'Undo Paint'}
+                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
+                >
                   <Undo2 className="w-4 h-4" />
                 </button>
-                <button type="button" onClick={() => applyPaintHistory('redo')} disabled={!historyState.canRedo}
-                  title="Redo Paint (Ctrl+Y)" aria-label="Redo Paint"
-                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed">
+                <button
+                  type="button"
+                  onClick={() => (editorMode === 'uv' ? onRedoMesh?.() : applyPaintHistory('redo'))}
+                  disabled={editorMode === 'uv' ? !canRedoMesh : !historyState.canRedo}
+                  title={editorMode === 'uv' ? 'Redo UV (Ctrl+Y)' : 'Redo Paint (Ctrl+Y)'}
+                  aria-label={editorMode === 'uv' ? 'Redo UV' : 'Redo Paint'}
+                  className="w-9 h-9 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
+                >
                   <Redo2 className="w-4 h-4" />
                 </button>
               </div>
-              <button type="button" onClick={() => onUpdatePaintSettings({ showUvOverlay: !paintSettings.showUvOverlay })}
-                title="Tampilkan UV wireframe" aria-pressed={paintSettings.showUvOverlay}
-                className={`h-9 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 ${paintSettings.showUvOverlay ? 'bg-sky-500/15 border-sky-400/50 text-sky-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
-                <Grid className="w-4 h-4" /><span className="hidden sm:inline">UV Lines</span>
-              </button>
+              {editorMode === 'paint' && (
+                <button type="button" onClick={() => onUpdatePaintSettings({ showUvOverlay: !paintSettings.showUvOverlay })}
+                  title="Tampilkan UV wireframe" aria-pressed={paintSettings.showUvOverlay}
+                  className={`h-9 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 ${paintSettings.showUvOverlay ? 'bg-sky-500/15 border-sky-400/50 text-sky-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
+                  <Grid className="w-4 h-4" /><span className="hidden sm:inline">UV Lines</span>
+                </button>
+              )}
               <button type="button" onClick={() => {
                   flushPendingLayerSave();
                   const activeBlock = selectedImageBlockId ? imageBlocks.find(b => b.id === selectedImageBlockId) : undefined;
@@ -3938,23 +4088,42 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               backgroundColor: '#090b10',
             }}>
             <div className="absolute inset-0 flex items-center justify-center overflow-visible pointer-events-none">
-              {selectedLayer ? <div
-                className="relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] overflow-hidden bg-transparent pointer-events-auto"
+              {(selectedLayer || editorMode === 'uv') ? <div
+                ref={uvStageRef}
+                className={`relative w-[min(100%,calc(100dvh-190px))] aspect-square rounded-sm shadow-[0_20px_100px_rgba(0,0,0,0.55)] ${editorMode === 'uv' ? 'overflow-visible bg-[#101622]' : 'overflow-hidden bg-transparent'} pointer-events-auto`}
                 style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center center' }}>
-                <canvas ref={layersBelowRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-0 w-full h-full" />
+                <canvas ref={layersBelowRef} width={1024} height={1024} className={`pointer-events-none absolute inset-0 z-0 w-full h-full ${editorMode === 'uv' && !selectedLayer ? 'opacity-0' : ''}`} />
                 <canvas ref={paintCanvasRef} width={1024} height={1024}
-                  style={{ opacity: selectedLayer?.opacity ?? 1, touchAction: 'none' }}
-                  onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove}
-                  onPointerUp={handleCanvasPointerUp} onPointerCancel={handleCanvasPointerUp}
-                  className="relative z-10 w-full h-full block cursor-crosshair" />
-                <canvas ref={layersAboveRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-20 w-full h-full" />
+                  style={{ opacity: selectedLayer ? (editorMode === 'uv' ? (selectedLayer.opacity ?? 1) * 0.85 : (selectedLayer.opacity ?? 1)) : 0, touchAction: 'none' }}
+                  onPointerDown={editorMode === 'paint' ? handleCanvasPointerDown : undefined}
+                  onPointerMove={editorMode === 'paint' ? handleCanvasPointerMove : undefined}
+                  onPointerUp={editorMode === 'paint' ? handleCanvasPointerUp : undefined}
+                  onPointerCancel={editorMode === 'paint' ? handleCanvasPointerUp : undefined}
+                  className={`relative z-10 w-full h-full block ${editorMode === 'paint' ? 'cursor-crosshair' : 'pointer-events-none'}`} />
+                <canvas ref={layersAboveRef} width={1024} height={1024} className={`pointer-events-none absolute inset-0 z-20 w-full h-full ${editorMode === 'uv' && !selectedLayer ? 'opacity-0' : ''}`} />
                 <canvas ref={strokePreviewRef} width={1024} height={1024}
-                  style={{ opacity: selectedLayer?.opacity ?? 1 }}
+                  style={{ opacity: editorMode === 'paint' ? (selectedLayer?.opacity ?? 1) : 0 }}
                   className="pointer-events-none absolute inset-0 z-30 w-full h-full" />
-                <canvas ref={shapePreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-[35] w-full h-full" />
-                {selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                <canvas ref={shapePreviewRef} width={1024} height={1024} className={`pointer-events-none absolute inset-0 z-[35] w-full h-full ${editorMode === 'uv' ? 'opacity-0' : ''}`} />
+                {editorMode === 'paint' && selection.length > 1 && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-40 w-full h-full"><polygon points={selection.map(p=>p.x+','+p.y).join(' ')} fill="rgba(56,189,248,0.12)" stroke="#38bdf8" strokeWidth="3" strokeDasharray="10 7" /></svg>}
+                {editorMode === 'uv' && (
+                  <UvEditOverlay
+                    mesh={activeObject.mesh}
+                    seamEdgeKeys={uvSeamEdgeKeys}
+                    selectMode={uvSelectMode}
+                    selectedFaceIds={uvSelectedFaceIds}
+                    selectedVertexKeys={uvSelectedVertexKeys}
+                    onSelectFaces={setUvSelectedFaceIds}
+                    onSelectVertices={setUvSelectedVertexKeys}
+                    onCommitMesh={(nextMesh) => commitUvMesh(nextMesh)}
+                    onAutoUnwrap={() => onAutoUnwrap({ strictSeamOnly: uvStrictSeamOnly })}
+                    hasValidUvs={uvReady}
+                    viewScale={view.scale}
+                    clientToCanvas={clientToCanvas}
+                  />
+                )}
                 {activeTool === 'line' && lineDraft && <div className="absolute left-3 bottom-16 z-[79] max-w-[min(75%,320px)] rounded-lg border border-sky-400/30 bg-[#11151d]/95 px-3 py-2 text-[11px] text-sky-100 shadow-xl pointer-events-none">{lineDraft.stage===1?'Line: ketuk titik kedua':lineDraft.stage===2?'Line: ketuk lalu seret titik ketiga untuk melengkungkan':'Line: ketuk titik keempat untuk konfirmasi'}</div>}
-                {activeTool === 'shape' && pendingShape && (() => {
+                {editorMode === 'paint' && activeTool === 'shape' && pendingShape && (() => {
                   const linear = isLinearShape(shapeType);
                   const left = Math.min(pendingShape.start.x, pendingShape.end.x);
                   const right = Math.max(pendingShape.start.x, pendingShape.end.x);
@@ -4022,7 +4191,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                 </svg>}
                 {activeTool === 'warp' && <canvas ref={warpPreviewRef} width={1024} height={1024} className="pointer-events-none absolute inset-0 z-50 w-full h-full" />}
                 {activeTool === 'warp' && <svg viewBox="0 0 1024 1024" className="pointer-events-none absolute inset-0 z-50 w-full h-full">{Array.from({length:5},(_,y)=><polyline key={'h'+y} points={warpPoints.slice(y*5,y*5+5).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{Array.from({length:5},(_,x)=><polyline key={'v'+x} points={Array.from({length:5},(_,y)=>warpPoints[y*5+x]).map(p=>p.x+','+p.y).join(' ')} fill="none" stroke="#38bdf8" strokeWidth="3"/>)}{warpPoints.map((p,i)=><circle key={i} cx={p.x} cy={p.y} r="13" fill="#f59e0b" stroke="#fff" strokeWidth="3"/>)}</svg>}
-                {rulersVisible && rulers.some(r => r.enabled) && (() => {
+                {editorMode === 'paint' && rulersVisible && rulers.some(r => r.enabled) && (() => {
                   const orderedRulers = [
                     ...rulers.filter(r => r.enabled && r.id !== activeRulerId),
                     ...rulers.filter(r => r.enabled && r.id === activeRulerId),
@@ -4366,8 +4535,8 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   );
                 })()}
                 <canvas ref={uvOverlayRef} width={1024} height={1024}
-                  className="pointer-events-none absolute inset-0 z-[60] w-full h-full" />
-                {!uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                  className={`pointer-events-none absolute inset-0 z-[60] w-full h-full ${editorMode === 'uv' ? 'hidden' : ''}`} />
+                {editorMode === 'paint' && !uvReady && <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                   <span className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-xs text-slate-300">UV belum tersedia — gunakan Auto Unwrap</span>
                 </div>}
               </div> : <div className="pointer-events-auto flex flex-col items-center justify-center gap-3 px-6 text-center">
@@ -4378,7 +4547,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   className="min-h-11 px-4 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold">Add Image to Data Block</button>
               </div>}
             </div>
-            {activeTool === 'shape' && pendingShape && (() => {
+            {editorMode === 'paint' && activeTool === 'shape' && pendingShape && (() => {
               const w = Math.round(Math.abs(pendingShape.end.x - pendingShape.start.x));
               const h = Math.round(Math.abs(pendingShape.end.y - pendingShape.start.y));
               const rot = Math.round(pendingShape.rotation);
@@ -4450,7 +4619,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
             </button>
 
-            {rulersVisible && activeRuler && (
+            {editorMode === 'paint' && rulersVisible && activeRuler && (
               <div
                 data-ruler-ui="true"
                 onPointerDown={e => e.stopPropagation()}
@@ -4793,7 +4962,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
             </div>
           </div>
 
-          {toolSettingsOpen && <div className="absolute inset-x-0 bottom-[76px] z-30 max-h-[50dvh] overflow-y-auto overscroll-contain border-t border-white/15 bg-[#0c1017]/[0.98] shadow-[0_-12px_32px_rgba(0,0,0,0.45)]">
+          {editorMode === 'paint' && toolSettingsOpen && <div className="absolute inset-x-0 bottom-[76px] z-30 max-h-[50dvh] overflow-y-auto overscroll-contain border-t border-white/15 bg-[#0c1017]/[0.98] shadow-[0_-12px_32px_rgba(0,0,0,0.45)]">
             <div className="min-h-[76px] rounded-xl border border-white/10 bg-[#0c1017] p-3">
                           {(activeTool === 'brush' || activeTool === 'eraser') && (
                             <div className="space-y-2.5">
@@ -5467,7 +5636,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                           {activeTool === 'reset' && <p className="text-xs text-slate-300">Reset menghapus texture gambar objek aktif dan kembali menggunakan warna dasar objek.</p>}
                         </div>
           </div>}
-          {selectionModePickerOpen && (
+          {editorMode === 'paint' && selectionModePickerOpen && (
             <div className="absolute left-3 right-3 sm:left-5 sm:right-auto sm:min-w-[280px] bottom-[72px] z-50 rounded-xl border border-white/15 bg-[#0f141d]/[0.98] p-3 shadow-[0_-12px_32px_rgba(0,0,0,0.55)] space-y-2">
               <div className="text-xs font-bold text-slate-200">Select Tool</div>
               <div className="grid grid-cols-2 gap-2">
@@ -5476,7 +5645,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               </div>
             </div>
           )}
-          {smearPickerOpen && (
+          {editorMode === 'paint' && smearPickerOpen && (
             <div className="absolute left-3 right-3 sm:left-5 sm:right-auto sm:min-w-[320px] bottom-[72px] z-40 rounded-xl border border-white/15 bg-[#0f141d]/[0.98] p-3 shadow-[0_-12px_32px_rgba(0,0,0,0.55)] space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -5539,106 +5708,405 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
               </div>
             </div>
           )}
-          <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
-              {([
-                { id: 'move', label: 'Pilih', icon: <MousePointer2 className="w-4 h-4" /> },
-                { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
-                { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
-                { id: 'picker', label: 'Picker', icon: <Pipette className="w-4 h-4" /> },
-                { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
-                { id: 'select', label: selectionMode === 'polygon' ? 'Polygon Select' : 'Freehand Select', icon: <Lasso className="w-4 h-4" />, isSelectGroup: true },
-                {
-                  id: smearGroupTool,
-                  label: smearGroupTool === 'blur' ? 'Blur' : 'Smear',
-                  icon: smearGroupTool === 'blur' ? <Droplet className="w-4 h-4" /> : <Fingerprint className="w-4 h-4" />,
-                  isSmearGroup: true,
-                },
-                { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
-                { id: 'line', label: 'Line', icon: <PenLine className="w-4 h-4" /> },
-                { id: 'ruler', label: 'Ruler', icon: <Ruler className="w-4 h-4" /> },
-                { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
-                { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
-                { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
-                { id: 'edit', label: 'Edit', icon: <Copy className="w-4 h-4" /> },
-                { id: 'info', label: 'Info', icon: <Info className="w-4 h-4" /> },
-                { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
-                { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
-              ] as { id: typeof activeTool; label: string; icon: React.ReactNode; isSmearGroup?: boolean; isSelectGroup?: boolean }[]).map((tool) => {
-                const isActive = tool.id === 'ruler'
-                  ? rulersVisible
-                  : tool.isSmearGroup
-                    ? activeTool === 'smear' || activeTool === 'blur'
-                    : activeTool === tool.id;
-                return (
-                <button key={tool.isSmearGroup ? 'smear-group' : tool.id} type="button"
-                  title={tool.id === 'ruler' ? 'Tap untuk tampilkan/sembunyikan Ruler, tahan untuk pengaturan' : tool.isSmearGroup ? 'Tap untuk memakai, tahan untuk memilih Smear / Blur' : tool.isSelectGroup ? 'Tap untuk memakai, tahan untuk memilih jenis seleksi' : undefined}
-                  onPointerDown={() => {
-                    toolHoldTriggeredRef.current = false;
-                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
-                    toolHoldTimerRef.current = setTimeout(() => {
-                      toolHoldTriggeredRef.current = true;
-                      if (tool.id === 'ruler') {
-                        setRulersVisible(true);
-                        setRulerSettingsOpen(true);
-                      } else if (tool.isSmearGroup) {
-                        setToolSettingsOpen(false);
-                        setSmearPickerOpen(true);
-                      } else if (tool.isSelectGroup) {
-                        setToolSettingsOpen(false);
-                        setSmearPickerOpen(false);
-                        setSelectionModePickerOpen(true);
-                      } else {
-                        setSmearPickerOpen(false);
-                        setActiveTool(tool.id);
-                        setToolSettingsOpen(tool.id !== 'line');
-                      }
-                    }, 400);
-                  }}
-                  onPointerUp={() => {
-                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
-                    toolHoldTimerRef.current = null;
-                  }}
-                  onPointerLeave={() => {
-                    if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
-                    toolHoldTimerRef.current = null;
-                  }}
-                  onContextMenu={event => event.preventDefault()}
+          {editorMode === 'uv' && uvPopover && (
+            <div className="shrink-0 bg-[#141a24] border-t border-white/10 px-3 sm:px-5 py-2.5 text-xs text-slate-200">
+              {uvPopover === 'relax' && (
+                <div className="max-w-2xl mx-auto space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-200 flex items-center gap-1.5">
+                      <Waves className="w-3.5 h-3.5" /> Pengaturan Relax UV
+                    </span>
+                    <button type="button" onClick={() => setUvPopover(null)} className="w-7 h-7 rounded-md bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-400">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setUvRelaxMode('preserve')}
+                      className={`h-8 rounded-lg border text-[11px] font-semibold ${uvRelaxMode === 'preserve' ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-white/5 text-slate-300 border-white/10'}`}
+                    >
+                      Jaga Proporsi 3D
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUvRelaxMode('laplacian')}
+                      className={`h-8 rounded-lg border text-[11px] font-semibold ${uvRelaxMode === 'laplacian' ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-white/5 text-slate-300 border-white/10'}`}
+                    >
+                      Smooth (Laplacian)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-center gap-2.5">
+                      <span className="w-16 shrink-0 text-slate-400">Strength</span>
+                      <input type="range" min={0.1} max={1} step={0.05} value={uvRelaxStrength} onChange={(e) => setUvRelaxStrength(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{Math.round(uvRelaxStrength * 100)}%</span>
+                    </label>
+                    <label className="flex items-center gap-2.5">
+                      <span className="w-16 shrink-0 text-slate-400">Iterasi</span>
+                      <input type="range" min={4} max={80} step={2} value={uvRelaxIterations} onChange={(e) => setUvRelaxIterations(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                      <span className="w-10 text-right font-mono-num">{uvRelaxIterations}</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input type="checkbox" checked={uvRelaxPinBoundary} onChange={(e) => setUvRelaxPinBoundary(e.target.checked)} className="h-4 w-4 accent-amber-400" />
+                      <span className="text-slate-300">Kunci pinggiran (Pin Boundary)</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!uvReady}
+                      onClick={handleRelaxUv}
+                      className="h-8 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold"
+                    >
+                      Terapkan Relax
+                    </button>
+                  </div>
+                </div>
+              )}
+              {uvPopover === 'repack' && (
+                <div className="max-w-2xl mx-auto space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                      <LayoutGrid className="w-3.5 h-3.5" /> Pengaturan Repack UV
+                    </span>
+                    <button type="button" onClick={() => setUvPopover(null)} className="w-7 h-7 rounded-md bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-400">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2.5">
+                    <span className="w-20 shrink-0 text-slate-400">Padding</span>
+                    <input type="range" min={0} max={0.1} step={0.005} value={uvRepackPadding} onChange={(e) => setUvRepackPadding(Number(e.target.value))} className="touch-slider flex-1 min-w-0" />
+                    <span className="w-12 text-right font-mono-num">{(uvRepackPadding * 100).toFixed(1)}%</span>
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input type="checkbox" checked={uvRepackNormalize} onChange={(e) => setUvRepackNormalize(e.target.checked)} className="h-4 w-4 accent-sky-400" />
+                        <span className="text-slate-300">Samakan densitas texel</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input type="checkbox" checked={uvRepackRotate} onChange={(e) => setUvRepackRotate(e.target.checked)} className="h-4 w-4 accent-sky-400" />
+                        <span className="text-slate-300">Auto rotasi island</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!uvReady}
+                      onClick={handleRepackUv}
+                      className="h-8 px-3.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950 font-bold"
+                    >
+                      Repack Sekarang
+                    </button>
+                  </div>
+                </div>
+              )}
+              {uvPopover === 'unwrap' && (
+                <div className="max-w-2xl mx-auto space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                      <Scissors className="w-3.5 h-3.5" /> Opsi Auto Unwrap
+                    </span>
+                    <button type="button" onClick={() => setUvPopover(null)} className="w-7 h-7 rounded-md bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-400">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none rounded-lg bg-white/[0.03] border border-white/10 p-2.5">
+                    <input
+                      type="checkbox"
+                      checked={uvStrictSeamOnly}
+                      onChange={(e) => setUvStrictSeamOnly(e.target.checked)}
+                      className="h-4 w-4 mt-0.5 shrink-0 accent-emerald-400"
+                    />
+                    <span className="flex flex-col leading-snug">
+                      <span className="text-slate-100 font-semibold">Hanya potong di Seam (tanpa potongan lain)</span>
+                      <span className="text-[11px] text-slate-400">
+                        Semua edge selain Mark Seam dijaga tetap tersambung (welded). Jika mati, algoritma lama tetap dipakai.
+                      </span>
+                    </span>
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      {uvSeamEdgeKeys.size > 0
+                        ? `${uvSeamEdgeKeys.size} seam aktif terdeteksi`
+                        : 'Belum ada Mark Seam di Edge Group'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onAutoUnwrap({ strictSeamOnly: uvStrictSeamOnly })}
+                      className="h-8 px-3.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+                    >
+                      Unwrap Sekarang
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {editorMode === 'uv' ? (
+            <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))]">
+              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
+                {([
+                  { id: 'island', label: 'Island' },
+                  { id: 'face', label: 'Face' },
+                  { id: 'vertex', label: 'Vertex' },
+                ] as { id: UvSelectMode; label: string }[]).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setUvSelectMode(m.id);
+                      setUvSelectedFaceIds(new Set());
+                      setUvSelectedVertexKeys(new Set());
+                    }}
+                    aria-pressed={uvSelectMode === m.id}
+                    className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${
+                      uvSelectMode === m.id
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    <BoxSelect className="w-3.5 h-3.5" />
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+
+                <div className="h-6 w-px bg-white/10 shrink-0 mx-0.5" />
+
+                <button
+                  type="button"
+                  disabled={!uvReady}
                   onClick={() => {
-                    if (toolHoldTriggeredRef.current) {
-                      toolHoldTriggeredRef.current = false;
-                      return;
+                    if (uvSelectMode === 'vertex') {
+                      const next = new Set<string>();
+                      for (const isl of extractUvIslands(activeObject.mesh)) {
+                        for (const n of isl.nodes) next.add(`n:${isl.id}:${n.id}`);
+                      }
+                      setUvSelectedVertexKeys(next);
+                    } else {
+                      setUvSelectedFaceIds(new Set(activeObject.mesh.faces.map((f) => f.id)));
                     }
-                    if (tool.id === 'ruler') {
+                  }}
+                  className="h-10 shrink-0 px-2.5 rounded-lg text-xs font-semibold border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+                >
+                  Semua
+                </button>
+                <button
+                  type="button"
+                  disabled={uvSelectedFaceIds.size === 0 && uvSelectedVertexKeys.size === 0}
+                  onClick={() => {
+                    setUvSelectedFaceIds(new Set());
+                    setUvSelectedVertexKeys(new Set());
+                  }}
+                  className="h-10 shrink-0 px-2.5 rounded-lg text-xs font-semibold border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 disabled:opacity-40"
+                >
+                  Batal
+                </button>
+
+                <div className="h-6 w-px bg-white/10 shrink-0 mx-0.5" />
+
+                <div className="flex items-center shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/15 overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={!uvReady}
+                    onClick={handleRelaxUv}
+                    className="h-10 px-3 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-40 flex items-center gap-1.5"
+                  >
+                    <Waves className="w-4 h-4" />
+                    <span>Relax UV</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Pengaturan Relax UV"
+                    onClick={() => setUvPopover((v) => (v === 'relax' ? null : 'relax'))}
+                    className={`h-10 w-8 border-l border-amber-400/30 flex items-center justify-center ${
+                      uvPopover === 'relax' ? 'bg-amber-500 text-slate-950' : 'text-amber-200 hover:bg-amber-500/20'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center shrink-0 rounded-lg border border-sky-400/40 bg-sky-500/15 overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={!uvReady}
+                    onClick={handleRepackUv}
+                    className="h-10 px-3 text-xs font-semibold text-sky-100 hover:bg-sky-500/20 disabled:opacity-40 flex items-center gap-1.5"
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                    <span>Repack UV</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Pengaturan Repack UV"
+                    onClick={() => setUvPopover((v) => (v === 'repack' ? null : 'repack'))}
+                    className={`h-10 w-8 border-l border-sky-400/30 flex items-center justify-center ${
+                      uvPopover === 'repack' ? 'bg-sky-500 text-slate-950' : 'text-sky-200 hover:bg-sky-500/20'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center shrink-0 rounded-lg border border-emerald-400/40 bg-emerald-500/15 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => onAutoUnwrap({ strictSeamOnly: uvStrictSeamOnly })}
+                    className="h-10 px-3 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/20 flex items-center gap-1.5"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Auto Unwrap</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Opsi Auto Unwrap (Seam Ketat)"
+                    onClick={() => setUvPopover((v) => (v === 'unwrap' ? null : 'unwrap'))}
+                    className={`h-10 w-8 border-l border-emerald-400/30 flex items-center justify-center ${
+                      uvPopover === 'unwrap' ? 'bg-emerald-500 text-slate-950' : 'text-emerald-200 hover:bg-emerald-500/20'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setUvStrictSeamOnly((v) => !v)}
+                  aria-pressed={uvStrictSeamOnly}
+                  title="Jangan potong UV kecuali di bagian Mark Seam"
+                  className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold border flex items-center gap-1.5 ${
+                    uvStrictSeamOnly
+                      ? 'bg-rose-500/25 border-rose-400/60 text-rose-100'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Hanya di Seam</span>
+                </button>
+
+                <div className="h-6 w-px bg-white/10 shrink-0 mx-0.5" />
+
+                <button type="button" disabled={!uvReady} onClick={() => handleQuickUvTransform('rotateNeg90')} title="Putar -90°" className="h-10 shrink-0 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-200 flex items-center gap-1">
+                  <RotateCcw className="w-3.5 h-3.5" /><span>-90°</span>
+                </button>
+                <button type="button" disabled={!uvReady} onClick={() => handleQuickUvTransform('rotate90')} title="Putar +90°" className="h-10 shrink-0 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-200 flex items-center gap-1">
+                  <RotateCw className="w-3.5 h-3.5" /><span>+90°</span>
+                </button>
+                <button type="button" disabled={!uvReady} onClick={() => handleQuickUvTransform('flipU')} title="Balik Horizontal (U)" className="h-10 shrink-0 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-200 flex items-center gap-1">
+                  <FlipHorizontal2 className="w-3.5 h-3.5" /><span>Flip U</span>
+                </button>
+                <button type="button" disabled={!uvReady} onClick={() => handleQuickUvTransform('flipV')} title="Balik Vertikal (V)" className="h-10 shrink-0 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-200 flex items-center gap-1">
+                  <FlipVertical2 className="w-3.5 h-3.5" /><span>Flip V</span>
+                </button>
+                <button type="button" disabled={!uvReady} onClick={() => handleQuickUvTransform('center')} title="Tengahkan UV" className="h-10 shrink-0 px-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-200">
+                  Center
+                </button>
+              </div>
+            </footer>
+          ) : (
+            <footer className="shrink-0 bg-[#11151d] border-t border-white/10 px-3 sm:px-5 pt-2 pb-[max(10px,env(safe-area-inset-bottom))] space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap no-scrollbar pb-1 touch-pan-x">
+                {([
+                  { id: 'move', label: 'Pilih', icon: <MousePointer2 className="w-4 h-4" /> },
+                  { id: 'brush', label: 'Brush', icon: <Brush className="w-4 h-4" /> },
+                  { id: 'eraser', label: 'Eraser', icon: <Eraser className="w-4 h-4" /> },
+                  { id: 'picker', label: 'Picker', icon: <Pipette className="w-4 h-4" /> },
+                  { id: 'fill', label: 'Fill', icon: <PaintBucket className="w-4 h-4" /> },
+                  { id: 'select', label: selectionMode === 'polygon' ? 'Polygon Select' : 'Freehand Select', icon: <Lasso className="w-4 h-4" />, isSelectGroup: true },
+                  {
+                    id: smearGroupTool,
+                    label: smearGroupTool === 'blur' ? 'Blur' : 'Smear',
+                    icon: smearGroupTool === 'blur' ? <Droplet className="w-4 h-4" /> : <Fingerprint className="w-4 h-4" />,
+                    isSmearGroup: true,
+                  },
+                  { id: 'shape', label: 'Shape', icon: <Shapes className="w-4 h-4" /> },
+                  { id: 'line', label: 'Line', icon: <PenLine className="w-4 h-4" /> },
+                  { id: 'ruler', label: 'Ruler', icon: <Ruler className="w-4 h-4" /> },
+                  { id: 'warp', label: 'Warp', icon: <Move3d className="w-4 h-4" /> },
+                  { id: 'layers', label: 'Layers', icon: <Layers className="w-4 h-4" /> },
+                  { id: 'new', label: 'New Image', icon: <ImagePlus className="w-4 h-4" /> },
+                  { id: 'edit', label: 'Edit', icon: <Copy className="w-4 h-4" /> },
+                  { id: 'info', label: 'Info', icon: <Info className="w-4 h-4" /> },
+                  { id: 'unwrap', label: 'Auto Unwrap', icon: <Sparkles className="w-4 h-4" /> },
+                  { id: 'reset', label: 'Reset', icon: <RotateCcw className="w-4 h-4" /> },
+                ] as { id: typeof activeTool; label: string; icon: React.ReactNode; isSmearGroup?: boolean; isSelectGroup?: boolean }[]).map((tool) => {
+                  const isActive = tool.id === 'ruler'
+                    ? rulersVisible
+                    : tool.isSmearGroup
+                      ? activeTool === 'smear' || activeTool === 'blur'
+                      : activeTool === tool.id;
+                  return (
+                  <button key={tool.isSmearGroup ? 'smear-group' : tool.id} type="button"
+                    title={tool.id === 'ruler' ? 'Tap untuk tampilkan/sembunyikan Ruler, tahan untuk pengaturan' : tool.isSmearGroup ? 'Tap untuk memakai, tahan untuk memilih Smear / Blur' : tool.isSelectGroup ? 'Tap untuk memakai, tahan untuk memilih jenis seleksi' : undefined}
+                    onPointerDown={() => {
+                      toolHoldTriggeredRef.current = false;
+                      if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                      toolHoldTimerRef.current = setTimeout(() => {
+                        toolHoldTriggeredRef.current = true;
+                        if (tool.id === 'ruler') {
+                          setRulersVisible(true);
+                          setRulerSettingsOpen(true);
+                        } else if (tool.isSmearGroup) {
+                          setToolSettingsOpen(false);
+                          setSmearPickerOpen(true);
+                        } else if (tool.isSelectGroup) {
+                          setToolSettingsOpen(false);
+                          setSmearPickerOpen(false);
+                          setSelectionModePickerOpen(true);
+                        } else {
+                          setSmearPickerOpen(false);
+                          setActiveTool(tool.id);
+                          setToolSettingsOpen(tool.id !== 'line');
+                        }
+                      }, 400);
+                    }}
+                    onPointerUp={() => {
+                      if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                      toolHoldTimerRef.current = null;
+                    }}
+                    onPointerLeave={() => {
+                      if (toolHoldTimerRef.current) clearTimeout(toolHoldTimerRef.current);
+                      toolHoldTimerRef.current = null;
+                    }}
+                    onContextMenu={event => event.preventDefault()}
+                    onClick={() => {
+                      if (toolHoldTriggeredRef.current) {
+                        toolHoldTriggeredRef.current = false;
+                        return;
+                      }
+                      if (tool.id === 'ruler') {
+                        setSmearPickerOpen(false);
+                        setSelectionModePickerOpen(false);
+                        setRulersVisible(prev => {
+                          const next = !prev;
+                          if (!next) setRulerSettingsOpen(false);
+                          return next;
+                        });
+                        return;
+                      }
                       setSmearPickerOpen(false);
                       setSelectionModePickerOpen(false);
-                      setRulersVisible(prev => {
-                        const next = !prev;
-                        if (!next) setRulerSettingsOpen(false);
-                        return next;
-                      });
-                      return;
-                    }
-                    setSmearPickerOpen(false);
-                    setSelectionModePickerOpen(false);
-                    setToolSettingsOpen(false);
-                    if(activeTool==='line'&&tool.id!=='line'){setLineDraft(null);lineDragRef.current=null;clearShapePreview();}
-                    if(activeTool==='shape'&&tool.id!=='shape'){setPendingShape(null);shapeDragRef.current=null;shapeTransformDragRef.current=null;clearShapePreview();}
-                    setActiveTool(tool.id);
-                    if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
-                    if (tool.id === 'unwrap') onAutoUnwrap();
-                    if (tool.id === 'warp') startWarp();
-                    if (tool.id === 'reset' && window.confirm('Reset texture objek ini?')) onResetTexture(activeObject.id);
-                  }}
-                  aria-pressed={isActive}
-                  className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${isActive ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
-                  {tool.icon}<span>{tool.label}</span>
-                </button>
-                );
-              })}
-            </div>
+                      setToolSettingsOpen(false);
+                      if(activeTool==='line'&&tool.id!=='line'){setLineDraft(null);lineDragRef.current=null;clearShapePreview();}
+                      if(activeTool==='shape'&&tool.id!=='shape'){setPendingShape(null);shapeDragRef.current=null;shapeTransformDragRef.current=null;clearShapePreview();}
+                      setActiveTool(tool.id);
+                      if (tool.id === 'brush' || tool.id === 'eraser' || tool.id === 'fill') onUpdatePaintSettings({ tool: tool.id });
+                      if (tool.id === 'unwrap') onAutoUnwrap({ strictSeamOnly: uvStrictSeamOnly });
+                      if (tool.id === 'warp') startWarp();
+                      if (tool.id === 'reset' && window.confirm('Reset texture objek ini?')) onResetTexture(activeObject.id);
+                    }}
+                    aria-pressed={isActive}
+                    className={`h-10 shrink-0 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${isActive ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-white/5 text-slate-300 border-white/10'}`}>
+                    {tool.icon}<span>{tool.label}</span>
+                  </button>
+                  );
+                })}
+              </div>
 
-          </footer>
+            </footer>
+          )}
         </div>
       )}
     </>

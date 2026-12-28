@@ -37,6 +37,7 @@ import {
   ObjectGroup,
   PaintSettings,
   PrimitiveType,
+  MeshData,
   ReferenceImage,
   ReferenceDisplayMode,
   ReferencePlaneType,
@@ -114,7 +115,12 @@ interface DrawerPanelsProps {
   onUpdateReference: (id: string, patch: Partial<ReferenceImage>) => void;
   onRemoveReference: (id: string) => void;
   onUpdatePaintSettings: (patch: Partial<PaintSettings>) => void;
-  onAutoUnwrap: () => void;
+  onAutoUnwrap: (options?: { strictSeamOnly?: boolean }) => void;
+  onUpdateObjectMesh?: (objectId: string, nextMesh: MeshData, toastMessage?: string) => void;
+  onUndoMesh?: () => void;
+  onRedoMesh?: () => void;
+  canUndoMesh?: boolean;
+  canRedoMesh?: boolean;
   onCommitTexture: (objectId: string, dataUrl: string, imageBlockId?: string) => void;
   onSyncImageBlockData?: (imageBlockId: string, dataUrl: string) => void;
   onCreateImageDatablockForObject?: (objectId: string, block: { id: string; name: string; dataUrl: string }) => void;
@@ -285,6 +291,11 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onRemoveReference,
   onUpdatePaintSettings,
   onAutoUnwrap,
+  onUpdateObjectMesh,
+  onUndoMesh,
+  onRedoMesh,
+  canUndoMesh,
+  canRedoMesh,
   onCommitTexture,
   onSyncImageBlockData,
   onCreateImageDatablockForObject,
@@ -2010,6 +2021,11 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           paintSettings={paintSettings}
           onUpdatePaintSettings={onUpdatePaintSettings}
           onAutoUnwrap={onAutoUnwrap}
+          onUpdateObjectMesh={onUpdateObjectMesh}
+          onUndoMesh={onUndoMesh}
+          onRedoMesh={onRedoMesh}
+          canUndoMesh={canUndoMesh}
+          canRedoMesh={canRedoMesh}
           onCommitTexture={onCommitTexture}
           onSyncImageBlockData={onSyncImageBlockData}
           onCreateImageDatablockForObject={onCreateImageDatablockForObject}
