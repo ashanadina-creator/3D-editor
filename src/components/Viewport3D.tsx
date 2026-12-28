@@ -68,6 +68,15 @@ import {
   sampleInfluenceColor,
 } from '../engine/proportionalEditing';
 import {
+  applyAxisLockedSnapPoint,
+  computeSnappedPositionIncrement,
+  findBestGeometrySnapTarget,
+  projectWorldToScreen,
+  quantizeDeltaRotation,
+  quantizeScaleVec,
+  QuatTuple,
+} from '../engine/snapMerge';
+import {
   AnimationFramePreview,
   ArmatureData,
   ArmatureModifierConfig,
@@ -92,6 +101,7 @@ import {
   SelectionToolMode,
   ShadingMode,
   SmearSettings,
+  SnapSettings,
   TransformMode,
   GizmoOrientation,
   Vec3,
@@ -231,6 +241,7 @@ interface Viewport3DProps {
   editTransformPoint?: boolean;
   smearSettings: SmearSettings;
   proportionalEditing: ProportionalEditingSettings;
+  snapSettings?: SnapSettings;
   vertexDisplay: VertexDisplaySettings;
   selectedVerts: number[];
   selectedEdges: EdgeKey[];
@@ -313,6 +324,8 @@ const _vec3D = new THREE.Vector3();
 const _mat4A = new THREE.Matrix4();
 const _mat4B = new THREE.Matrix4();
 const _mat4C = new THREE.Matrix4();
+const _quatA = new THREE.Quaternion();
+const _quatB = new THREE.Quaternion();
 const _planeA = new THREE.Plane();
 const _upVec = new THREE.Vector3(0, 1, 0);
 const _targetPos = new THREE.Vector3();
@@ -1975,6 +1988,26 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       axisLockBanner.append(axisLockIcon, axisLockText, axisLockHint);
 
       container.append(virtualCursorTether, virtualMagnetPoolLayer, virtualMagnetLine, virtualCursorOverlay, virtualMagnetRing, virtualMouseOverlay, axisLockBanner);
+
+      // 3D Viewport Snap System visual overlays (no backdrop-filter over active WebGL canvas)
+      const snapGuideLine = document.createElement('div');
+      snapGuideLine.style.cssText = 'position:absolute;left:0;top:0;height:0;border-top:1.5px dashed rgba(251,191,36,0.9);transform-origin:0 50%;pointer-events:none;z-index:23;display:none;';
+      const snapTargetMarker = document.createElement('div');
+      snapTargetMarker.style.cssText = 'position:absolute;left:0;top:0;width:16px;height:16px;border:2.5px solid #fbbf24;border-radius:9999px;background:rgba(251,191,36,0.18);box-sizing:border-box;pointer-events:none;z-index:24;display:none;transform:translate(-50%,-50%);';
+      const snapHudBadge = document.createElement('div');
+      snapHudBadge.style.cssText = 'position:absolute;left:0;top:0;padding:2px 7px;border-radius:6px;background:rgba(15,23,42,0.94);border:1px solid rgba(251,191,36,0.75);color:#fef3c7;font-size:10px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;pointer-events:none;z-index:24;display:none;transform:translate(-50%,-140%);';
+      container.append(snapGuideLine, snapTargetMarker, snapHudBadge);
+
+      const hideSnapOverlays = () => {
+        snapGuideLine.style.display = 'none';
+        snapTargetMarker.style.display = 'none';
+        snapHudBadge.style.display = 'none';
+      };
+      let lastSnapPointerClient: { x: number; y: number } | null = null;
+      const onSnapTrackPointer = (ev: PointerEvent) => {
+        lastSnapPointerClient = { x: ev.clientX, y: ev.clientY };
+      };
+      window.addEventListener('pointermove', onSnapTrackPointer, { passive: true });
 
       let vmInitialized = false;
       let vmPos = { x: 0, y: 0 };
@@ -5384,6 +5417,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.dragState.rigIkStarts = undefined;
           runtime.dragState.rigBoneId = null;
           runtime.dragState.rigIkId = null;
+          hideSnapOverlays();
         }
         requestRender();
       });
@@ -5696,7 +5730,223 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         if (!ds.startMesh) return;
         anchor.updateMatrixWorld();
-        _mat4A.copy(anchor.matrixWorld).multiply(ds.startAnchorMatInv);
+
+        // --- Professional 3D Viewport Snap System (non-mutating matrix override to prevent gizmo jitter) ---
+        const snapCfg = propsRef.current.snapSettings;
+        const activeToolMode = propsRef.current.transformMode;
+        const activeSnapAxis =
+          (normalGizmoUsesCursor ? cursorGizmoLockedAxis ?? transform.axis : transform.axis) ?? null;
+        const effectivePos = _vec3B.copy(anchor.position);
+        const effectiveQuat = _quatA.copy(anchor.quaternion);
+        const effectiveScale = _vec3C.copy(anchor.scale);
+        let snapMatrixOverridden = false;
+        let snapBadgeShown = false;
+
+        if (snapCfg?.enabled && !ds.isExtrude) {
+          const isMoveOp = activeToolMode === 'translate' || activeToolMode === 'select';
+          const isRotOp = activeToolMode === 'rotate';
+          const isScaleOp = activeToolMode === 'scale';
+          const rect = container.getBoundingClientRect();
+
+          if (isMoveOp && snapCfg.affectMove) {
+            const startArr: Vec3 = [ds.startAnchorPos.x, ds.startAnchorPos.y, ds.startAnchorPos.z];
+            const curArr: Vec3 = [anchor.position.x, anchor.position.y, anchor.position.z];
+
+            if (snapCfg.target === 'increment') {
+              const snapped = computeSnappedPositionIncrement(
+                startArr,
+                curArr,
+                snapCfg.incrementStep,
+                activeSnapAxis,
+                snapCfg.absoluteGridSnap
+              );
+              effectivePos.set(snapped[0], snapped[1], snapped[2]);
+              snapMatrixOverridden = true;
+              activeCamera.updateMatrixWorld();
+              _mat4C.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse);
+              const sp = projectWorldToScreen(snapped, _mat4C.elements, rect.width, rect.height);
+              if (sp.visible) {
+                snapTargetMarker.style.display = 'none';
+                snapGuideLine.style.display = 'none';
+                snapHudBadge.style.display = 'block';
+                snapHudBadge.style.left = `${sp.x}px`;
+                snapHudBadge.style.top = `${sp.y - 12}px`;
+                snapHudBadge.textContent = snapCfg.absoluteGridSnap
+                  ? `GRID ${snapped[0].toFixed(2)}, ${snapped[1].toFixed(2)}, ${snapped[2].toFixed(2)}`
+                  : `STEP ${(snapped[0] - startArr[0]).toFixed(2)}, ${(snapped[1] - startArr[1]).toFixed(2)}, ${(snapped[2] - startArr[2]).toFixed(2)}`;
+                snapBadgeShown = true;
+              }
+            } else {
+              activeCamera.updateMatrixWorld();
+              _mat4C.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse);
+              const pivotScreen = projectWorldToScreen(curArr, _mat4C.elements, rect.width, rect.height);
+              const qx = lastSnapPointerClient ? lastSnapPointerClient.x - rect.left : pivotScreen.x;
+              const qy = lastSnapPointerClient ? lastSnapPointerClient.y - rect.top : pivotScreen.y;
+
+              const excludeActiveVertIds =
+                !ds.isObjectTransform && ds.affectedVerts.length > 0
+                  ? new Set(ds.affectedVerts)
+                  : undefined;
+              const excludeObjectIds = ds.isObjectTransform
+                ? new Set([
+                    ds.objectId,
+                    ...(ds.descendantStarts ? ds.descendantStarts.map((d) => d.id) : []),
+                  ])
+                : undefined;
+
+              const hit = findBestGeometrySnapTarget(propsRef.current.objects, {
+                target: snapCfg.target,
+                queryScreenX: qx,
+                queryScreenY: qy,
+                viewProjElements: _mat4C.elements,
+                width: rect.width,
+                height: rect.height,
+                radiusPx: snapCfg.radiusPx,
+                activeObjectId: ds.objectId,
+                excludeActiveVertIds,
+                includeSelf: !ds.isObjectTransform && snapCfg.includeSelf,
+                excludeObjectIds,
+              });
+
+              if (hit) {
+                const lockedTarget = applyAxisLockedSnapPoint(curArr, hit.point, activeSnapAxis);
+                effectivePos.set(lockedTarget[0], lockedTarget[1], lockedTarget[2]);
+                snapMatrixOverridden = true;
+
+                // Show crisp target glyph + guide line + compact badge
+                const targetColor =
+                  hit.kind === 'vertex'
+                    ? '#fbbf24'
+                    : hit.kind === 'edgeMid'
+                    ? '#22d3ee'
+                    : hit.kind === 'edge'
+                    ? '#38bdf8'
+                    : '#34d399';
+                snapTargetMarker.style.display = 'block';
+                snapTargetMarker.style.left = `${hit.screenX}px`;
+                snapTargetMarker.style.top = `${hit.screenY}px`;
+                snapTargetMarker.style.borderColor = targetColor;
+                snapTargetMarker.style.background =
+                  hit.kind === 'vertex'
+                    ? 'rgba(251,191,36,0.22)'
+                    : hit.kind === 'edgeMid'
+                    ? 'rgba(34,211,238,0.22)'
+                    : hit.kind === 'edge'
+                    ? 'rgba(56,189,248,0.22)'
+                    : 'rgba(52,211,153,0.22)';
+                snapTargetMarker.style.borderRadius =
+                  hit.kind === 'vertex' ? '9999px' : hit.kind === 'face' ? '2px' : '3px';
+                snapTargetMarker.style.transform =
+                  hit.kind === 'edgeMid'
+                    ? 'translate(-50%,-50%) rotate(45deg)'
+                    : 'translate(-50%,-50%)';
+
+                if (pivotScreen.visible) {
+                  const dxPx = hit.screenX - pivotScreen.x;
+                  const dyPx = hit.screenY - pivotScreen.y;
+                  const lenPx = Math.hypot(dxPx, dyPx);
+                  if (lenPx > 6) {
+                    const ang = (Math.atan2(dyPx, dxPx) * 180) / Math.PI;
+                    snapGuideLine.style.display = 'block';
+                    snapGuideLine.style.left = `${pivotScreen.x}px`;
+                    snapGuideLine.style.top = `${pivotScreen.y}px`;
+                    snapGuideLine.style.width = `${lenPx}px`;
+                    snapGuideLine.style.borderTopColor = targetColor;
+                    snapGuideLine.style.transform = `rotate(${ang}deg)`;
+                  } else {
+                    snapGuideLine.style.display = 'none';
+                  }
+                } else {
+                  snapGuideLine.style.display = 'none';
+                }
+
+                snapHudBadge.style.display = 'block';
+                snapHudBadge.style.left = `${hit.screenX}px`;
+                snapHudBadge.style.top = `${hit.screenY - 12}px`;
+                snapHudBadge.style.borderColor = targetColor;
+                snapHudBadge.textContent =
+                  hit.kind === 'vertex'
+                    ? 'SNAP VERTEX'
+                    : hit.kind === 'edgeMid'
+                    ? 'SNAP MIDPOINT'
+                    : hit.kind === 'edge'
+                    ? 'SNAP EDGE'
+                    : 'SNAP FACE';
+                snapBadgeShown = true;
+              }
+            }
+          } else if (isRotOp && snapCfg.affectRotate && ds.startAnchorQuatInv) {
+            _quatB.copy(ds.startAnchorQuatInv).invert();
+            const startQ: QuatTuple = [_quatB.x, _quatB.y, _quatB.z, _quatB.w];
+            const startQInv: QuatTuple = [
+              ds.startAnchorQuatInv.x,
+              ds.startAnchorQuatInv.y,
+              ds.startAnchorQuatInv.z,
+              ds.startAnchorQuatInv.w,
+            ];
+            const curQ: QuatTuple = [
+              anchor.quaternion.x,
+              anchor.quaternion.y,
+              anchor.quaternion.z,
+              anchor.quaternion.w,
+            ];
+            const snapped = quantizeDeltaRotation(startQ, startQInv, curQ, snapCfg.rotateStepDeg);
+            effectiveQuat.set(snapped.quat[0], snapped.quat[1], snapped.quat[2], snapped.quat[3]);
+            snapMatrixOverridden = true;
+            activeCamera.updateMatrixWorld();
+            _mat4C.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse);
+            const sp = projectWorldToScreen(
+              [anchor.position.x, anchor.position.y, anchor.position.z],
+              _mat4C.elements,
+              rect.width,
+              rect.height
+            );
+            if (sp.visible) {
+              snapTargetMarker.style.display = 'none';
+              snapGuideLine.style.display = 'none';
+              snapHudBadge.style.display = 'block';
+              snapHudBadge.style.left = `${sp.x}px`;
+              snapHudBadge.style.top = `${sp.y - 20}px`;
+              snapHudBadge.style.borderColor = '#38bdf8';
+              snapHudBadge.textContent = `ROT ${snapped.angleDeg > 0 ? '+' : ''}${snapped.angleDeg}°`;
+              snapBadgeShown = true;
+            }
+          } else if (isScaleOp && snapCfg.affectScale) {
+            const snapped = quantizeScaleVec(
+              [anchor.scale.x, anchor.scale.y, anchor.scale.z],
+              activeSnapAxis,
+              snapCfg.scaleStep
+            );
+            effectiveScale.set(snapped[0], snapped[1], snapped[2]);
+            snapMatrixOverridden = true;
+            activeCamera.updateMatrixWorld();
+            _mat4C.multiplyMatrices(activeCamera.projectionMatrix, activeCamera.matrixWorldInverse);
+            const sp = projectWorldToScreen(
+              [anchor.position.x, anchor.position.y, anchor.position.z],
+              _mat4C.elements,
+              rect.width,
+              rect.height
+            );
+            if (sp.visible) {
+              snapTargetMarker.style.display = 'none';
+              snapGuideLine.style.display = 'none';
+              snapHudBadge.style.display = 'block';
+              snapHudBadge.style.left = `${sp.x}px`;
+              snapHudBadge.style.top = `${sp.y - 20}px`;
+              snapHudBadge.style.borderColor = '#38bdf8';
+              snapHudBadge.textContent = `SCL ${snapped[0].toFixed(2)} × ${snapped[1].toFixed(2)} × ${snapped[2].toFixed(2)}`;
+              snapBadgeShown = true;
+            }
+          }
+        }
+        if (!snapBadgeShown) hideSnapOverlays();
+
+        if (snapMatrixOverridden) {
+          _mat4C.compose(effectivePos, effectiveQuat, effectiveScale);
+          _mat4A.copy(_mat4C).multiply(ds.startAnchorMatInv);
+        } else {
+          _mat4A.copy(anchor.matrixWorld).multiply(ds.startAnchorMatInv);
+        }
 
         if (
           ds.reflectSign[0] === -1 ||
@@ -5712,7 +5962,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
 
         if (
           !ds.moved &&
-          (anchor.position.distanceTo(ds.startAnchorPos) > 0.002 || !ds.isExtrude)
+          (anchor.position.distanceTo(ds.startAnchorPos) > 0.002 ||
+            effectivePos.distanceTo(ds.startAnchorPos) > 0.002 ||
+            !ds.isExtrude)
         ) {
           ds.moved = true;
         }
@@ -5772,11 +6024,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         let nextMirrorConfig: MirrorConfig | undefined;
         let deltaQuatWorld: THREE.Quaternion | null = null;
         if (ds.isObjectTransform && ds.startMirrorConfig && ds.startAnchorQuatInv && ds.startMirrorQuat && ds.startMirrorScale) {
-          deltaQuatWorld = anchor.quaternion.clone().multiply(ds.startAnchorQuatInv);
+          deltaQuatWorld = effectiveQuat.clone().multiply(ds.startAnchorQuatInv);
           const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
-          const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(anchor.scale.x || 1));
-          const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(anchor.scale.y || 1));
-          const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(anchor.scale.z || 1));
+          const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(effectiveScale.x || 1));
+          const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(effectiveScale.y || 1));
+          const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(effectiveScale.z || 1));
           nextMirrorConfig = {
             ...ds.startMirrorConfig,
             localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
@@ -5808,9 +6060,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 ...desc.startMirror,
                 localRotation: [nextChildQuat.x, nextChildQuat.y, nextChildQuat.z, nextChildQuat.w],
                 localScale: [
-                  Math.max(1e-4, cms[0] * Math.abs(anchor.scale.x || 1)),
-                  Math.max(1e-4, cms[1] * Math.abs(anchor.scale.y || 1)),
-                  Math.max(1e-4, cms[2] * Math.abs(anchor.scale.z || 1)),
+                  Math.max(1e-4, cms[0] * Math.abs(effectiveScale.x || 1)),
+                  Math.max(1e-4, cms[1] * Math.abs(effectiveScale.y || 1)),
+                  Math.max(1e-4, cms[2] * Math.abs(effectiveScale.z || 1)),
                 ],
               };
             }
@@ -5828,15 +6080,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (ds.isEmptyTransform) {
           const br = ds.beforeEmptyRotation ?? [0, 0, 0];
           const bs = ds.beforeEmptyScale ?? [1, 1, 1];
-          const rotVec: Vec3 = [
-            anchor.rotation.x,
-            anchor.rotation.y,
-            anchor.rotation.z,
-          ];
+          const snapEuler = new THREE.Euler().setFromQuaternion(effectiveQuat, anchor.rotation.order);
+          const rotVec: Vec3 = [snapEuler.x, snapEuler.y, snapEuler.z];
           const scaleVec: Vec3 = [
-            Math.max(0.05, Math.abs(anchor.scale.x || 1) * bs[0]),
-            Math.max(0.05, Math.abs(anchor.scale.y || 1) * bs[1]),
-            Math.max(0.05, Math.abs(anchor.scale.z || 1) * bs[2]),
+            Math.max(0.05, Math.abs(effectiveScale.x || 1) * bs[0]),
+            Math.max(0.05, Math.abs(effectiveScale.y || 1) * bs[1]),
+            Math.max(0.05, Math.abs(effectiveScale.z || 1) * bs[2]),
           ];
           ds.latestEmptyRotation = rotVec;
           ds.latestEmptyScale = scaleVec;
@@ -7459,6 +7708,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         virtualMagnetPoolLayer.remove();
         virtualMouseOverlay.remove();
         axisLockBanner.remove();
+        window.removeEventListener('pointermove', onSnapTrackPointer);
+        snapGuideLine.remove();
+        snapTargetMarker.remove();
+        snapHudBadge.remove();
         virtualCursorApiRef.current = null;
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);

@@ -15,6 +15,7 @@ import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
 import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
+import { ViewportSnapBar } from './components/ViewportSnapBar';
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
@@ -28,6 +29,7 @@ import {
   findEdgeLoopFromEdges,
   exportMeshesToOBJ,
   flipMeshAcrossAxis,
+  getSelectedVertexIds,
   insertLoopCut,
   performBridgeEdgeLoops,
   startBridgeSession,
@@ -144,6 +146,8 @@ import {
   SkeletalAnimationClip,
   SmearSettings,
   SmoothModifierConfig,
+  SnapSettings,
+  AutoMergeSettings,
   GeometryLink,
   GeometryNode,
   GeometryNodesModifierConfig,
@@ -157,6 +161,15 @@ import {
   VertexGroupCollection,
   EdgeGroup,
 } from './engine/types';
+import {
+  DEFAULT_AUTO_MERGE_SETTINGS,
+  DEFAULT_SNAP_SETTINGS,
+  detectMovedVertexIds,
+  mergeVerticesByDistance,
+  remapEdgeGroupsAfterMerge,
+  remapSelectionAfterMerge,
+  remapVertexGroupsAfterMerge,
+} from './engine/snapMerge';
 import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
@@ -216,6 +229,7 @@ import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons
 const STORAGE_KEY = 'forma3d_studio_v1';
 const VERTEX_DISPLAY_STORAGE_KEY = 'forma3d_vertex_display_v1';
 const SELECTION_SETTINGS_STORAGE_KEY = 'forma3d_selection_settings_v1';
+const SNAP_MERGE_STORAGE_KEY = 'forma3d_snap_merge_v1';
 const ADDONS_STORAGE_KEY = 'zeliya_addons_state_v1';
 
 const AUTOSAVE_DB_NAME = 'forma3d-project-autosave';
@@ -873,6 +887,30 @@ export default function App() {
     projected: false,
     showOverlay: true,
   });
+  const [snapSettings, setSnapSettings] = useState<SnapSettings>(() => {
+    try {
+      const saved = localStorage.getItem(SNAP_MERGE_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { snap?: Partial<SnapSettings> };
+        if (parsed.snap) return { ...DEFAULT_SNAP_SETTINGS, ...parsed.snap };
+      }
+    } catch {
+      // Ignore invalid saved snap settings
+    }
+    return { ...DEFAULT_SNAP_SETTINGS };
+  });
+  const [autoMergeSettings, setAutoMergeSettings] = useState<AutoMergeSettings>(() => {
+    try {
+      const saved = localStorage.getItem(SNAP_MERGE_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { autoMerge?: Partial<AutoMergeSettings> };
+        if (parsed.autoMerge) return { ...DEFAULT_AUTO_MERGE_SETTINGS, ...parsed.autoMerge };
+      }
+    } catch {
+      // Ignore invalid saved auto-merge settings
+    }
+    return { ...DEFAULT_AUTO_MERGE_SETTINGS };
+  });
   const [bridgeSettings, setBridgeSettings] = useState<BridgeSettings>({
     segments: 2,
     twist: 0,
@@ -1325,6 +1363,18 @@ export default function App() {
       // Ignore storage errors
     }
   }, [vertexDisplay, persistSuppressed]);
+
+  useEffect(() => {
+    if (suppressPersistAfterResetRef.current || persistSuppressed) return;
+    try {
+      localStorage.setItem(
+        SNAP_MERGE_STORAGE_KEY,
+        JSON.stringify({ snap: snapSettings, autoMerge: autoMergeSettings })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [snapSettings, autoMergeSettings, persistSuppressed]);
 
   useEffect(() => {
     if (suppressPersistAfterResetRef.current || persistSuppressed) return;
@@ -2403,6 +2453,8 @@ export default function App() {
                   o.vertexGroupCollections
                 )
           );
+          let nextVertexGroups = o.vertexGroups;
+          let nextEdgeGroups = o.edgeGroups;
           if (!isObjOrGroup && o.mesh.activeShapeKeyId) {
             const activeKeyId = o.mesh.activeShapeKeyId;
             nextMesh = {
@@ -2423,10 +2475,39 @@ export default function App() {
                 return { ...key, vertexOffsets };
               }),
             };
+          } else if (!isObjOrGroup && autoMergeSettings.enabled) {
+            const movedVertIds = detectMovedVertexIds(_beforeMesh, nextMesh);
+            if (movedVertIds.size > 0) {
+              const mergeRes = mergeVerticesByDistance(nextMesh, autoMergeSettings.threshold, {
+                onlyVertIds: movedVertIds,
+                movedVertIds,
+                lockedVertIds: lockedVertexIds,
+                preferStationary: autoMergeSettings.preferStationary,
+              });
+              if (mergeRes.mergedCount > 0) {
+                nextMesh = mergeRes.mesh;
+                nextVertexGroups = remapVertexGroupsAfterMerge(o.vertexGroups, mergeRes.idRemap, nextMesh);
+                nextEdgeGroups = remapEdgeGroupsAfterMerge(o.edgeGroups, mergeRes.idRemap, nextMesh);
+                const nextSel = remapSelectionAfterMerge(
+                  selectedVerts,
+                  selectedEdges,
+                  selectedFaces,
+                  mergeRes.idRemap,
+                  mergeRes.removedFaceIds,
+                  nextMesh
+                );
+                setSelectedVerts(nextSel.verts);
+                setSelectedEdges(nextSel.edges);
+                setSelectedFaces(nextSel.faces);
+                showToast(`Auto Merge: ${mergeRes.mergedCount} vertex digabung`);
+              }
+            }
           }
           return {
             ...o,
             mesh: nextMesh,
+            vertexGroups: nextVertexGroups,
+            edgeGroups: nextEdgeGroups,
             origin: isObjOrGroup && afterOrigin
               ? ([...afterOrigin] as Vec3)
               : o.origin,
@@ -2498,8 +2579,86 @@ export default function App() {
         pushHistory(next);
       }
     },
-    [objects, pushHistory, bridgeSession, selectionMode]
+    [
+      objects,
+      pushHistory,
+      bridgeSession,
+      selectionMode,
+      autoMergeSettings,
+      selectedVerts,
+      selectedEdges,
+      selectedFaces,
+      showToast,
+    ]
   );
+
+  const handleManualMergeByDistance = useCallback(() => {
+    if (!activeObjectId || selectionMode === 'object' || selectionMode === 'group' || selectionMode === 'bone') {
+      showToast('Masuk Edit Mode terlebih dahulu');
+      return;
+    }
+    const targetObj = objects.find((o) => o.id === activeObjectId);
+    if (!targetObj || isEmptyObject(targetObj)) {
+      showToast('Pilih objek mesh aktif');
+      return;
+    }
+    const lockedVertexIds = getLockedVertexIds(
+      targetObj.mesh,
+      targetObj.vertexGroups,
+      targetObj.activeVertexGroupCollectionId,
+      targetObj.vertexGroupCollections
+    );
+    const selVertIds = getSelectedVertexIds(
+      targetObj.mesh,
+      selectionMode,
+      selectedVerts,
+      selectedEdges,
+      selectedFaces
+    );
+    const onlyVertIds = selVertIds.length > 0 ? new Set(selVertIds) : undefined;
+    const mergeRes = mergeVerticesByDistance(targetObj.mesh, autoMergeSettings.threshold, {
+      onlyVertIds,
+      lockedVertIds: lockedVertexIds,
+      preferStationary: autoMergeSettings.preferStationary,
+    });
+    if (mergeRes.mergedCount === 0) {
+      showToast(`Tidak ada vertex dalam jarak ${autoMergeSettings.threshold.toFixed(3)}`);
+      return;
+    }
+    const nextObjects = objects.map((o) => {
+      if (o.id !== targetObj.id) return o;
+      return {
+        ...o,
+        mesh: mergeRes.mesh,
+        vertexGroups: remapVertexGroupsAfterMerge(o.vertexGroups, mergeRes.idRemap, mergeRes.mesh),
+        edgeGroups: remapEdgeGroupsAfterMerge(o.edgeGroups, mergeRes.idRemap, mergeRes.mesh),
+      };
+    });
+    const nextSel = remapSelectionAfterMerge(
+      selectedVerts,
+      selectedEdges,
+      selectedFaces,
+      mergeRes.idRemap,
+      mergeRes.removedFaceIds,
+      mergeRes.mesh
+    );
+    setSelectedVerts(nextSel.verts);
+    setSelectedEdges(nextSel.edges);
+    setSelectedFaces(nextSel.faces);
+    pushHistory(nextObjects);
+    showToast(`Merge by Distance: ${mergeRes.mergedCount} vertex digabung`);
+  }, [
+    activeObjectId,
+    selectionMode,
+    objects,
+    selectedVerts,
+    selectedEdges,
+    selectedFaces,
+    autoMergeSettings.threshold,
+    autoMergeSettings.preferStationary,
+    pushHistory,
+    showToast,
+  ]);
 
   const handleCycleShading = useCallback(() => {
     setShadingMode((prev) => {
@@ -7596,6 +7755,7 @@ export default function App() {
           onCommitPieRotate={handlePieRotate}
           smearSettings={smearSettings}
           proportionalEditing={proportionalEditing}
+          snapSettings={snapSettings}
           vertexDisplay={vertexDisplay}
           referenceImages={referenceImages}
           onSelectObject={handleSelectObject}
@@ -7625,6 +7785,24 @@ export default function App() {
         <SequenceStepEdit active={drawMode && drawModeType === 'sequence'} variant="viewport" step={drawSequenceStep} steps={2} title="Draw" instruction={drawSequenceStep === 1 ? "Seret untuk menentukan lebar dan panjang alas objek." : "Seret ke atas atau bawah untuk menentukan tinggi objek."} />
         <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
         <SequenceStepEdit active={Boolean(addonGuidedStep)} variant="viewport" step={addonGuidedStep?.step ?? 1} steps={addonGuidedStep?.steps ?? 2} title={addonGuidedStep?.title ?? ''} instruction={addonGuidedStep?.instruction ?? ''} />
+
+        {!drawMode && !paintSettings.enabled && (
+          <ViewportSnapBar
+            snapSettings={snapSettings}
+            onChangeSnap={(patch) => setSnapSettings((prev) => ({ ...prev, ...patch }))}
+            autoMergeSettings={autoMergeSettings}
+            onChangeAutoMerge={(patch) =>
+              setAutoMergeSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onManualMergeByDistance={handleManualMergeByDistance}
+            isEditMode={
+              selectionMode === 'vertex' ||
+              selectionMode === 'edge' ||
+              selectionMode === 'face'
+            }
+            hasActiveMesh={Boolean(activeObject && !isEmptyObject(activeObject))}
+          />
+        )}
 
         {drawMode && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-2 rounded-xl bg-[#161920]/95 border border-amber-500/40 shadow-lg">

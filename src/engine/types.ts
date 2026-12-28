@@ -106,6 +106,39 @@ export interface ProportionalEditingSettings {
   showOverlay?: boolean;
 }
 
+export type SnapTargetMode = 'increment' | 'vertex' | 'edge' | 'edgeMid' | 'face';
+
+export interface SnapSettings {
+  enabled: boolean;
+  target: SnapTargetMode;
+  /** Grid / increment step size in world units for Move snapping. */
+  incrementStep: number;
+  /** Snap to world grid multiples instead of relative drag deltas (increment mode). */
+  absoluteGridSnap: boolean;
+  /** Angle step in degrees for Rotate snapping. */
+  rotateStepDeg: number;
+  /** Scale step increment for Scale snapping. */
+  scaleStep: number;
+  /** Enable snapping during Move operations. */
+  affectMove: boolean;
+  /** Enable snapping during Rotate operations. */
+  affectRotate: boolean;
+  /** Enable snapping during Scale operations. */
+  affectScale: boolean;
+  /** Screen-space search radius in CSS pixels for geometry targets. */
+  radiusPx: number;
+  /** Allow snapping to unselected elements of the active mesh in Edit Mode. */
+  includeSelf: boolean;
+}
+
+export interface AutoMergeSettings {
+  enabled: boolean;
+  /** Maximum distance in world units for vertices to merge automatically on commit. */
+  threshold: number;
+  /** When true, keep stationary (unmoved) vertex position instead of averaging with moved vertex. */
+  preferStationary: boolean;
+}
+
 export interface MirrorConfig {
   enabled: boolean;
   axisX: boolean;
