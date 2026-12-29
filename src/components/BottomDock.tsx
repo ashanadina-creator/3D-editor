@@ -78,6 +78,9 @@ import {
   LoopToolsAction,
   LoopToolsSettings,
 } from '../engine/loopTools';
+import { CurveLoftOptions } from '../engine/curveEngine';
+import { HideVolumeMode } from '../engine/hideVolume';
+import { CurveLoftSection } from './CurveLoftSection';
 import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
 import { SequenceStepEdit } from './SequenceStepEdit';
@@ -256,6 +259,10 @@ interface BottomDockProps {
   onUpdateLoopToolsSettings?: (patch: Partial<LoopToolsSettings>) => void;
   onRunLoopTool?: (action: LoopToolsAction) => void;
   onFillHoles?: (method: FillHoleMethod, allHolesIfEmpty: boolean) => void;
+  onLoftCurves?: (curveIds: string[], options: CurveLoftOptions) => void;
+  onStartDrawCurve?: () => void;
+  hideVolumeMode?: HideVolumeMode;
+  onSetHideVolumeMode?: (mode: HideVolumeMode) => void;
   children?: React.ReactNode;
 }
 
@@ -422,6 +429,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateLoopToolsSettings,
   onRunLoopTool,
   onFillHoles,
+  onLoftCurves,
+  onStartDrawCurve,
+  hideVolumeMode = 'off',
+  onSetHideVolumeMode,
   children,
 }) => {
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups'>('collections');
@@ -1411,6 +1422,56 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </div>
               );
             })()}
+
+            {onLoftCurves && (
+              <CurveLoftSection
+                objects={objects}
+                selectedObjectIds={selectedObjectIds}
+                onLoftCurves={onLoftCurves}
+                onStartDrawCurve={onStartDrawCurve}
+              />
+            )}
+
+            {onSetHideVolumeMode && (
+              <div className="border-t border-white/10 pt-2.5 space-y-2 pb-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-cyan-300">
+                    Hide Tool (Potong View 3D)
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {hideVolumeMode === 'off' ? 'Nonaktif' : hideVolumeMode === 'plane' ? 'Plane Aktif' : 'Box Aktif'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { id: 'off' as const, label: 'OFF' },
+                    { id: 'plane' as const, label: 'Plane' },
+                    { id: 'box' as const, label: 'Box' },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        onSetHideVolumeMode(opt.id);
+                        if (opt.id !== 'off') onOpenToolSettings(null);
+                      }}
+                      className={`min-h-[36px] px-2 rounded-lg border text-xs font-semibold transition-colors ${
+                        hideVolumeMode === opt.id
+                          ? opt.id === 'off'
+                            ? 'bg-white/10 border-white/25 text-slate-100'
+                            : 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                          : 'bg-[#222630] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Sembunyikan sebagian objek dengan Infinite Plane atau Box. Bagian yang tersembunyi tidak bisa dipilih atau diedit.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}

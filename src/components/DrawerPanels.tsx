@@ -757,7 +757,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                       })}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <button
                         type="button"
                         onClick={() =>
@@ -772,6 +772,26 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         <span className="text-left">Merge Center</span>
                         <span className="font-semibold shrink-0">
                           {activeObject.mirror.mergeCenter ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateMirror({
+                            clipping: !activeObject.mirror.clipping,
+                          })
+                        }
+                        title="Kunci vertex tengah di bidang mirror agar kedua sisi tidak bisa terlepas"
+                        className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 ${
+                          activeObject.mirror.clipping
+                            ? 'bg-sky-500/20 border-sky-400/70 text-sky-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span className="text-left">Clipping (Kunci)</span>
+                        <span className="font-semibold shrink-0">
+                          {activeObject.mirror.clipping ? 'ON' : 'OFF'}
                         </span>
                       </button>
 

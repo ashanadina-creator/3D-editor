@@ -17,6 +17,7 @@ export interface CurveToolSettings {
   geometryEnabled: boolean;
   profile: CurveProfileType;
   depth: number;
+  extrude?: number;
   cyclic: boolean;
 }
 
@@ -32,6 +33,7 @@ interface ViewportCurveBarProps {
 
 const PROFILES: Array<{ id: CurveProfileType; label: string }> = [
   { id: 'round', label: 'Round' },
+  { id: 'plane', label: 'Plane' },
   { id: 'ribbon', label: 'Ribbon' },
   { id: 'flat', label: 'Flat' },
   { id: 'square', label: 'Box' },
@@ -190,22 +192,41 @@ export const ViewportCurveBar: React.FC<ViewportCurveBarProps> = ({
             ))}
           </div>
           <div className="h-4 w-px bg-white/15 shrink-0" />
-          <label className="flex items-center gap-1.5 flex-1 min-w-[115px] text-[10px] font-semibold text-slate-300">
+          <label className={`flex items-center gap-1.5 flex-1 min-w-[105px] text-[10px] font-semibold ${settings.profile === 'plane' ? 'text-slate-500 opacity-50' : 'text-slate-300'}`}>
             <span className="text-slate-400 shrink-0">Tebal</span>
             <input
               type="range"
               min={0.01}
               max={0.35}
               step={0.005}
-              value={settings.depth}
+              disabled={settings.profile === 'plane'}
+              value={settings.profile === 'plane' ? 0 : settings.depth}
               onChange={(e) => onUpdateSettings({ depth: Number(e.target.value) })}
               aria-label="Ketebalan curve"
-              className="touch-slider flex-1 min-w-[54px]"
+              className="touch-slider flex-1 min-w-[46px] disabled:cursor-not-allowed"
             />
-            <span className="w-9 text-right font-mono text-[10px] text-sky-200 shrink-0">
-              {settings.depth.toFixed(2)}
+            <span className="w-8 text-right font-mono text-[10px] text-sky-200 shrink-0">
+              {settings.profile === 'plane' ? '0.00' : settings.depth.toFixed(2)}
             </span>
           </label>
+          {settings.profile === 'plane' && (
+            <label className="flex items-center gap-1.5 flex-1 min-w-[105px] text-[10px] font-semibold text-slate-300">
+              <span className="text-slate-400 shrink-0">Lebar</span>
+              <input
+                type="range"
+                min={0.02}
+                max={0.6}
+                step={0.01}
+                value={settings.extrude ?? 0.12}
+                onChange={(e) => onUpdateSettings({ extrude: Number(e.target.value) })}
+                aria-label="Lebar plane curve"
+                className="touch-slider flex-1 min-w-[46px]"
+              />
+              <span className="w-8 text-right font-mono text-[10px] text-sky-200 shrink-0">
+                {(settings.extrude ?? 0.12).toFixed(2)}
+              </span>
+            </label>
+          )}
         </div>
       )}
     </div>

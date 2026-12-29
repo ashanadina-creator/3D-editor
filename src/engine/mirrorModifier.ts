@@ -116,7 +116,9 @@ export function clampVertexMirrorCrossing(
   config: MirrorConfig,
   origin: Vec3 = [0, 0, 0]
 ): Vec3 {
-  if (!config.enabled || config.preventCrossing === false) {
+  const preventCross = config.preventCrossing !== false;
+  const doClip = Boolean(config.clipping);
+  if (!config.enabled || (!preventCross && !doClip)) {
     return nextPos;
   }
   const useLocal = hasCustomMirrorBasis(config);
@@ -127,25 +129,29 @@ export function clampVertexMirrorCrossing(
     ? getMirrorOffsets(config)
     : getMirrorWorldOffsets(config, origin);
   const eps = 1e-4;
+  // Blender-style clipping sticks vertices already touching the plane (or pulled onto it)
+  // so both mirrored sides can never detach from each other.
+  const clipEps = Math.max(0.02, config.mergeThreshold || 0.02);
 
-  if (config.axisX) {
-    out[0] =
-      bPos[0] >= offX - eps
-        ? Math.max(offX, out[0])
-        : Math.min(offX, out[0]);
-  }
-  if (config.axisY) {
-    out[1] =
-      bPos[1] >= offY - eps
-        ? Math.max(offY, out[1])
-        : Math.min(offY, out[1]);
-  }
-  if (config.axisZ) {
-    out[2] =
-      bPos[2] >= offZ - eps
-        ? Math.max(offZ, out[2])
-        : Math.min(offZ, out[2]);
-  }
+  const applyAxis = (axis: 0 | 1 | 2, off: number) => {
+    const bDist = bPos[axis] - off;
+    const nDist = out[axis] - off;
+    if (doClip && Math.abs(bDist) <= clipEps) {
+      out[axis] = off;
+      return;
+    }
+    if (doClip && Math.abs(nDist) <= clipEps * 0.5) {
+      out[axis] = off;
+      return;
+    }
+    if (preventCross || doClip) {
+      out[axis] = bDist >= -eps ? Math.max(off, out[axis]) : Math.min(off, out[axis]);
+    }
+  };
+
+  if (config.axisX) applyAxis(0, offX);
+  if (config.axisY) applyAxis(1, offY);
+  if (config.axisZ) applyAxis(2, offZ);
   return useLocal ? mirrorLocalToWorld(out, origin, config) : out;
 }
 

@@ -233,11 +233,18 @@ import {
   createCurvePreset,
   createDefaultCurveData,
   createDefaultCurveGeometry,
+  CurveLoftOptions,
   CurvePresetKind,
   generateCurveMesh,
   getCurveModifierConfig,
+  loftCurvesToMesh,
 } from './engine/curveEngine';
 import { CurveToolSettings, ViewportCurveBar } from './components/ViewportCurveBar';
+import {
+  DEFAULT_HIDE_VOLUME_CONFIG,
+  HideVolumeConfig,
+} from './engine/hideVolume';
+import { ViewportHideBar } from './components/ViewportHideBar';
 import {
   assignNewVerticesToGroups,
   ensureVertexGroups,
@@ -807,8 +814,10 @@ export default function App() {
     geometryEnabled: false,
     profile: 'round',
     depth: 0.06,
+    extrude: 0.12,
     cyclic: false,
   });
+  const [hideVolume, setHideVolume] = useState<HideVolumeConfig>(DEFAULT_HIDE_VOLUME_CONFIG);
   const curveDragBeforeRef = useRef<SceneObject[] | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [fpsVisible, setFpsVisible] = useState<boolean>(() => {
@@ -5375,6 +5384,7 @@ export default function App() {
       geometryEnabled: curveData.geometry.enabled,
       profile: curveData.geometry.profile,
       depth: curveData.geometry.depth,
+      extrude: curveData.geometry.extrude,
       cyclic: curveData.cyclic,
     }));
     setActiveDrawer(null);
@@ -5417,7 +5427,12 @@ export default function App() {
         enabled: curveToolSettings.geometryEnabled,
         profile: curveToolSettings.profile,
         depth: curveToolSettings.depth,
-        extrude: curveToolSettings.profile === 'ribbon' ? curveToolSettings.depth * 2.2 : curveToolSettings.depth * 1.4,
+        extrude:
+          curveToolSettings.profile === 'plane'
+            ? curveToolSettings.extrude ?? 0.12
+            : curveToolSettings.profile === 'ribbon'
+              ? curveToolSettings.depth * 2.2
+              : curveToolSettings.depth * 1.4,
       },
     });
     const curveCount = objects.filter((o) => isCurveObject(o)).length;
@@ -5494,6 +5509,45 @@ export default function App() {
     showToast(`"${activeObject.name}" dikonversi ke Mesh`);
   }, [activeObject, objects, pushHistory, showToast]);
 
+  const handleLoftCurves = useCallback((curveIds: string[], options: CurveLoftOptions) => {
+    const selectedCurves = curveIds
+      .map((id) => objects.find((o) => o.id === id && isCurveObject(o)))
+      .filter((o): o is SceneObject => Boolean(o));
+    const res = loftCurvesToMesh(selectedCurves, options);
+    if ('error' in res) {
+      showToast(res.error);
+      return;
+    }
+    const id = `obj-${Date.now().toString(36)}`;
+    const loftCount = objects.filter((o) => o.name.startsWith('Loft Surface')).length;
+    const newObj: SceneObject = {
+      id,
+      name: loftCount === 0 ? 'Loft Surface' : `Loft Surface ${loftCount + 1}`,
+      mesh: res.mesh,
+      origin: computeMeshOrigin(res.mesh),
+      color: '#cbd5e1',
+      roughness: 0.4,
+      metalness: 0.08,
+      ...createDefaultMaterialGraph('#cbd5e1'),
+      mirror: createDefaultMirrorConfig(),
+      subdivide: createDefaultSubdivide(),
+      smoothMod: createDefaultSmoothModifier(),
+      shrinkwrap: createDefaultShrinkwrap(),
+      displace: createDefaultDisplace(),
+      smoothShading: true,
+      visible: true,
+    };
+    pushHistory([...objects, newObj]);
+    setActiveObjectId(id);
+    setSelectedObjectIds([id]);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('object');
+    setOpenToolSettings(null);
+    showToast(`Loft Surface dibuat dari ${res.curveCount} curve (${res.faceCount} face)`);
+  }, [objects, pushHistory, showToast]);
+
   const handleUpdateCurveToolSettings = useCallback((patch: Partial<CurveToolSettings>) => {
     setCurveToolSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -5508,6 +5562,12 @@ export default function App() {
             enabled: next.geometryEnabled,
             profile: next.profile,
             depth: next.depth,
+            extrude:
+              next.extrude !== undefined
+                ? next.extrude
+                : next.profile === 'plane' && cd.geometry.extrude < 0.02
+                  ? 0.12
+                  : cd.geometry.extrude,
           },
         };
         const origin = getObjectOrigin(activeObject);
@@ -8399,7 +8459,26 @@ export default function App() {
           onCommitCurveStroke={handleCommitCurveStroke}
           onLiveMoveCurvePoint={handleLiveMoveCurvePoint}
           onCommitCurvePointMove={handleCommitCurvePointMove}
+          hideVolume={hideVolume}
         />
+
+        {hideVolume.mode !== 'off' && !curveDrawMode && !curveEditMode && (
+          <ViewportHideBar
+            config={hideVolume}
+            onChange={(patch) => setHideVolume((prev) => ({ ...prev, ...patch }))}
+            onCenterOnActive={
+              selectedObject
+                ? () => {
+                    const o = getObjectOrigin(selectedObject);
+                    setHideVolume((prev) => ({
+                      ...prev,
+                      position: [o[0], o[1], o[2]],
+                    }));
+                  }
+                : undefined
+            }
+          />
+        )}
 
         {(curveDrawMode || (curveEditMode && isCurveObject(selectedObject))) && (
           <ViewportCurveBar
@@ -8812,6 +8891,21 @@ export default function App() {
         }
         onRunLoopTool={handleRunLoopTool}
         onFillHoles={handleFillHoles}
+        onLoftCurves={handleLoftCurves}
+        onStartDrawCurve={() => {
+          setOpenToolSettings(null);
+          handleStartDrawCurve();
+        }}
+        hideVolumeMode={hideVolume.mode}
+        onSetHideVolumeMode={(mode) => {
+          setHideVolume((prev) => ({
+            ...prev,
+            mode,
+            ...(mode !== 'off' && prev.mode === 'off' && selectedObject
+              ? { position: [...getObjectOrigin(selectedObject)] as Vec3 }
+              : {}),
+          }));
+        }}
         onCreateVertexGroup={(name, parentGroupId, collectionId) => {
           if (!activeObject) return;
           const cols = activeObject.vertexGroupCollections ?? [];

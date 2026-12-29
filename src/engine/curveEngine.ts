@@ -647,6 +647,14 @@ function buildProfilePoints(
   const d = Math.max(0.002, depth);
   const e = Math.max(0, extrude);
 
+  if (profile === 'plane') {
+    const halfW = Math.max(0.02, e > 0.001 ? e : 0.1);
+    return [
+      [-halfW, 0],
+      [halfW, 0],
+    ];
+  }
+
   if (profile === 'ribbon') {
     const halfW = d + e;
     const thick = Math.max(0.003, d * 0.12);
@@ -757,6 +765,8 @@ export function generateCurveMesh(curve: CurveData): MeshData {
   }
 
   // Build quad strips between rings with clean arc-length UVs
+  const isOpenProfile = geo.profile === 'plane' || ringLen === 2;
+  const stripCount = isOpenProfile ? ringLen - 1 : ringLen;
   const segs = cyclic ? ringCount : ringCount - 1;
   for (let r = 0; r < segs; r++) {
     const nextR = (r + 1) % ringCount;
@@ -765,10 +775,10 @@ export function generateCurveMesh(curve: CurveData): MeshData {
     const v0 = samples[r].arcLength / totalLen;
     const v1 = (cyclic && nextR === 0 ? totalLen : samples[nextR].arcLength) / totalLen;
 
-    for (let k = 0; k < ringLen; k++) {
-      const nk = (k + 1) % ringLen;
-      const u0 = k / ringLen;
-      const u1 = (k + 1) / ringLen;
+    for (let k = 0; k < stripCount; k++) {
+      const nk = isOpenProfile ? k + 1 : (k + 1) % ringLen;
+      const u0 = k / stripCount;
+      const u1 = (k + 1) / stripCount;
       const a = baseA + k;
       const b = baseA + nk;
       const c = baseB + nk;
@@ -942,3 +952,312 @@ export function worldToCurveLocal(worldPos: Vec3, curveObj: Pick<SceneObject, 'o
     Math.abs(sc[2]) > 1e-6 ? unrot[2] / sc[2] : unrot[2],
   ];
 }
+
+// ---------------------------------------------------------------------------
+// Curve Loft Tool (Blender-style Loft / Skinning across 2+ Curve objects)
+// ---------------------------------------------------------------------------
+export interface CurveLoftOptions {
+  /** Resolution along each curve profile (number of quad segments across U). */
+  segmentsU: number;
+  /** Subdivisions between each consecutive pair of curves (along V). */
+  segmentsV: number;
+  /** Smooth Catmull-Rom interpolation across 3+ curves instead of linear skinning. */
+  smoothInterp: boolean;
+  /** Close loft surface from the last curve back to the first curve. */
+  cyclicV: boolean;
+  /** Automatically order selected curves sequentially along their main spatial axis. */
+  autoSort: boolean;
+  /** Automatically flip curve direction (and align cyclic seam) to prevent twisting. */
+  autoFlip: boolean;
+  /** Close start and end caps when profiles are closed loops and cyclicV is off. */
+  fillCaps: boolean;
+}
+
+export const DEFAULT_CURVE_LOFT_OPTIONS: CurveLoftOptions = {
+  segmentsU: 20,
+  segmentsV: 2,
+  smoothInterp: true,
+  cyclicV: false,
+  autoSort: true,
+  autoFlip: true,
+  fillCaps: false,
+};
+
+function curveLocalToWorld(pos: Vec3, curveObj: Pick<SceneObject, 'origin' | 'rotation' | 'scale'>): Vec3 {
+  const origin: Vec3 = curveObj.origin ? ([...curveObj.origin] as Vec3) : [0, 0, 0];
+  const rot = getObjectRotation(curveObj);
+  const sc = getObjectScale(curveObj);
+  const scaled: Vec3 = [pos[0] * sc[0], pos[1] * sc[1], pos[2] * sc[2]];
+  return vAdd(origin, rotateEulerXYZ(scaled, rot));
+}
+
+function resamplePolylineUniform(
+  pts: Vec3[],
+  targetCount: number,
+  cyclic: boolean
+): Vec3[] {
+  if (pts.length === 0) return Array.from({ length: targetCount }, () => [0, 0, 0] as Vec3);
+  if (pts.length === 1) return Array.from({ length: targetCount }, () => [...pts[0]] as Vec3);
+
+  const closedPts = cyclic ? [...pts, pts[0]] : pts;
+  const arc: number[] = [0];
+  for (let i = 1; i < closedPts.length; i++) {
+    arc.push(arc[i - 1] + vLen(vSub(closedPts[i], closedPts[i - 1])));
+  }
+  const totalLen = arc[arc.length - 1];
+  if (totalLen < 1e-6) {
+    return Array.from({ length: targetCount }, () => [...pts[0]] as Vec3);
+  }
+
+  const out: Vec3[] = [];
+  const denom = cyclic ? targetCount : Math.max(1, targetCount - 1);
+  let seg = 0;
+  for (let i = 0; i < targetCount; i++) {
+    const d = (i / denom) * totalLen;
+    while (seg < closedPts.length - 2 && arc[seg + 1] < d) seg++;
+    const segLen = Math.max(1e-8, arc[seg + 1] - arc[seg]);
+    const f = Math.max(0, Math.min(1, (d - arc[seg]) / segLen));
+    out.push(vLerp(closedPts[seg], closedPts[seg + 1], f));
+  }
+  return out;
+}
+
+function computeCentroid(pts: Vec3[]): Vec3 {
+  if (pts.length === 0) return [0, 0, 0];
+  let x = 0, y = 0, z = 0;
+  for (const p of pts) {
+    x += p[0];
+    y += p[1];
+    z += p[2];
+  }
+  const n = pts.length;
+  return [x / n, y / n, z / n];
+}
+
+function distSqSum(a: Vec3[], b: Vec3[]): number {
+  let sum = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const dx = a[i][0] - b[i][0];
+    const dy = a[i][1] - b[i][1];
+    const dz = a[i][2] - b[i][2];
+    sum += dx * dx + dy * dy + dz * dz;
+  }
+  return sum;
+}
+
+export type CurveLoftResult =
+  | { error: string }
+  | { mesh: MeshData; curveCount: number; vertexCount: number; faceCount: number };
+
+/**
+ * Generates an all-quad lofted surface mesh spanning 2 or more Curve objects in world space.
+ */
+export function loftCurvesToMesh(
+  curveObjects: SceneObject[],
+  options: Partial<CurveLoftOptions> = {}
+): CurveLoftResult {
+  const opts: CurveLoftOptions = { ...DEFAULT_CURVE_LOFT_OPTIONS, ...options };
+  const validCurves = curveObjects.filter(
+    (obj) => obj.curveData && obj.curveData.points.length >= 2
+  );
+  if (validCurves.length < 2) {
+    return { error: 'Loft membutuhkan minimal 2 objek Curve.' };
+  }
+
+  const segU = Math.max(2, Math.min(64, Math.round(opts.segmentsU)));
+  const segV = Math.max(1, Math.min(20, Math.round(opts.segmentsV)));
+  const allCyclic = validCurves.every((c) => Boolean(c.curveData!.cyclic && c.curveData!.points.length >= 3));
+  const cyclicU = allCyclic;
+  const colCount = cyclicU ? segU : segU + 1;
+
+  // 1. Sample every curve in world space and resample uniformly along arc length
+  let profiles: Array<{ pts: Vec3[]; centroid: Vec3; name: string }> = validCurves.map((obj) => {
+    const cd = obj.curveData!;
+    const rawSamples = sampleCurve({ ...cd, resolution: Math.max(cd.resolution, 16) });
+    // If cyclic, drop the duplicated closing endpoint before resampling
+    const baseSamples =
+      cd.cyclic && cd.points.length >= 3 && rawSamples.length > 1
+        ? rawSamples.slice(0, -1)
+        : rawSamples;
+    const worldPts = baseSamples.map((s) => curveLocalToWorld(s.pos, obj));
+    const resampled = resamplePolylineUniform(worldPts, colCount, cyclicU);
+    return {
+      pts: resampled,
+      centroid: computeCentroid(resampled),
+      name: obj.name,
+    };
+  });
+
+  // 2. Optional Auto-Sort sequentially along principal axis / nearest neighbor chain
+  if (opts.autoSort && profiles.length >= 3) {
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const pr of profiles) {
+      if (pr.centroid[0] < minX) minX = pr.centroid[0];
+      if (pr.centroid[0] > maxX) maxX = pr.centroid[0];
+      if (pr.centroid[1] < minY) minY = pr.centroid[1];
+      if (pr.centroid[1] > maxY) maxY = pr.centroid[1];
+      if (pr.centroid[2] < minZ) minZ = pr.centroid[2];
+      if (pr.centroid[2] > maxZ) maxZ = pr.centroid[2];
+    }
+    const spans = [maxX - minX, maxY - minY, maxZ - minZ];
+    const axis = spans[0] >= spans[1] && spans[0] >= spans[2] ? 0 : spans[1] >= spans[2] ? 1 : 2;
+    let startIdx = 0;
+    for (let i = 1; i < profiles.length; i++) {
+      if (profiles[i].centroid[axis] < profiles[startIdx].centroid[axis]) startIdx = i;
+    }
+    const ordered: typeof profiles = [profiles[startIdx]];
+    const remaining = profiles.filter((_, idx) => idx !== startIdx);
+    while (remaining.length > 0) {
+      const last = ordered[ordered.length - 1].centroid;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const d = vLen(vSub(remaining[i].centroid, last));
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      ordered.push(remaining.splice(bestIdx, 1)[0]);
+    }
+    profiles = ordered;
+  }
+
+  // 3. Optional Auto-Flip & cyclic seam alignment to prevent twisting
+  if (opts.autoFlip) {
+    for (let i = 1; i < profiles.length; i++) {
+      const prev = profiles[i - 1].pts;
+      const curr = profiles[i].pts;
+      const rev = [...curr].reverse();
+      if (!cyclicU) {
+        if (distSqSum(prev, rev) < distSqSum(prev, curr)) {
+          profiles[i].pts = rev;
+        }
+      } else {
+        let bestScore = Infinity;
+        let bestPts = curr;
+        const n = curr.length;
+        for (const candidate of [curr, rev]) {
+          for (let shift = 0; shift < n; shift++) {
+            const shifted = candidate.map((_, k) => candidate[(k + shift) % n]);
+            const score = distSqSum(prev, shifted);
+            if (score < bestScore) {
+              bestScore = score;
+              bestPts = shifted;
+            }
+          }
+        }
+        profiles[i].pts = bestPts;
+      }
+    }
+  }
+
+  // 4. Interpolate loft rows across profiles
+  const cyclicV = opts.cyclicV && profiles.length >= 3;
+  const numProfiles = profiles.length;
+  const spanCount = cyclicV ? numProfiles : numProfiles - 1;
+  const useSmooth = opts.smoothInterp && numProfiles >= 3;
+
+  const rows: Vec3[][] = [];
+  for (let i = 0; i < spanCount; i++) {
+    const p1 = profiles[i].pts;
+    const p2 = profiles[(i + 1) % numProfiles].pts;
+    const p0 = cyclicV ? profiles[(i - 1 + numProfiles) % numProfiles].pts : profiles[Math.max(0, i - 1)].pts;
+    const p3 = cyclicV ? profiles[(i + 2) % numProfiles].pts : profiles[Math.min(numProfiles - 1, i + 2)].pts;
+
+    for (let s = 0; s < segV; s++) {
+      const t = s / segV;
+      if (s === 0) {
+        rows.push(p1.map((pt) => [...pt] as Vec3));
+      } else if (useSmooth) {
+        const row: Vec3[] = [];
+        for (let k = 0; k < colCount; k++) {
+          row.push(catmullRom(p0[k], p1[k], p2[k], p3[k], t));
+        }
+        rows.push(row);
+      } else {
+        const row: Vec3[] = [];
+        for (let k = 0; k < colCount; k++) {
+          row.push(vLerp(p1[k], p2[k], t));
+        }
+        rows.push(row);
+      }
+    }
+  }
+  if (!cyclicV) {
+    rows.push(profiles[numProfiles - 1].pts.map((pt) => [...pt] as Vec3));
+  }
+
+  // 5. Emit vertices and quad faces with clean UV coordinates
+  const rowCount = rows.length;
+  const vertices: MeshVertex[] = [];
+  const faces: MeshFace[] = [];
+  let nextVertId = 0;
+  let nextFaceId = 0;
+
+  for (let r = 0; r < rowCount; r++) {
+    for (let c = 0; c < colCount; c++) {
+      vertices.push({ id: nextVertId++, pos: rows[r][c] });
+    }
+  }
+
+  const rowSegs = cyclicV ? rowCount : rowCount - 1;
+  const colSegs = cyclicU ? colCount : colCount - 1;
+  for (let r = 0; r < rowSegs; r++) {
+    const nextR = (r + 1) % rowCount;
+    const v0 = r / Math.max(1, rowSegs);
+    const v1 = (r + 1) / Math.max(1, rowSegs);
+    for (let c = 0; c < colSegs; c++) {
+      const nextC = cyclicU ? (c + 1) % colCount : c + 1;
+      const u0 = c / Math.max(1, colSegs);
+      const u1 = (c + 1) / Math.max(1, colSegs);
+      const a = r * colCount + c;
+      const b = r * colCount + nextC;
+      const cIdx = nextR * colCount + nextC;
+      const d = nextR * colCount + c;
+      faces.push({
+        id: nextFaceId++,
+        vertIds: [a, b, cIdx, d],
+        uvs: [
+          [u0, v0],
+          [u1, v0],
+          [u1, v1],
+          [u0, v1],
+        ],
+      });
+    }
+  }
+
+  // 6. Optional end caps for closed profiles when open along V
+  if (cyclicU && !cyclicV && opts.fillCaps && colCount >= 3) {
+    const startVerts: number[] = [];
+    const startUvs: Array<[number, number]> = [];
+    for (let c = colCount - 1; c >= 0; c--) {
+      startVerts.push(c);
+      const a = (c / colCount) * Math.PI * 2;
+      startUvs.push([0.5 + Math.cos(a) * 0.45, 0.5 + Math.sin(a) * 0.45]);
+    }
+    faces.push({ id: nextFaceId++, vertIds: startVerts, uvs: startUvs });
+
+    const endBase = (rowCount - 1) * colCount;
+    const endVerts: number[] = [];
+    const endUvs: Array<[number, number]> = [];
+    for (let c = 0; c < colCount; c++) {
+      endVerts.push(endBase + c);
+      const a = (c / colCount) * Math.PI * 2;
+      endUvs.push([0.5 + Math.cos(a) * 0.45, 0.5 + Math.sin(a) * 0.45]);
+    }
+    faces.push({ id: nextFaceId++, vertIds: endVerts, uvs: endUvs });
+  }
+
+  return {
+    mesh: { vertices, faces, nextVertId, nextFaceId },
+    curveCount: validCurves.length,
+    vertexCount: vertices.length,
+    faceCount: faces.length,
+  };
+}
+

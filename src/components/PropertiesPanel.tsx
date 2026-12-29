@@ -680,8 +680,8 @@ export const PropertiesPanel: React.FC<Props> = ({
                 </div>
                 {cg.enabled && (
                   <div className="space-y-2">
-                    <div className="grid grid-cols-4 gap-1">
-                      {(['round', 'ribbon', 'flat', 'square'] as CurveProfileType[]).map(
+                    <div className="grid grid-cols-5 gap-1">
+                      {(['round', 'plane', 'ribbon', 'flat', 'square'] as CurveProfileType[]).map(
                         (prof) => (
                           <button
                             key={prof}
@@ -700,14 +700,15 @@ export const PropertiesPanel: React.FC<Props> = ({
                         )
                       )}
                     </div>
-                    <label className="flex items-center gap-2 text-[11px] text-slate-300">
+                    <label className={`flex items-center gap-2 text-[11px] ${cg.profile === 'plane' ? 'text-slate-500 opacity-55' : 'text-slate-300'}`}>
                       <span className="w-16 shrink-0">Tebal</span>
                       <input
                         type="range"
                         min={0.005}
                         max={0.45}
                         step={0.005}
-                        value={cg.depth}
+                        disabled={cg.profile === 'plane'}
+                        value={cg.profile === 'plane' ? 0 : cg.depth}
                         onChange={(e) =>
                           updateCdLive({
                             ...cd,
@@ -732,10 +733,10 @@ export const PropertiesPanel: React.FC<Props> = ({
                             },
                           })
                         }
-                        className="touch-slider flex-1"
+                        className="touch-slider flex-1 disabled:cursor-not-allowed"
                       />
                       <span className="w-10 text-right font-mono text-[10px]">
-                        {cg.depth.toFixed(2)}
+                        {cg.profile === 'plane' ? '0.00' : cg.depth.toFixed(2)}
                       </span>
                     </label>
                     {cg.profile !== 'round' && (
@@ -937,19 +938,21 @@ export const PropertiesPanel: React.FC<Props> = ({
                           {cd.resolution}
                         </span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateCd({ ...cd, geometry: { ...cg, fillCaps: !cg.fillCaps } })
-                        }
-                        className={`h-7 px-2.5 rounded-lg border text-[10px] font-semibold shrink-0 ${
-                          cg.fillCaps
-                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                            : 'bg-[#202530] border-white/10 text-slate-400'
-                        }`}
-                      >
-                        Fill Caps
-                      </button>
+                      {cg.profile !== 'plane' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCd({ ...cd, geometry: { ...cg, fillCaps: !cg.fillCaps } })
+                          }
+                          className={`h-7 px-2.5 rounded-lg border text-[10px] font-semibold shrink-0 ${
+                            cg.fillCaps
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                              : 'bg-[#202530] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          Fill Caps
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

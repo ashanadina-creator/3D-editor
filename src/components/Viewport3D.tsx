@@ -123,6 +123,11 @@ import {
   worldToCurveLocal,
 } from '../engine/curveEngine';
 import { CurvePoint, CurveProfileType } from '../engine/types';
+import {
+  buildThreeClippingPlanes,
+  HideVolumeConfig,
+  isPointHiddenByClip,
+} from '../engine/hideVolume';
 
 interface SilhouetteEdgeEntry {
   ax: number; ay: number; az: number;
@@ -345,11 +350,13 @@ interface Viewport3DProps {
     surfaceOffset: number;
     profile: CurveProfileType;
     depth: number;
+    extrude?: number;
     cyclic: boolean;
   };
   onCommitCurveStroke?: (points: CurvePoint[]) => void;
   onLiveMoveCurvePoint?: (objectId: string, pointId: string, localPos: Vec3, localNormal?: Vec3) => void;
   onCommitCurvePointMove?: () => void;
+  hideVolume?: HideVolumeConfig;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -363,6 +370,81 @@ const _quatA = new THREE.Quaternion();
 const _quatB = new THREE.Quaternion();
 const _planeA = new THREE.Plane();
 const _upVec = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Recomputes smooth averaged normals for non-indexed geometries using cornerVertIds,
+ * avoiding Three.js computeVertexNormals() flattening smooth-shaded rigged meshes.
+ */
+function recomputeGeometryNormals(
+  geom: THREE.BufferGeometry,
+  cornerVertIds: number[],
+  smoothShading: boolean
+): void {
+  if (!smoothShading) {
+    geom.computeVertexNormals();
+    return;
+  }
+  const posAttr = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
+  let normAttr = geom.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  if (!posAttr) return;
+  const pos = posAttr.array as Float32Array;
+  const count = posAttr.count;
+  if (!normAttr || normAttr.count !== count) {
+    normAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+    geom.setAttribute('normal', normAttr);
+  }
+  const nArr = normAttr.array as Float32Array;
+  const acc = new Map<number, [number, number, number]>();
+
+  const triCount = Math.floor(Math.min(count, cornerVertIds.length) / 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const i1 = i0 + 1;
+    const i2 = i0 + 2;
+    const ax = pos[i0 * 3], ay = pos[i0 * 3 + 1], az = pos[i0 * 3 + 2];
+    const e1x = pos[i1 * 3] - ax, e1y = pos[i1 * 3 + 1] - ay, e1z = pos[i1 * 3 + 2] - az;
+    const e2x = pos[i2 * 3] - ax, e2y = pos[i2 * 3 + 1] - ay, e2z = pos[i2 * 3 + 2] - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+
+    for (let k = 0; k < 3; k++) {
+      const vid = cornerVertIds[i0 + k];
+      const existing = acc.get(vid);
+      if (existing) {
+        existing[0] += nx;
+        existing[1] += ny;
+        existing[2] += nz;
+      } else {
+        acc.set(vid, [nx, ny, nz]);
+      }
+    }
+  }
+
+  for (const v of acc.values()) {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len > 1e-8) {
+      v[0] /= len;
+      v[1] /= len;
+      v[2] /= len;
+    } else {
+      v[0] = 0;
+      v[1] = 1;
+      v[2] = 0;
+    }
+  }
+
+  const maxIdx = Math.min(count, cornerVertIds.length);
+  for (let i = 0; i < maxIdx; i++) {
+    const v = acc.get(cornerVertIds[i]);
+    if (v) {
+      nArr[i * 3] = v[0];
+      nArr[i * 3 + 1] = v[1];
+      nArr[i * 3 + 2] = v[2];
+    }
+  }
+  normAttr.needsUpdate = true;
+}
 const _targetPos = new THREE.Vector3();
 
 const _targetLook = new THREE.Vector3();
@@ -926,6 +1008,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.localClippingEnabled = true;
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.style.display = 'block';
@@ -4223,7 +4306,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 arr[i * 3 + 2] = pt[2];
               }
               posAttr.needsUpdate = true;
-              binding.solidMesh.geometry.computeVertexNormals();
+              recomputeGeometryNormals(
+                binding.solidMesh.geometry,
+                binding.cornerVertIds,
+                binding.smoothShading
+              );
               binding.solidMesh.geometry.computeBoundingSphere();
             }
             if (binding.wireLines) {
@@ -4309,7 +4396,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                     arr[i * 3 + 2] = pt[2];
                   }
                   posAttr.needsUpdate = true;
-                  binding.solidMesh.geometry.computeVertexNormals();
+                  recomputeGeometryNormals(
+                    binding.solidMesh.geometry,
+                    binding.cornerVertIds,
+                    binding.smoothShading
+                  );
                   binding.solidMesh.geometry.computeBoundingSphere();
                 }
                 if (binding.wireLines) {
@@ -6347,6 +6438,11 @@ startObjPivotMatInv: undefined,
         for (const vid of verticesToTransform) {
           const v = vMap.get(vid);
           if (!v) continue;
+          if (!ds.isObjectTransform && propsRef.current.hideVolume && propsRef.current.hideVolume.mode !== 'off') {
+            _vec3B.set(v.pos[0], v.pos[1], v.pos[2]);
+            if (ds.startObjPivotMat) _vec3B.applyMatrix4(ds.startObjPivotMat);
+            if (isPointHiddenByClip([_vec3B.x, _vec3B.y, _vec3B.z], propsRef.current.hideVolume)) continue;
+          }
           const original: Vec3 = [...v.pos] as Vec3;
           _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(editLocalMat);
           const transformed: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
@@ -6859,7 +6955,9 @@ startObjPivotMatInv: undefined,
               pointerNdc.x = (px / Math.max(1, rectWidth)) * 2 - 1;
               pointerNdc.y = -(py / Math.max(1, rectHeight)) * 2 + 1;
               raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
-              const hits = raycaster.intersectObjects(pickMeshes, false);
+              const hits = raycaster
+                .intersectObjects(pickMeshes, false)
+                .filter((h) => !isPointHiddenByClip([h.point.x, h.point.y, h.point.z], p.hideVolume));
               const hitObjId = hits[0]?.object.userData.objectId as string | undefined;
               if (hitObjId) result.objectIds.add(hitObjId);
             }
@@ -6908,6 +7006,7 @@ startObjPivotMatInv: undefined,
 
         if (p.selectionMode === 'vertex') {
           for (const vertex of candidateMesh.vertices) {
+            if (isPointHiddenByClip(vertex.pos, p.hideVolume)) continue;
             const point = project(vertex.pos);
             if (!point || !isInside(point.x, point.y)) continue;
             if (!isVisibleFromCamera(vertex.pos)) continue;
@@ -6945,6 +7044,7 @@ startObjPivotMatInv: undefined,
               (a.pos[1] + b.pos[1]) / 2,
               (a.pos[2] + b.pos[2]) / 2,
             ];
+            if (isPointHiddenByClip(midpoint, p.hideVolume)) continue;
             if (!isVisibleFromCamera(midpoint)) continue;
             let originalKey = edge.key;
             if (hasMirror && mirrorEval) {
@@ -6979,6 +7079,7 @@ startObjPivotMatInv: undefined,
               points.reduce((sum: number, point: Vec3) => sum + point[1], 0) / points.length,
               points.reduce((sum: number, point: Vec3) => sum + point[2], 0) / points.length,
             ];
+            if (isPointHiddenByClip(center, p.hideVolume)) continue;
             const screenPoint = project(center);
             if (!screenPoint || !isInside(screenPoint.x, screenPoint.y)) continue;
             if (!isVisibleFromCamera(center, face.id)) continue;
@@ -7944,7 +8045,9 @@ startObjPivotMatInv: undefined,
             targets.push(entry.mesh);
             meshToId.set(entry.mesh, id);
           }
-          const hits = raycaster.intersectObjects(targets, false);
+          const hits = raycaster
+            .intersectObjects(targets, false)
+            .filter((h) => !isPointHiddenByClip([h.point.x, h.point.y, h.point.z], p.hideVolume));
           if (hits.length > 0) {
             const hitId = meshToId.get(hits[0].object);
             if (hitId) p.onSelectObject(hitId, e.shiftKey || p.multiSelect ? { multi: true } : undefined);
@@ -7971,7 +8074,9 @@ startObjPivotMatInv: undefined,
           const hitEntry = cageHit ?? (hasMirrorEval ? activeHit : baseHit);
           if (!hitEntry) return;
           raycaster.setFromCamera(pointerNdc, curCam);
-          const hits = raycaster.intersectObject(hitEntry.mesh, false);
+          const hits = raycaster
+            .intersectObject(hitEntry.mesh, false)
+            .filter((h) => !isPointHiddenByClip([h.point.x, h.point.y, h.point.z], p.hideVolume));
           if (hits.length > 0 && hits[0].faceIndex != null) {
             const rawFaceId = hitEntry.triToFaceId[hits[0].faceIndex];
             if (rawFaceId !== undefined) {
@@ -8034,6 +8139,7 @@ startObjPivotMatInv: undefined,
             }
 
             _vec3A.set(v.pos[0], v.pos[1], v.pos[2]);
+            if (isPointHiddenByClip([_vec3A.x, _vec3A.y, _vec3A.z], p.hideVolume)) continue;
             _vec3B.copy(_vec3A).project(curCam);
             if (_vec3B.z < -1 || _vec3B.z > 1) continue;
             const sx = ((_vec3B.x + 1) / 2) * rect.width;
@@ -8131,6 +8237,7 @@ startObjPivotMatInv: undefined,
               const mx = (vA.pos[0] + vB.pos[0]) / 2;
               const my = (vA.pos[1] + vB.pos[1]) / 2;
               const mz = (vA.pos[2] + vB.pos[2]) / 2;
+              if (isPointHiddenByClip([mx, my, mz], p.hideVolume)) continue;
               const midWorld = new THREE.Vector3(mx, my, mz);
               const midProj = midWorld.clone().project(curCam);
 
@@ -8362,6 +8469,70 @@ startObjPivotMatInv: undefined,
       if (rt.lockedMirrorOutlineMesh) {
         rt.lockedMirrorOutlineMesh.geometry.dispose();
         rt.lockedMirrorOutlineMesh = null;
+      }
+
+      const hideClip = buildThreeClippingPlanes(props.hideVolume);
+      if (props.hideVolume && props.hideVolume.mode !== 'off') {
+        const hv = props.hideVolume;
+        const hvGroup = new THREE.Group();
+        hvGroup.position.set(hv.position[0], hv.position[1], hv.position[2]);
+        hvGroup.rotation.set(
+          (hv.rotation[0] * Math.PI) / 180,
+          (hv.rotation[1] * Math.PI) / 180,
+          (hv.rotation[2] * Math.PI) / 180,
+          'XYZ'
+        );
+        if (hv.mode === 'plane') {
+          const pGeo = new THREE.PlaneGeometry(14, 14, 14, 14);
+          pGeo.rotateX(-Math.PI / 2);
+          const pMat = new THREE.MeshBasicMaterial({
+            color: hv.invert ? 0xf59e0b : 0x22d3ee,
+            transparent: true,
+            opacity: 0.1,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          hvGroup.add(new THREE.Mesh(pGeo, pMat));
+          const gridGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(14, 14).rotateX(-Math.PI / 2));
+          hvGroup.add(
+            new THREE.LineSegments(
+              gridGeo,
+              new THREE.LineBasicMaterial({ color: hv.invert ? 0xfbbf24 : 0x67e8f9, transparent: true, opacity: 0.65 })
+            )
+          );
+          const arrowDir = hv.invert ? -1 : 1;
+          const arrowPts = [
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(0, arrowDir * 0.7, 0),
+          ];
+          hvGroup.add(
+            new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(arrowPts),
+              new THREE.LineBasicMaterial({ color: hv.invert ? 0xfbbf24 : 0x22d3ee })
+            )
+          );
+        } else {
+          const sx = Math.max(0.1, Math.abs(hv.scale[0]) * 2);
+          const sy = Math.max(0.1, Math.abs(hv.scale[1]) * 2);
+          const sz = Math.max(0.1, Math.abs(hv.scale[2]) * 2);
+          const bGeo = new THREE.BoxGeometry(sx, sy, sz);
+          const bMat = new THREE.MeshBasicMaterial({
+            color: hv.invert ? 0xf59e0b : 0x22d3ee,
+            transparent: true,
+            opacity: 0.08,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          hvGroup.add(new THREE.Mesh(bGeo, bMat));
+          const eGeo = new THREE.EdgesGeometry(bGeo);
+          hvGroup.add(
+            new THREE.LineSegments(
+              eGeo,
+              new THREE.LineBasicMaterial({ color: hv.invert ? 0xfbbf24 : 0x67e8f9, transparent: true, opacity: 0.85 })
+            )
+          );
+        }
+        rt.mirrorGuideGroup.add(hvGroup);
       }
 
       const objectsById = new Map(props.objects.map((o) => [o.id, o]));
@@ -8911,6 +9082,8 @@ startObjPivotMatInv: undefined,
           polygonOffset: !hasAlphaCutout,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
+          clippingPlanes: hideClip.planes,
+          clipIntersection: hideClip.clipIntersection,
         });
         if (shaderActive && nodeShader) {
           solidMat.customProgramCacheKey = () => nodeShader.cacheKey;
@@ -8988,6 +9161,8 @@ startObjPivotMatInv: undefined,
                 : evalStack.hasPostMirrorModifiers
                 ? 0.25
                 : 0.65,
+            clippingPlanes: hideClip.planes,
+            clipIntersection: hideClip.clipIntersection,
           });
           const wireLines = new THREE.LineSegments(
             isActive && props.selectionMode === 'edge' ? cageBuilt.wireGeo : displayBuilt.wireGeo,
@@ -9225,6 +9400,8 @@ startObjPivotMatInv: undefined,
                 opacity: 0.48,
                 side: THREE.DoubleSide,
                 depthTest: props.shadingMode !== 'xray',
+                clippingPlanes: hideClip.planes,
+                clipIntersection: hideClip.clipIntersection,
               })
             );
             if (hasObjTransform) applyObjPivot(selFaceMesh);
@@ -9236,7 +9413,7 @@ startObjPivotMatInv: undefined,
           // Edge selection color is applied directly to the existing cage wire geometry.
 
           // Vertex points (InstancedMesh) in vertex mode across base, mirrored, & shrinkwrapped cage
-          const vertSource =
+          const rawVertSource =
             hasMirror && mirrorEval
               ? cageMeshData.vertices.filter((v) => {
                   const org = mirrorEval.vertOrigins.get(v.id);
@@ -9245,6 +9422,16 @@ startObjPivotMatInv: undefined,
                     !hiddenVertexIds.has(org.origVertId);
                 })
               : cageMeshData.vertices.filter((vertex) => !hiddenVertexIds.has(vertex.id));
+          const vertSource =
+            props.hideVolume && props.hideVolume.mode !== 'off'
+              ? rawVertSource.filter((v) => {
+                  if (hasObjTransform) {
+                    _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(objPivotMat);
+                    return !isPointHiddenByClip([_vec3A.x, _vec3A.y, _vec3A.z], props.hideVolume);
+                  }
+                  return !isPointHiddenByClip(v.pos, props.hideVolume);
+                })
+              : rawVertSource;
 
           if (
             (props.selectionMode === 'vertex' || props.transformMode === 'smear') &&
@@ -10107,6 +10294,7 @@ startObjPivotMatInv: undefined,
       props.rigSelection,
       props.curveEditMode,
       props.curveDrawMode,
+      props.hideVolume,
       props.pieSession,
     ]);
 

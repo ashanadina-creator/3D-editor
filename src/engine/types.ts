@@ -148,6 +148,8 @@ export interface MirrorConfig {
   mergeThreshold: number;
   bisect: boolean;
   preventCrossing?: boolean;
+  /** Blender-style Clipping: lock vertices touching the symmetry plane so they cannot detach. */
+  clipping?: boolean;
   /** Prevent editing geometry generated on mirrored sides in Edit Mode. */
   lockMirroredSide?: boolean;
   offsetX?: number;
@@ -229,7 +231,7 @@ export interface GeometryNodesModifierConfig {
 }
 
 export type CurveType = 'catmull' | 'bezier' | 'poly';
-export type CurveProfileType = 'round' | 'flat' | 'square' | 'ribbon';
+export type CurveProfileType = 'round' | 'plane' | 'flat' | 'square' | 'ribbon';
 export type CurveDeformAxis = 'x' | 'y' | 'z' | '-x' | '-y' | '-z';
 
 export interface CurvePoint {
