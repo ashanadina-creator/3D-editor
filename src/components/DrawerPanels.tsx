@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
+  Spline,
   Trash2,
 } from 'lucide-react';
 import {
@@ -25,7 +26,8 @@ import {
   getSubdivideConfig,
 } from '../engine/meshModifiers';
 import { getArmatureModifierConfig } from '../engine/rigging';
-import { isEmptyObject } from '../engine/objectCore';
+import { isCurveObject } from '../engine/objectCore';
+import { CurvePresetKind, getCurveModifierConfig } from '../engine/curveEngine';
 import { AnimatableSlider } from './AnimatableValue';
 import {
   ArmatureData,
@@ -53,6 +55,9 @@ import {
   DisplaceModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
+  CurveData,
+  CurveDeformAxis,
+  CurveModifierConfig,
   VertexDisplaySettings,
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
@@ -86,6 +91,16 @@ interface DrawerPanelsProps {
   onAddPrimitive: (type: PrimitiveType) => void;
   onAddEmpty?: () => void;
   onAddBone?: () => void;
+  onAddCurvePreset?: (preset: CurvePresetKind) => void;
+  onStartDrawCurve?: () => void;
+  curveEditMode?: boolean;
+  onToggleCurveEditMode?: (enabled: boolean) => void;
+  onUpdateCurveData?: (next: CurveData) => void;
+  onUpdateCurveDataLive?: (next: CurveData) => void;
+  onConvertCurveToMesh?: () => void;
+  onUpdateCurveMod?: (patch: Partial<CurveModifierConfig>) => void;
+  onUpdateCurveModLive?: (patch: Partial<CurveModifierConfig>) => void;
+  onApplyCurveMod?: () => void;
   onChangeDrawPrimitive: (type: PrimitiveType) => void;
   onChangeDrawOrientation: (orientation: 'camera' | 'world') => void;
   onChangeDrawModeType: (mode: 'free' | 'uniform' | 'sequence') => void;
@@ -227,16 +242,6 @@ interface DrawerPanelsProps {
   onChangePanelOpacity: (opacity: number) => void;
 }
 
-const COLOR_SWATCHES = [
-  '#cbd5e1',
-  '#94a3b8',
-  '#f59e0b',
-  '#38bdf8',
-  '#34d399',
-  '#f87171',
-  '#a78bfa',
-];
-
 const PRIMITIVES: { id: PrimitiveType; label: string; desc: string }[] = [
   { id: 'cube', label: 'Cube', desc: '6 quad faces' },
   { id: 'cylinder', label: 'Cylinder', desc: '12 radial segs' },
@@ -263,6 +268,16 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onAddPrimitive,
   onAddEmpty,
   onAddBone,
+  onAddCurvePreset,
+  onStartDrawCurve,
+  curveEditMode,
+  onToggleCurveEditMode,
+  onUpdateCurveData,
+  onUpdateCurveDataLive,
+  onConvertCurveToMesh,
+  onUpdateCurveMod,
+  onUpdateCurveModLive,
+  onApplyCurveMod,
   onChangeDrawPrimitive,
   onChangeDrawOrientation,
   onChangeDrawModeType,
@@ -418,6 +433,8 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   const smoothCfg = getSmoothModifierConfig(activeObject);
   const shrinkCfg = getShrinkwrapConfig(activeObject);
   const displaceCfg = getDisplaceConfig(activeObject);
+  const curveModCfg = getCurveModifierConfig(activeObject);
+  const curveObjects = objects.filter((o) => isCurveObject(o) && o.id !== activeObject?.id);
   const armCfg = getArmatureModifierConfig(activeObject);
   const activeArmature = armatures.find((a) => a.id === activeArmatureId) ?? armatures[0];
   const otherObjects = activeObject
@@ -430,12 +447,27 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     (smoothCfg.enabled ? 1 : 0) +
     (shrinkCfg.enabled ? 1 : 0) +
     (displaceCfg.enabled ? 1 : 0) +
+    (curveModCfg.enabled && curveModCfg.curveObjectId ? 1 : 0) +
     (armCfg.enabled && armCfg.armatureId ? 1 : 0);
 
   return (
     <div className="w-full max-h-[56vh] sm:max-h-[42vh] overflow-y-auto px-3 py-3 bg-[#181c24] border-t border-white/10 text-slate-100">
       {activeTab === 'customProperties' && <SceneCustomPropertiesPanel properties={sceneCustomProperties} objects={objects} onChange={onUpdateSceneCustomProperties} />}
-      {activeTab === 'properties' && <PropertiesPanel object={activeObject} objects={objects} sceneCustomProperties={sceneCustomProperties} onUpdateObject={onUpdateObject} />}
+      {activeTab === 'properties' && (
+        <PropertiesPanel
+          object={activeObject}
+          objects={objects}
+          armatures={armatures}
+          sceneCustomProperties={sceneCustomProperties}
+          onUpdateObject={onUpdateObject}
+          curveEditMode={curveEditMode}
+          onToggleCurveEditMode={onToggleCurveEditMode}
+          onStartDrawCurve={onStartDrawCurve}
+          onUpdateCurveData={onUpdateCurveData}
+          onUpdateCurveDataLive={onUpdateCurveDataLive}
+          onConvertCurveToMesh={onConvertCurveToMesh}
+        />
+      )}
       {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} sceneAnimTime={sceneAnimTime} onKeyframeShapeKey={onKeyframeShapeKey} />}
 
       {activeTab === 'create' && (
@@ -559,6 +591,49 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                     </div>
                     <Plus className="w-4 h-4 text-amber-400 shrink-0" />
                   </button>
+                )}
+              </div>
+            </div>
+          )}
+          {(onStartDrawCurve || onAddCurvePreset) && (
+            <div className="space-y-1.5 pt-1">
+              <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Curve &amp; Spline</div>
+              <div className="space-y-2">
+                {onStartDrawCurve && (
+                  <button
+                    type="button"
+                    onClick={onStartDrawCurve}
+                    className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/50 flex items-center justify-between text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Spline className="w-4 h-4 text-sky-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-sky-100 truncate">Gambar Curve di Surface</div>
+                        <div className="text-[10px] text-sky-200/75 truncate">Tarik bebas mengikuti permukaan mesh 3D</div>
+                      </div>
+                    </div>
+                    <Pencil className="w-4 h-4 text-sky-300 shrink-0" />
+                  </button>
+                )}
+                {onAddCurvePreset && (
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {([
+                      { id: 'path', label: 'Path' },
+                      { id: 'circle', label: 'Circle' },
+                      { id: 'arch', label: 'Arch' },
+                      { id: 'spiral', label: 'Spiral' },
+                    ] as const).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => onAddCurvePreset(preset.id)}
+                        className="min-h-[40px] px-2 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] border border-white/10 text-[11px] font-semibold text-slate-200 flex items-center justify-center gap-1"
+                      >
+                        <Plus className="w-3 h-3 text-sky-300 shrink-0" />
+                        <span>{preset.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
@@ -1302,12 +1377,176 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 )}
               </div>
 
-              {/* 7. Armature Modifier */}
+              {/* 7. Curve Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+                      <Spline className="w-4 h-4 text-sky-300 shrink-0" />
+                      <span>7. Curve Modifier</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Melengkungkan mesh mengikuti objek Curve
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextEnabled = !curveModCfg.enabled;
+                        const autoCurveId =
+                          curveModCfg.curveObjectId && curveObjects.some((c) => c.id === curveModCfg.curveObjectId)
+                            ? curveModCfg.curveObjectId
+                            : curveObjects[0]?.id ?? null;
+                        onUpdateCurveMod?.({ enabled: nextEnabled, curveObjectId: autoCurveId });
+                      }}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold ${
+                        curveModCfg.enabled
+                          ? 'bg-sky-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {curveModCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {curveModCfg.enabled && curveModCfg.curveObjectId && onApplyCurveMod && (
+                      <button
+                        type="button"
+                        onClick={onApplyCurveMod}
+                        className="min-h-[40px] px-3 rounded-xl bg-emerald-500 text-slate-950 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Check className="w-4 h-4" />
+                        Apply
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {curveModCfg.enabled && (
+                  <div className="space-y-2.5 pt-1">
+                    {curveObjects.length === 0 ? (
+                      <div className="rounded-lg bg-amber-500/10 border border-amber-400/30 px-2.5 py-2 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                        <span>Belum ada objek Curve di scene.</span>
+                        {onStartDrawCurve && (
+                          <button
+                            type="button"
+                            onClick={onStartDrawCurve}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 text-[10px] font-bold shrink-0"
+                          >
+                            Gambar Curve
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-slate-400">Target Curve</span>
+                          <select
+                            value={curveModCfg.curveObjectId ?? ''}
+                            onChange={(e) => onUpdateCurveMod?.({ curveObjectId: e.target.value || null })}
+                            className="w-full h-10 rounded-lg bg-[#181c24] border border-white/15 px-2.5 text-xs font-semibold text-slate-100"
+                          >
+                            <option value="">-- Pilih Curve --</option>
+                            {curveObjects.map((c) => (
+                              <option key={c.id} value={c.id}>{c.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="space-y-1">
+                          <span className="text-[11px] text-slate-400">Deform Axis</span>
+                          <div className="grid grid-cols-6 gap-1">
+                            {(['x', 'y', 'z', '-x', '-y', '-z'] as CurveDeformAxis[]).map((axis) => (
+                              <button
+                                key={axis}
+                                type="button"
+                                onClick={() => onUpdateCurveMod?.({ deformAxis: axis })}
+                                className={`h-9 rounded-lg border text-[11px] font-bold uppercase ${
+                                  curveModCfg.deformAxis === axis
+                                    ? 'bg-sky-400/25 border-sky-400 text-sky-100'
+                                    : 'bg-[#181c24] border-white/10 text-slate-300'
+                                }`}
+                              >
+                                {axis}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <AnimatableSlider
+                          id={`obj:${activeObject.id}:curveMod.offset`}
+                          label="Offset"
+                          min={-4}
+                          max={4}
+                          step={0.02}
+                          value={curveModCfg.offset}
+                          onChangeLive={(v) => onUpdateCurveModLive?.({ offset: v })}
+                          onCommit={(v) => onUpdateCurveMod?.({ offset: v })}
+                          formatValue={(v) => v.toFixed(2)}
+                          className="px-0.5"
+                        />
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateCurveMod?.({ fitToCurve: !curveModCfg.fitToCurve })}
+                            className={`h-9 rounded-lg border text-[10px] font-semibold ${
+                              curveModCfg.fitToCurve
+                                ? 'bg-sky-400/25 border-sky-400 text-sky-100'
+                                : 'bg-[#181c24] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            Fit to Curve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateCurveMod?.({ useRadius: !curveModCfg.useRadius })}
+                            className={`h-9 rounded-lg border text-[10px] font-semibold ${
+                              curveModCfg.useRadius
+                                ? 'bg-sky-400/25 border-sky-400 text-sky-100'
+                                : 'bg-[#181c24] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            Radius
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateCurveMod?.({ useTwist: !curveModCfg.useTwist })}
+                            className={`h-9 rounded-lg border text-[10px] font-semibold ${
+                              curveModCfg.useTwist
+                                ? 'bg-sky-400/25 border-sky-400 text-sky-100'
+                                : 'bg-[#181c24] border-white/10 text-slate-300'
+                            }`}
+                          >
+                            Twist
+                          </button>
+                        </div>
+                        {curveModCfg.useTwist && (
+                          <label className="block space-y-1">
+                            <span className="flex justify-between text-[11px] text-slate-300">
+                              <span>Twist Offset</span>
+                              <span className="font-mono-num">{Math.round((curveModCfg.twistOffset * 180) / Math.PI)}°</span>
+                            </span>
+                            <input
+                              type="range"
+                              min={-Math.PI * 2}
+                              max={Math.PI * 2}
+                              step={0.05}
+                              value={curveModCfg.twistOffset}
+                              onChange={(e) => onUpdateCurveModLive?.({ twistOffset: Number(e.target.value) })}
+                              onPointerUp={(e) => onUpdateCurveMod?.({ twistOffset: Number((e.target as HTMLInputElement).value) })}
+                              onTouchEnd={(e) => onUpdateCurveMod?.({ twistOffset: Number((e.target as HTMLInputElement).value) })}
+                              className="touch-slider w-full"
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 8. Armature Modifier */}
               <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">
-                      7. Armature Modifier
+                      8. Armature Modifier
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Rigging &amp; skinning skeletal animation dengan dukungan IK
@@ -1893,130 +2132,6 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             onAssignObjectToGroup={onAssignObjectToGroup}
             onAssignArmatureToGroup={onAssignArmatureToGroup}
           />
-
-          {activeObject && isEmptyObject(activeObject) ? (
-            <div className="pt-2 border-t border-white/10 space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-200">
-                  <Crosshair className="w-3.5 h-3.5" />
-                  <span>Empty Controller</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {(['axes', 'diamond', 'sphere'] as const).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => onUpdateObject(activeObject.id, { emptyDisplay: mode })}
-                      className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-medium capitalize ${
-                        (activeObject.emptyDisplay ?? 'axes') === mode
-                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
-                          : 'bg-[#222630] border-white/10 text-slate-300'
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {activeObject.ikLink && (
-                <div className="rounded-lg bg-cyan-500/10 border border-cyan-400/25 px-2.5 py-1.5 text-[11px] text-cyan-100">
-                  Mengontrol {activeObject.ikLink.role === 'target' ? 'IK Target' : 'IK Pole'} pada{' '}
-                  <strong className="font-semibold">
-                    {armatures.find((a) => a.id === activeObject.ikLink?.armatureId)?.name ?? 'Armature'}
-                  </strong>
-                </div>
-              )}
-              <AnimatableSlider
-                id="ui:empty.size"
-                label="Ukuran Empty"
-                min={0.05}
-                max={1.2}
-                step={0.02}
-                value={activeObject.emptySize ?? 0.35}
-                onChangeLive={(v) => onUpdateObject(activeObject.id, { emptySize: v })}
-                formatValue={(v) => `${v.toFixed(2)}`}
-                labelWidthClass="w-24"
-                valueWidthClass="w-11"
-              />
-            </div>
-          ) : activeObject && (
-            <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5">
-                {COLOR_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => onUpdateObject(activeObject.id, { color: hex })}
-                    aria-label={`Color ${hex}`}
-                    className={`w-7 h-7 rounded-lg border ${
-                      activeObject.color === hex
-                        ? 'border-white scale-110'
-                        : 'border-white/20'
-                    }`}
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateObject(activeObject.id, {
-                    smoothShading: !activeObject.smoothShading,
-                  })
-                }
-                className="min-h-[38px] px-3 rounded-lg bg-[#222630] border border-white/10 text-xs font-medium text-slate-200"
-              >
-                Shading: {activeObject.smoothShading ? 'Smooth' : 'Flat'}
-              </button>
-            </div>
-          )}
-
-          {/* Vertex Display Settings */}
-          <div className="pt-2.5 border-t border-white/10 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-slate-200">
-                Tampilan Vertex
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateVertexDisplay({
-                      constantScreenSize: !vertexDisplay.constantScreenSize,
-                    })
-                  }
-                  className={`min-h-[38px] px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
-                    vertexDisplay.constantScreenSize
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                      : 'bg-[#222630] border-white/10 text-slate-300'
-                  }`}
-                >
-                  Ukuran Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
-                  }
-                  className="min-h-[38px] px-2.5 rounded-lg bg-[#222630] border border-white/10 text-xs text-slate-300"
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
-            <AnimatableSlider
-              id="ui:vertex.size"
-              label="Ukuran Vertex"
-              min={0.2}
-              max={1.8}
-              step={0.05}
-              value={vertexDisplay.size}
-              onChangeLive={(v) => onUpdateVertexDisplay({ size: v })}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              labelWidthClass="w-24"
-              valueWidthClass="w-11"
-            />
-          </div>
         </div>
       )}
 
@@ -2184,6 +2299,57 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-100">
+                  Tampilan Vertex
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Atur ukuran titik vertex saat mengedit mesh di viewport
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({
+                      constantScreenSize: !vertexDisplay.constantScreenSize,
+                    })
+                  }
+                  className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    vertexDisplay.constantScreenSize
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-[#181c24] border-white/10 text-slate-300'
+                  }`}
+                >
+                  Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                  }
+                  className="min-h-[34px] px-2.5 rounded-lg bg-[#181c24] border border-white/10 text-[11px] font-medium text-slate-300"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+            <AnimatableSlider
+              id="ui:vertex.size"
+              label="Ukuran Vertex"
+              min={0.2}
+              max={1.8}
+              step={0.05}
+              value={vertexDisplay.size}
+              onChangeLive={(v) => onUpdateVertexDisplay({ size: v })}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              labelWidthClass="w-24"
+              valueWidthClass="w-11"
+            />
           </div>
         </div>
       )}

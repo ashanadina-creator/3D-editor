@@ -16,6 +16,7 @@ import {
   Slash,
   Maximize,
   Minimize,
+  PenTool,
 } from 'lucide-react';
 import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
 
@@ -24,6 +25,10 @@ interface TopBarProps {
   boneModeActive?: boolean;
   groupModeActive?: boolean;
   emptyModeActive?: boolean;
+  curveModeActive?: boolean;
+  curveEditActive?: boolean;
+  curveDrawActive?: boolean;
+  onCurveModeAction?: (mode: 'object' | 'edit' | 'draw') => void;
   shadingMode: ShadingMode;
   gizmoOrientation: GizmoOrientation;
   onChangeGizmoOrientation: (orientation: GizmoOrientation) => void;
@@ -62,6 +67,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   boneModeActive = false,
   groupModeActive = false,
   emptyModeActive = false,
+  curveModeActive = false,
+  curveEditActive = false,
+  curveDrawActive = false,
+  onCurveModeAction,
   shadingMode,
   gizmoOrientation,
   onChangeGizmoOrientation,
@@ -131,7 +140,31 @@ export const TopBar: React.FC<TopBarProps> = ({
         aria-label="Selection Mode"
         className="flex items-center bg-[#111318] p-1 rounded-xl border border-white/10 gap-0.5 shrink-0"
       >
-        {(() => {
+        {curveModeActive && !boneModeActive && selectionMode !== 'bone' ? (
+          <>
+            {[
+              { id: 'object' as const, label: 'Obj', icon: <Box className="w-4 h-4" />, active: !curveEditActive && !curveDrawActive },
+              { id: 'edit' as const, label: 'Titik', icon: <CircleDot className="w-4 h-4" />, active: curveEditActive },
+              { id: 'draw' as const, label: 'Draw', icon: <PenTool className="w-4 h-4" />, active: curveDrawActive },
+            ].map((cm) => (
+              <button
+                key={cm.id}
+                type="button"
+                role="tab"
+                aria-selected={cm.active}
+                onClick={() => onCurveModeAction?.(cm.id)}
+                className={`select-none min-h-[36px] px-2.5 sm:px-3.5 rounded-lg flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  cm.active
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {cm.icon}
+                <span className="hidden xs:inline sm:inline">{cm.label}</span>
+              </button>
+            ))}
+          </>
+        ) : (() => {
           const baseModes =
             boneModeActive || selectionMode === 'bone'
               ? BONE_MODES

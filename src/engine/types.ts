@@ -228,6 +228,69 @@ export interface GeometryNodesModifierConfig {
   baseOrigin?: Vec3;
 }
 
+export type CurveType = 'catmull' | 'bezier' | 'poly';
+export type CurveProfileType = 'round' | 'flat' | 'square' | 'ribbon';
+export type CurveDeformAxis = 'x' | 'y' | 'z' | '-x' | '-y' | '-z';
+
+export interface CurvePoint {
+  id: string;
+  /** Local position relative to the Curve object's origin. */
+  pos: Vec3;
+  /** Optional Bezier incoming handle offset relative to pos. */
+  handleIn?: Vec3;
+  /** Optional Bezier outgoing handle offset relative to pos. */
+  handleOut?: Vec3;
+  /** Per-point cross-section radius multiplier (default 1). */
+  radius?: number;
+  /** Per-point twist/tilt angle in radians (default 0). */
+  tilt?: number;
+  /** Optional surface normal captured when drawing on a mesh surface. */
+  normal?: Vec3;
+}
+
+export interface CurveGeometryConfig {
+  enabled: boolean;
+  profile: CurveProfileType;
+  /** Tube radius or half-thickness of profile. */
+  depth: number;
+  /** Extra half-width for flat/ribbon/square profiles. */
+  extrude: number;
+  /** Number of radial segments around a round profile (3..24). */
+  bevelResolution: number;
+  fillCaps: boolean;
+  /** Start radius taper multiplier (0..1). */
+  taperStart: number;
+  /** End radius taper multiplier (0..1). */
+  taperEnd: number;
+}
+
+export interface CurveData {
+  type: CurveType;
+  points: CurvePoint[];
+  cyclic: boolean;
+  /** Subdivisions per spline span. */
+  resolution: number;
+  /** Offset along captured surface normals when drawing on meshes. */
+  surfaceOffset?: number;
+  geometry: CurveGeometryConfig;
+}
+
+export interface CurveModifierConfig {
+  enabled: boolean;
+  curveObjectId: string | null;
+  deformAxis: CurveDeformAxis;
+  /** Slide offset along the curve arc length (world units). */
+  offset: number;
+  /** Stretch mesh along the deform axis to match total curve length. */
+  fitToCurve: boolean;
+  /** Scale mesh cross-section by curve point radius. */
+  useRadius: boolean;
+  /** Rotate mesh cross-section by curve point tilt. */
+  useTwist: boolean;
+  /** Extra twist offset in radians applied across the curve. */
+  twistOffset: number;
+}
+
 export interface BoneData {
   id: string;
   name: string;
@@ -939,7 +1002,7 @@ export interface ObjectGroup {
   color?: string;
 }
 
-export type ObjectKind = 'mesh' | 'empty';
+export type ObjectKind = 'mesh' | 'empty' | 'curve';
 export type EmptyDisplayType = 'axes' | 'diamond' | 'sphere';
 
 export interface EmptyIKLink {
@@ -1023,6 +1086,10 @@ export interface SceneObject {
   emptyDisplay?: EmptyDisplayType;
   /** Visual helper radius when objectType === 'empty'. */
   emptySize?: number;
+  /** Permanent non-destructive Euler XYZ rotation (radians) around origin. */
+  rotation?: Vec3;
+  /** Permanent non-destructive per-axis scale around origin. */
+  scale?: Vec3;
   /** Euler XYZ rotation (radians) stored on Empty objects. */
   emptyRotation?: Vec3;
   /** Scale stored on Empty objects. */
@@ -1031,6 +1098,10 @@ export interface SceneObject {
   ikLink?: EmptyIKLink;
   /** Optional owning add-on ID (e.g. 'tree-generator', 'terrain-editor') for badge & toggle gating. */
   sourceAddonId?: string;
+  /** Parametric spline data when objectType === 'curve'. */
+  curveData?: CurveData;
+  /** Non-destructive Curve Modifier config for deforming a mesh along a Curve object. */
+  curveMod?: CurveModifierConfig;
   customProperties?: CustomPropertyDefinition[];
 }
 

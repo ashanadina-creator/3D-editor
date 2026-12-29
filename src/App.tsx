@@ -17,6 +17,10 @@ import { ViewportIcon } from './components/ViewportIcon';
 import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { ViewportSnapBar } from './components/ViewportSnapBar';
 import { ViewportAnimSlider } from './components/ViewportAnimSlider';
+import {
+  getObjectRotation,
+  getObjectScale,
+} from './engine/objectTransform';
 import { generateSampleBlueprintDataUrl } from './engine/blueprintGenerator';
 import {
   deleteSelectionFromMesh,
@@ -146,6 +150,9 @@ import {
   ShadingMode,
   ShrinkwrapModifierConfig,
   DisplaceModifierConfig,
+  CurveData,
+  CurveModifierConfig,
+  CurvePoint,
   SkeletalAnimationClip,
   SmearSettings,
   SmoothModifierConfig,
@@ -214,10 +221,23 @@ import {
   cloneSceneObjects,
   createDefaultMirrorConfig,
   createEmptyObject,
+  createCurveObject,
   createUniqueId,
   ensureIKControllerEmpties,
   isEmptyObject,
+  isCurveObject,
+  translateMesh,
 } from './engine/objectCore';
+import {
+  applyCurveModifier,
+  createCurvePreset,
+  createDefaultCurveData,
+  createDefaultCurveGeometry,
+  CurvePresetKind,
+  generateCurveMesh,
+  getCurveModifierConfig,
+} from './engine/curveEngine';
+import { CurveToolSettings, ViewportCurveBar } from './components/ViewportCurveBar';
 import {
   assignNewVerticesToGroups,
   ensureVertexGroups,
@@ -779,6 +799,17 @@ export default function App() {
   const [drawOrientation, setDrawOrientation] = useState<'camera' | 'world'>('camera');
   const [drawModeType, setDrawModeType] = useState<'free' | 'uniform' | 'sequence'>('free');
   const [drawSequenceStep, setDrawSequenceStep] = useState(1);
+  const [curveDrawMode, setCurveDrawMode] = useState(false);
+  const [curveEditMode, setCurveEditMode] = useState(false);
+  const [curveToolSettings, setCurveToolSettings] = useState<CurveToolSettings>({
+    surfaceSnap: true,
+    surfaceOffset: 0.015,
+    geometryEnabled: false,
+    profile: 'round',
+    depth: 0.06,
+    cyclic: false,
+  });
+  const curveDragBeforeRef = useRef<SceneObject[] | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [fpsVisible, setFpsVisible] = useState<boolean>(() => {
     try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
@@ -2254,7 +2285,7 @@ export default function App() {
       objectId: string,
       newMesh: MeshData,
       newOrigin?: Vec3,
-      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[],
       nextMirror?: MirrorConfig,
       emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
     ) => {
@@ -2389,10 +2420,18 @@ export default function App() {
       afterMesh: MeshData,
       _beforeOrigin?: Vec3,
       afterOrigin?: Vec3,
-      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+      childUpdates?: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[],
       nextMirror?: MirrorConfig,
       emptyTransform?: { rotation?: Vec3; scale?: Vec3 },
-      objectTransformDelta?: { rotationQuat?: [number, number, number, number]; scale?: Vec3 }
+      objectTransformDelta?: {
+        rotation?: Vec3;
+        scale?: Vec3;
+        rotationQuat?: [number, number, number, number];
+        deltaScale?: Vec3;
+        didRotate?: boolean;
+        didScale?: boolean;
+        didTranslate?: boolean;
+      }
     ) => {
       if (bridgeSession) setBridgeSession(null);
       const isObjOrGroup = selectionMode === 'object' || selectionMode === 'group';
@@ -2400,22 +2439,29 @@ export default function App() {
       const targetObjBefore = objects.find((o) => o.id === objectId);
       const isTargetEmpty = targetObjBefore ? isEmptyObject(targetObjBefore) : false;
 
-      // Determine whether an Object Mode transform rotated/scaled so Auto-Key stores
-      // non-destructive Pos/Rot/Scale on the track instead of double-applying baked vertices.
-      const dq = objectTransformDelta?.rotationQuat;
-      const ds = objectTransformDelta?.scale;
-      const didRotate = Boolean(
-        dq &&
-          (Math.abs(dq[0]) > 1e-4 || Math.abs(dq[1]) > 1e-4 || Math.abs(dq[2]) > 1e-4)
+      const beforeOrigMain: Vec3 = [
+        ...(_beforeOrigin ?? targetObjBefore?.origin ?? [0, 0, 0]),
+      ] as Vec3;
+      const afterOrigMain: Vec3 = [...(afterOrigin ?? beforeOrigMain)] as Vec3;
+      const moveDeltaMain: Vec3 = [
+        afterOrigMain[0] - beforeOrigMain[0],
+        afterOrigMain[1] - beforeOrigMain[1],
+        afterOrigMain[2] - beforeOrigMain[2],
+      ];
+      const didTranslateMain = Boolean(
+        objectTransformDelta?.didTranslate ??
+          (Math.abs(moveDeltaMain[0]) > 1e-4 ||
+            Math.abs(moveDeltaMain[1]) > 1e-4 ||
+            Math.abs(moveDeltaMain[2]) > 1e-4)
       );
-      const didScale = Boolean(
-        ds &&
-          (Math.abs(ds[0] - 1) > 1e-4 ||
-            Math.abs(ds[1] - 1) > 1e-4 ||
-            Math.abs(ds[2] - 1) > 1e-4)
-      );
-      const useNonDestructiveAutoKey =
-        autoKeyActive && isObjOrGroup && !isTargetEmpty && (didRotate || didScale);
+      const didRotate = Boolean(objectTransformDelta?.didRotate);
+      const didScale = Boolean(objectTransformDelta?.didScale);
+      const nextObjRotation: Vec3 = objectTransformDelta?.rotation
+        ? ([...objectTransformDelta.rotation] as Vec3)
+        : getObjectRotation(targetObjBefore);
+      const nextObjScale: Vec3 = objectTransformDelta?.scale
+        ? ([...objectTransformDelta.scale] as Vec3)
+        : getObjectScale(targetObjBefore);
 
       const childMap = childUpdates?.length
         ? new Map(childUpdates.map((u) => [u.id, u]))
@@ -2433,21 +2479,54 @@ export default function App() {
                 pos: [...nextOrig] as Vec3,
               });
             }
+            const nextERot = emptyTransform?.rotation
+              ? ([...emptyTransform.rotation] as Vec3)
+              : o.emptyRotation;
+            const nextEScl = emptyTransform?.scale
+              ? ([...emptyTransform.scale] as Vec3)
+              : o.emptyScale;
             return {
               ...o,
               origin: nextOrig,
-              ...(emptyTransform?.rotation
-                ? { emptyRotation: [...emptyTransform.rotation] as Vec3 }
-                : {}),
-              ...(emptyTransform?.scale
-                ? { emptyScale: [...emptyTransform.scale] as Vec3 }
-                : {}),
+              ...(nextERot ? { rotation: [...nextERot] as Vec3, emptyRotation: [...nextERot] as Vec3 } : {}),
+              ...(nextEScl ? { scale: [...nextEScl] as Vec3, emptyScale: [...nextEScl] as Vec3 } : {}),
             };
           }
-          // When Auto-Key records a rotate/scale in Object Mode, keep the rest mesh unbaked
-          // so animation playback drives the exact pivot matrix without double-transforming.
-          if (useNonDestructiveAutoKey) {
-            return o;
+          // Permanent non-destructive Object Mode transform:
+          // Rotation and scale are ALWAYS stored on SceneObject (never baked into vertices).
+          // Pure translation shifts vertices & origin together so Edit Mode/Mirror/Snap stay aligned.
+          if (isObjOrGroup) {
+            const nextMeshObj = didTranslateMain
+              ? {
+                  ...cloneMeshData(o.mesh),
+                  vertices: o.mesh.vertices.map((v) => ({
+                    ...v,
+                    pos: [
+                      v.pos[0] + moveDeltaMain[0],
+                      v.pos[1] + moveDeltaMain[1],
+                      v.pos[2] + moveDeltaMain[2],
+                    ] as Vec3,
+                  })),
+                }
+              : o.mesh;
+            return {
+              ...o,
+              mesh: nextMeshObj,
+              origin: [...afterOrigMain] as Vec3,
+              rotation: [...nextObjRotation] as Vec3,
+              scale: [...nextObjScale] as Vec3,
+              mirror: nextMirror
+                ? {
+                    ...nextMirror,
+                    localRotation: nextMirror.localRotation
+                      ? ([...nextMirror.localRotation] as [number, number, number, number])
+                      : undefined,
+                    localScale: nextMirror.localScale
+                      ? ([...nextMirror.localScale] as [number, number, number])
+                      : undefined,
+                  }
+                : o.mirror,
+            };
           }
           const lockedVertexIds = getLockedVertexIds(
             o.mesh,
@@ -2539,18 +2618,46 @@ export default function App() {
         }
         const cu = childMap?.get(o.id);
         if (cu) {
-          if (isEmptyObject(o) && o.ikLink) {
-            movedIKLinks.push({
-              armatureId: o.ikLink.armatureId,
-              ikId: o.ikLink.ikId,
-              role: o.ikLink.role,
-              pos: [...cu.origin] as Vec3,
-            });
+          const oldOrig: Vec3 = [...(o.origin ?? [0, 0, 0])] as Vec3;
+          const newOrig: Vec3 = [...cu.origin] as Vec3;
+          const cDx = newOrig[0] - oldOrig[0];
+          const cDy = newOrig[1] - oldOrig[1];
+          const cDz = newOrig[2] - oldOrig[2];
+          const cMoved =
+            Math.abs(cDx) > 1e-4 || Math.abs(cDy) > 1e-4 || Math.abs(cDz) > 1e-4;
+          if (isEmptyObject(o)) {
+            if (o.ikLink) {
+              movedIKLinks.push({
+                armatureId: o.ikLink.armatureId,
+                ikId: o.ikLink.ikId,
+                role: o.ikLink.role,
+                pos: [...newOrig] as Vec3,
+              });
+            }
+            const nextCRot = cu.rotation ? ([...cu.rotation] as Vec3) : o.rotation;
+            const nextCScl = cu.scale ? ([...cu.scale] as Vec3) : o.scale;
+            return {
+              ...o,
+              origin: newOrig,
+              ...(nextCRot ? { rotation: nextCRot, emptyRotation: [...nextCRot] as Vec3 } : {}),
+              ...(nextCScl ? { scale: nextCScl, emptyScale: [...nextCScl] as Vec3 } : {}),
+            };
           }
+          const nextChildMesh = cMoved
+            ? {
+                ...cloneMeshData(o.mesh),
+                vertices: o.mesh.vertices.map((v) => ({
+                  ...v,
+                  pos: [v.pos[0] + cDx, v.pos[1] + cDy, v.pos[2] + cDz] as Vec3,
+                })),
+              }
+            : o.mesh;
           return {
             ...o,
-            mesh: cloneMeshData(cu.mesh),
-            origin: [...cu.origin] as Vec3,
+            mesh: nextChildMesh,
+            origin: newOrig,
+            ...(cu.rotation ? { rotation: [...cu.rotation] as Vec3 } : {}),
+            ...(cu.scale ? { scale: [...cu.scale] as Vec3 } : {}),
             mirror: cu.mirror
               ? {
                   ...cu.mirror,
@@ -2647,68 +2754,12 @@ export default function App() {
         const existingTrack = baseAnim.tracks.find(
           (tr) => tr.kind === 'object' && tr.targetId === targetObjBefore.id
         );
-        const beforeOrig: Vec3 = [
-          ...(_beforeOrigin ?? targetObjBefore.origin ?? [0, 0, 0]),
-        ] as Vec3;
-        const afterOrig: Vec3 = [...(afterOrigin ?? beforeOrig)] as Vec3;
-        const baseOrigin: Vec3 = existingTrack?.baseOrigin ?? beforeOrig;
-
-        // Evaluate current animated transform at t so rotate/scale/move compose smoothly
-        const curEval = evaluateSceneAnimation(
-          baseAnim,
-          t,
-          nextArmsForHistory ?? armaturesRef.current,
-          next,
-          sceneCustomPropertiesRef.current,
-          constraintsRef.current
-        );
-        const curObjState = curEval.preview.objects?.[targetObjBefore.id];
-        const prevRot: Vec3 = curObjState?.rotation ?? [0, 0, 0];
-        const prevScale: Vec3 = curObjState?.scale ?? [1, 1, 1];
-        const moveDelta: Vec3 = [
-          afterOrig[0] - beforeOrig[0],
-          afterOrig[1] - beforeOrig[1],
-          afterOrig[2] - beforeOrig[2],
+        const baseOrigin: Vec3 = existingTrack?.baseOrigin ?? beforeOrigMain;
+        const posOffset: Vec3 = [
+          afterOrigMain[0] - baseOrigin[0],
+          afterOrigMain[1] - baseOrigin[1],
+          afterOrigMain[2] - baseOrigin[2],
         ];
-        const prevPosAtBase: Vec3 = curObjState
-          ? [
-              curObjState.posOffset[0] + (beforeOrig[0] - baseOrigin[0]),
-              curObjState.posOffset[1] + (beforeOrig[1] - baseOrigin[1]),
-              curObjState.posOffset[2] + (beforeOrig[2] - baseOrigin[2]),
-            ]
-          : [beforeOrig[0] - baseOrigin[0], beforeOrig[1] - baseOrigin[1], beforeOrig[2] - baseOrigin[2]];
-
-        const posOffset: Vec3 = useNonDestructiveAutoKey
-          ? [
-              prevPosAtBase[0] + moveDelta[0],
-              prevPosAtBase[1] + moveDelta[1],
-              prevPosAtBase[2] + moveDelta[2],
-            ]
-          : [
-              afterOrig[0] - baseOrigin[0],
-              afterOrig[1] - baseOrigin[1],
-              afterOrig[2] - baseOrigin[2],
-            ];
-
-        let nextRot: Vec3 = [...prevRot] as Vec3;
-        if (didRotate && dq) {
-          const prevQ = new Quaternion().setFromEuler(
-            new Euler(prevRot[0], prevRot[1], prevRot[2], 'XYZ')
-          );
-          const deltaQ = new Quaternion(dq[0], dq[1], dq[2], dq[3]);
-          const composedQ = deltaQ.multiply(prevQ).normalize();
-          const e = new Euler().setFromQuaternion(composedQ, 'XYZ');
-          nextRot = [e.x, e.y, e.z];
-        }
-
-        let nextScale: Vec3 = [...prevScale] as Vec3;
-        if (didScale && ds) {
-          nextScale = [
-            Math.max(0.01, prevScale[0] * ds[0]),
-            Math.max(0.01, prevScale[1] * ds[1]),
-            Math.max(0.01, prevScale[2] * ds[2]),
-          ];
-        }
 
         const rawUpsert = upsertTrackKeyframe(
           baseAnim,
@@ -2719,8 +2770,8 @@ export default function App() {
             time: t,
             object: {
               posOffset,
-              rotation: nextRot,
-              scale: nextScale,
+              rotation: [...nextObjRotation] as Vec3,
+              scale: [...nextObjScale] as Vec3,
               visible: targetObjBefore.visible,
             },
           }
@@ -5299,6 +5350,216 @@ export default function App() {
     showToast(`"${emptyObj.name}" ditambahkan`);
   }, [objects, pushHistory, showToast]);
 
+  const handleAddCurvePreset = useCallback((preset: CurvePresetKind) => {
+    const curveCount = objects.filter((o) => isCurveObject(o)).length;
+    const presetLabel = preset.charAt(0).toUpperCase() + preset.slice(1);
+    const curveData = createCurvePreset(preset);
+    const curveObj = createCurveObject({
+      name: curveCount === 0 ? `Curve ${presetLabel}` : `Curve ${presetLabel} ${curveCount + 1}`,
+      origin: [0, 0.4, 0],
+      curveData,
+      color: '#38bdf8',
+    });
+    pushHistory([...objects, curveObj]);
+    setActiveObjectId(curveObj.id);
+    setRigSelection(null);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('object');
+    setTransformMode('translate');
+    setCurveDrawMode(false);
+    setCurveEditMode(true);
+    setCurveToolSettings((prev) => ({
+      ...prev,
+      geometryEnabled: curveData.geometry.enabled,
+      profile: curveData.geometry.profile,
+      depth: curveData.geometry.depth,
+      cyclic: curveData.cyclic,
+    }));
+    setActiveDrawer(null);
+    showToast(`"${curveObj.name}" ditambahkan`);
+  }, [objects, pushHistory, showToast]);
+
+  const handleStartDrawCurve = useCallback(() => {
+    setDrawMode(false);
+    setEditMirrorPlane(false);
+    setPaintSettings((prev) => (prev.enabled ? { ...prev, enabled: false } : prev));
+    setRigSelection(null);
+    setCurveEditMode(false);
+    setCurveDrawMode(true);
+    setActiveDrawer(null);
+    showToast('Tarik pada permukaan 3D untuk menggambar curve');
+  }, [showToast]);
+
+  const handleCommitCurveStroke = useCallback((worldPoints: CurvePoint[]) => {
+    if (worldPoints.length < 2) return;
+    let sx = 0, sy = 0, sz = 0;
+    for (const p of worldPoints) {
+      sx += p.pos[0];
+      sy += p.pos[1];
+      sz += p.pos[2];
+    }
+    const n = worldPoints.length;
+    const origin: Vec3 = [sx / n, sy / n, sz / n];
+    const localPoints: CurvePoint[] = worldPoints.map((p) => ({
+      ...p,
+      pos: [p.pos[0] - origin[0], p.pos[1] - origin[1], p.pos[2] - origin[2]],
+    }));
+    const curveData = createDefaultCurveData({
+      type: 'catmull',
+      points: localPoints,
+      cyclic: curveToolSettings.cyclic,
+      resolution: 10,
+      surfaceOffset: curveToolSettings.surfaceOffset,
+      geometry: {
+        ...createDefaultCurveGeometry(),
+        enabled: curveToolSettings.geometryEnabled,
+        profile: curveToolSettings.profile,
+        depth: curveToolSettings.depth,
+        extrude: curveToolSettings.profile === 'ribbon' ? curveToolSettings.depth * 2.2 : curveToolSettings.depth * 1.4,
+      },
+    });
+    const curveCount = objects.filter((o) => isCurveObject(o)).length;
+    const curveObj = createCurveObject({
+      name: curveCount === 0 ? 'Curve' : `Curve ${curveCount + 1}`,
+      origin,
+      curveData,
+      color: '#38bdf8',
+    });
+    pushHistory([...objects, curveObj]);
+    setActiveObjectId(curveObj.id);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    setSelectionMode('object');
+    showToast(`Curve dibuat (${localPoints.length} titik)`);
+  }, [curveToolSettings, objects, pushHistory, showToast]);
+
+  const handleUpdateCurveData = useCallback((nextData: CurveData) => {
+    if (!activeObject || !isCurveObject(activeObject)) return;
+    const origin = getObjectOrigin(activeObject);
+    const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+    pushHistory(objects.map((o) => o.id === activeObject.id
+      ? { ...o, curveData: nextData, mesh: nextMesh }
+      : o));
+  }, [activeObject, objects, pushHistory]);
+
+  const handleUpdateCurveDataLive = useCallback((nextData: CurveData) => {
+    if (!activeObject || !isCurveObject(activeObject)) return;
+    const origin = getObjectOrigin(activeObject);
+    const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+    setObjects((prev) => prev.map((o) => o.id === activeObject.id
+      ? { ...o, curveData: nextData, mesh: nextMesh }
+      : o));
+  }, [activeObject]);
+
+  const handleLiveMoveCurvePoint = useCallback((objectId: string, pointId: string, localPos: Vec3, localNormal?: Vec3) => {
+    setObjects((prev) => {
+      if (!curveDragBeforeRef.current) {
+        curveDragBeforeRef.current = cloneSceneObjects(prev);
+      }
+      return prev.map((o) => {
+        if (o.id !== objectId || !isCurveObject(o) || !o.curveData) return o;
+        const nextPoints = o.curveData.points.map((pt) =>
+          pt.id === pointId
+            ? { ...pt, pos: localPos, ...(localNormal ? { normal: localNormal } : {}) }
+            : pt
+        );
+        const nextData: CurveData = { ...o.curveData, points: nextPoints };
+        const origin = getObjectOrigin(o);
+        return {
+          ...o,
+          curveData: nextData,
+          mesh: translateMesh(generateCurveMesh(nextData), origin),
+        };
+      });
+    });
+  }, []);
+
+  const handleCommitCurvePointMove = useCallback(() => {
+    if (curveDragBeforeRef.current) {
+      curveDragBeforeRef.current = null;
+      pushHistory(objects);
+    }
+  }, [objects, pushHistory]);
+
+  const handleConvertCurveToMesh = useCallback(() => {
+    if (!activeObject || !isCurveObject(activeObject)) return;
+    pushHistory(objects.map((o) => o.id === activeObject.id
+      ? { ...o, objectType: 'mesh' as const, curveData: undefined }
+      : o));
+    setCurveEditMode(false);
+    setCurveDrawMode(false);
+    showToast(`"${activeObject.name}" dikonversi ke Mesh`);
+  }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleUpdateCurveToolSettings = useCallback((patch: Partial<CurveToolSettings>) => {
+    setCurveToolSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (curveEditMode && activeObject && isCurveObject(activeObject) && activeObject.curveData) {
+        const cd = activeObject.curveData;
+        const nextCd: CurveData = {
+          ...cd,
+          cyclic: next.cyclic,
+          surfaceOffset: next.surfaceOffset,
+          geometry: {
+            ...cd.geometry,
+            enabled: next.geometryEnabled,
+            profile: next.profile,
+            depth: next.depth,
+          },
+        };
+        const origin = getObjectOrigin(activeObject);
+        const nextMesh = translateMesh(generateCurveMesh(nextCd), origin);
+        setObjects((curr) => curr.map((o) => o.id === activeObject.id
+          ? { ...o, curveData: nextCd, mesh: nextMesh }
+          : o));
+      }
+      return next;
+    });
+  }, [activeObject, curveEditMode]);
+
+  const handleUpdateCurveMod = useCallback((patch: Partial<CurveModifierConfig>) => {
+    if (!activeObject) return;
+    const curr = getCurveModifierConfig(activeObject);
+    pushHistory(objects.map((o) => o.id === activeObject.id ? { ...o, curveMod: { ...curr, ...patch } } : o));
+  }, [activeObject, objects, pushHistory]);
+
+  const handleUpdateCurveModLive = useCallback((patch: Partial<CurveModifierConfig>) => {
+    if (!activeObject) return;
+    setObjects((prev) => prev.map((o) => o.id === activeObject.id
+      ? { ...o, curveMod: { ...getCurveModifierConfig(o), ...patch } }
+      : o));
+  }, [activeObject]);
+
+  const handleApplyCurveMod = useCallback(() => {
+    if (!activeObject) return;
+    const config = getCurveModifierConfig(activeObject);
+    if (!config.enabled || !config.curveObjectId) return;
+    const curveObj = objects.find((o) => o.id === config.curveObjectId);
+    if (!curveObj || !isCurveObject(curveObj)) return;
+    const source = {
+      ...activeObject,
+      curveMod: { ...config, enabled: false },
+      armature: activeObject.armature ? { ...activeObject.armature, enabled: false } : undefined,
+    };
+    const base = evaluateObjectModifiers(source, objects, undefined, armatures).mesh;
+    const baked = applyCurveModifier(base, curveObj, config, getObjectOrigin(activeObject));
+    pushHistory(objects.map((o) => o.id === activeObject.id ? {
+      ...o,
+      mesh: baked,
+      curveMod: { ...config, enabled: false },
+      mirror: { ...o.mirror, enabled: false, offsetX: 0, offsetY: 0, offsetZ: 0 },
+      subdivide: { ...getSubdivideConfig(o), enabled: false },
+      smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
+      shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
+      displace: { ...getDisplaceConfig(o), enabled: false },
+      origin: getObjectOrigin({ ...o, mesh: baked }),
+    } : o));
+    showToast('Curve Modifier diterapkan ke mesh');
+  }, [activeObject, armatures, objects, pushHistory, showToast]);
+
   const handleAutoUnwrap = useCallback((options?: { strictSeamOnly?: boolean }) => {
     if (!activeObject) return;
     const seamEdgeKeys = getSeamEdgeKeys(activeObject.edgeGroups);
@@ -6679,8 +6940,8 @@ export default function App() {
         time: t,
         object: {
           posOffset,
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
+          rotation: getObjectRotation(activeObject),
+          scale: getObjectScale(activeObject),
           visible: activeObject.visible,
         },
       }
@@ -7840,6 +8101,7 @@ export default function App() {
       (getSubdivideConfig(activeObject).enabled ? 1 : 0) +
       (getSmoothModifierConfig(activeObject).enabled ? 1 : 0) +
       (getShrinkwrapConfig(activeObject).enabled ? 1 : 0) +
+      (getCurveModifierConfig(activeObject).enabled && getCurveModifierConfig(activeObject).curveObjectId ? 1 : 0) +
       (getArmatureModifierConfig(activeObject).enabled ? 1 : 0)
     );
   }, [activeObject]);
@@ -8013,6 +8275,31 @@ export default function App() {
         }
         groupModeActive={Boolean(selectedGroupId) || selectionMode === 'group'}
         emptyModeActive={Boolean(selectedObject && isEmptyObject(selectedObject))}
+        curveModeActive={Boolean(selectedObject && isCurveObject(selectedObject))}
+        curveEditActive={Boolean(curveEditMode && selectedObject && isCurveObject(selectedObject))}
+        curveDrawActive={curveDrawMode}
+        onCurveModeAction={(mode) => {
+          if (mode === 'object') {
+            setCurveDrawMode(false);
+            setCurveEditMode(false);
+            setSelectionMode('object');
+          } else if (mode === 'edit') {
+            const nextEdit = !curveEditMode || curveDrawMode;
+            setCurveDrawMode(false);
+            setCurveEditMode(nextEdit);
+            if (nextEdit && selectedObject?.curveData) {
+              setCurveToolSettings((prev) => ({
+                ...prev,
+                geometryEnabled: selectedObject.curveData!.geometry.enabled,
+                profile: selectedObject.curveData!.geometry.profile,
+                depth: selectedObject.curveData!.geometry.depth,
+                cyclic: selectedObject.curveData!.cyclic,
+              }));
+            }
+          } else if (mode === 'draw') {
+            handleStartDrawCurve();
+          }
+        }}
         shadingMode={shadingMode}
         gizmoOrientation={gizmoOrientation}
         onChangeGizmoOrientation={setGizmoOrientation}
@@ -8106,13 +8393,47 @@ export default function App() {
           onSelectRig={handleSelectRig}
           onLiveArmatureChange={handleLiveArmatureChange}
           onCommitArmatureChange={handleCommitArmatureChange}
+          curveDrawMode={curveDrawMode}
+          curveEditMode={curveEditMode && isCurveObject(selectedObject)}
+          curveToolSettings={curveToolSettings}
+          onCommitCurveStroke={handleCommitCurveStroke}
+          onLiveMoveCurvePoint={handleLiveMoveCurvePoint}
+          onCommitCurvePointMove={handleCommitCurvePointMove}
         />
+
+        {(curveDrawMode || (curveEditMode && isCurveObject(selectedObject))) && (
+          <ViewportCurveBar
+            mode={curveDrawMode ? 'draw' : 'edit'}
+            settings={curveToolSettings}
+            pointCount={isCurveObject(selectedObject) ? selectedObject?.curveData?.points.length : undefined}
+            onUpdateSettings={handleUpdateCurveToolSettings}
+            onToggleMode={
+              isCurveObject(selectedObject)
+                ? (m) => {
+                    setCurveDrawMode(m === 'draw');
+                    setCurveEditMode(m === 'edit');
+                  }
+                : undefined
+            }
+            onDone={() => {
+              setCurveDrawMode(false);
+              setCurveEditMode(false);
+            }}
+            onCancel={
+              curveDrawMode
+                ? () => {
+                    setCurveDrawMode(false);
+                  }
+                : undefined
+            }
+          />
+        )}
 
         <SequenceStepEdit active={drawMode && drawModeType === 'sequence'} variant="viewport" step={drawSequenceStep} steps={2} title="Draw" instruction={drawSequenceStep === 1 ? "Seret untuk menentukan lebar dan panjang alas objek." : "Seret ke atas atau bawah untuk menentukan tinggi objek."} />
         <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
         <SequenceStepEdit active={Boolean(addonGuidedStep)} variant="viewport" step={addonGuidedStep?.step ?? 1} steps={addonGuidedStep?.steps ?? 2} title={addonGuidedStep?.title ?? ''} instruction={addonGuidedStep?.instruction ?? ''} />
 
-        {!drawMode && !paintSettings.enabled && (
+        {!drawMode && !paintSettings.enabled && !curveDrawMode && !curveEditMode && (
           <ViewportSnapBar
             snapSettings={snapSettings}
             onChangeSnap={(patch) => setSnapSettings((prev) => ({ ...prev, ...patch }))}
@@ -8850,6 +9171,28 @@ export default function App() {
             onAddPrimitive={handleAddPrimitive}
             onAddEmpty={handleAddEmpty}
             onAddBone={handleAddBone}
+            onAddCurvePreset={handleAddCurvePreset}
+            onStartDrawCurve={handleStartDrawCurve}
+            curveEditMode={curveEditMode}
+            onToggleCurveEditMode={(enabled) => {
+              setCurveDrawMode(false);
+              setCurveEditMode(enabled);
+              if (enabled && selectedObject?.curveData) {
+                setCurveToolSettings((prev) => ({
+                  ...prev,
+                  geometryEnabled: selectedObject.curveData!.geometry.enabled,
+                  profile: selectedObject.curveData!.geometry.profile,
+                  depth: selectedObject.curveData!.geometry.depth,
+                  cyclic: selectedObject.curveData!.cyclic,
+                }));
+              }
+            }}
+            onUpdateCurveData={handleUpdateCurveData}
+            onUpdateCurveDataLive={handleUpdateCurveDataLive}
+            onConvertCurveToMesh={handleConvertCurveToMesh}
+            onUpdateCurveMod={handleUpdateCurveMod}
+            onUpdateCurveModLive={handleUpdateCurveModLive}
+            onApplyCurveMod={handleApplyCurveMod}
             drawPrimitiveType={drawPrimitiveType}
             drawOrientation={drawOrientation}
             drawModeType={drawModeType}

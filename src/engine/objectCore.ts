@@ -11,7 +11,13 @@ import {
 } from './meshModifiers';
 import { cloneMeshData } from './primitives';
 import {
+  createDefaultCurveData,
+  generateCurveMesh,
+  getCurveModifierConfig,
+} from './curveEngine';
+import {
   ArmatureData,
+  CurveData,
   EmptyDisplayType,
   EmptyIKLink,
   MeshData,
@@ -26,6 +32,62 @@ import { cloneEdgeGroups } from './edgeGroups';
 /** Returns true when a SceneObject is a Blender-style Empty controller (no mesh geometry). */
 export function isEmptyObject(obj: SceneObject | undefined | null): boolean {
   return Boolean(obj && obj.objectType === 'empty');
+}
+
+/** Returns true when a SceneObject is a parametric Curve object. */
+export function isCurveObject(obj: SceneObject | undefined | null): boolean {
+  return Boolean(obj && obj.objectType === 'curve' && obj.curveData);
+}
+
+/** Creates a parametric Curve SceneObject whose mesh is generated from curveData. */
+export function createCurveObject(input: {
+  id?: string;
+  name: string;
+  origin?: Vec3;
+  curveData?: CurveData;
+  color?: string;
+  roughness?: number;
+  metalness?: number;
+  smoothShading?: boolean;
+  visible?: boolean;
+  collectionId?: string;
+  groupId?: string;
+  parentId?: string;
+}): SceneObject {
+  const curveData = input.curveData ? deepCloneJson(input.curveData)! : createDefaultCurveData();
+  const origin: Vec3 = input.origin ? ([...input.origin] as Vec3) : [0, 0.5, 0];
+  const color = input.color ?? '#38bdf8';
+  const defaultMat = createDefaultMaterialGraph(color);
+  // Generated curve mesh lives in local space around origin [0,0,0] shifted by origin?
+  // Wait: existing SceneObject meshes live in world coordinates around obj.origin!
+  // So shifting generated curve mesh vertices by origin keeps pivot rotation/scale & modifiers aligned cleanly!
+  const localMesh = generateCurveMesh(curveData);
+  const mesh = translateMesh(localMesh, origin);
+  return {
+    id: input.id ?? createUniqueId('curve'),
+    name: input.name,
+    objectType: 'curve',
+    curveData,
+    mesh,
+    origin,
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    color,
+    roughness: input.roughness ?? 0.35,
+    metalness: input.metalness ?? 0.1,
+    materialNodes: defaultMat.materialNodes,
+    materialLinks: defaultMat.materialLinks,
+    opacity: 1,
+    mirror: createDefaultMirrorConfig(),
+    subdivide: createDefaultSubdivide(),
+    smoothMod: createDefaultSmoothModifier(),
+    shrinkwrap: createDefaultShrinkwrap(),
+    smoothShading: input.smoothShading ?? true,
+    visible: input.visible ?? true,
+    ...(input.collectionId ? { collectionId: input.collectionId } : {}),
+    ...(input.groupId ? { groupId: input.groupId } : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+  };
 }
 
 /** Creates a standalone Blender-style Empty SceneObject for driving constraints, drivers, or IK. */
@@ -54,6 +116,8 @@ export function createEmptyObject(input: {
     objectType: 'empty',
     emptyDisplay: input.emptyDisplay ?? 'axes',
     emptySize: input.emptySize ?? 0.35,
+    rotation: input.emptyRotation ? ([...input.emptyRotation] as Vec3) : [0, 0, 0],
+    scale: input.emptyScale ? ([...input.emptyScale] as Vec3) : [1, 1, 1],
     emptyRotation: input.emptyRotation ? ([...input.emptyRotation] as Vec3) : [0, 0, 0],
     emptyScale: input.emptyScale ? ([...input.emptyScale] as Vec3) : [1, 1, 1],
     ...(input.ikLink ? { ikLink: { ...input.ikLink } } : {}),
@@ -464,6 +528,8 @@ export function cloneSceneObject(
     edgeGroups: cloneEdgeGroups(source.edgeGroups),
     vertexGroupCollections: cloneVertexGroupCollections(source.vertexGroupCollections),
     collectionIds: source.collectionIds ? [...source.collectionIds] : undefined,
+    ...(source.rotation ? { rotation: [...source.rotation] as Vec3 } : {}),
+    ...(source.scale ? { scale: [...source.scale] as Vec3 } : {}),
     ...(source.emptyRotation ? { emptyRotation: [...source.emptyRotation] as Vec3 } : {}),
     ...(source.emptyScale ? { emptyScale: [...source.emptyScale] as Vec3 } : {}),
     ...(source.ikLink ? { ikLink: { ...source.ikLink } } : {}),
@@ -478,6 +544,8 @@ export function cloneSceneObject(
     subdivide: getSubdivideConfig(source),
     smoothMod: getSmoothModifierConfig(source),
     shrinkwrap: getShrinkwrapConfig(source),
+    ...(source.curveData ? { curveData: deepCloneJson(source.curveData) } : {}),
+    ...(source.curveMod ? { curveMod: getCurveModifierConfig(source) } : {}),
     armature: source.armature
       ? { ...source.armature, weights: { ...source.armature.weights } }
       : undefined,

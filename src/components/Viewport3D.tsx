@@ -32,6 +32,14 @@ import {
   ShrinkwrapSurface,
 } from '../engine/meshModifiers';
 import {
+  buildObjectPivotMatrix,
+  composeObjectRotation,
+  composeObjectScale,
+  getObjectRotation,
+  getObjectScale,
+  isIdentityObjectTransform,
+} from '../engine/objectTransform';
+import {
   applyMirrorModifierWithOrigins,
   clampVertexMirrorCrossing,
   getMirrorLocalRotation,
@@ -108,7 +116,13 @@ import {
   VertexDisplaySettings,
 } from '../engine/types';
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
-import { isEmptyObject } from '../engine/objectCore';
+import { isCurveObject, isEmptyObject } from '../engine/objectCore';
+import {
+  sampleCurve,
+  simplifyStrokePoints,
+  worldToCurveLocal,
+} from '../engine/curveEngine';
+import { CurvePoint, CurveProfileType } from '../engine/types';
 
 interface SilhouetteEdgeEntry {
   ax: number; ay: number; az: number;
@@ -274,7 +288,7 @@ interface Viewport3DProps {
     objectId: string,
     newMesh: MeshData,
     newOrigin?: Vec3,
-    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[],
     nextMirror?: MirrorConfig,
     emptyTransform?: { rotation?: Vec3; scale?: Vec3 }
   ) => void;
@@ -284,10 +298,18 @@ interface Viewport3DProps {
     afterMesh: MeshData,
     beforeOrigin?: Vec3,
     afterOrigin?: Vec3,
-    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[],
+    childUpdates?: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[],
     nextMirror?: MirrorConfig,
     emptyTransform?: { rotation?: Vec3; scale?: Vec3 },
-    objectTransformDelta?: { rotationQuat?: [number, number, number, number]; scale?: Vec3 }
+    objectTransformDelta?: {
+      rotation?: Vec3;
+      scale?: Vec3;
+      rotationQuat?: [number, number, number, number];
+      deltaScale?: Vec3;
+      didRotate?: boolean;
+      didScale?: boolean;
+      didTranslate?: boolean;
+    }
   ) => void;
   objectGroups?: ObjectGroup[];
   selectedGroupId?: string | null;
@@ -316,6 +338,18 @@ interface Viewport3DProps {
   onSelectRig: (sel: RigSelection) => void;
   onLiveArmatureChange: (armature: ArmatureData) => void;
   onCommitArmatureChange: (beforeArmature: ArmatureData, afterArmature: ArmatureData) => void;
+  curveDrawMode?: boolean;
+  curveEditMode?: boolean;
+  curveToolSettings?: {
+    surfaceSnap: boolean;
+    surfaceOffset: number;
+    profile: CurveProfileType;
+    depth: number;
+    cyclic: boolean;
+  };
+  onCommitCurveStroke?: (points: CurvePoint[]) => void;
+  onLiveMoveCurvePoint?: (objectId: string, pointId: string, localPos: Vec3, localNormal?: Vec3) => void;
+  onCommitCurvePointMove?: () => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -574,6 +608,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           solidMesh: THREE.Mesh;
           wireLines: THREE.LineSegments | null;
           origin: Vec3;
+          baseMatrix: THREE.Matrix4;
+          baseRotation: Vec3;
+          baseScale: Vec3;
+          previewPos?: Vec3;
+          previewRotation?: Vec3;
+          previewScale?: Vec3;
           baseColor: string;
           baseOpacity: number;
           baseRoughness: number;
@@ -614,6 +654,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         string,
         { group: THREE.Group; baseOrigin: Vec3; baseRot: Vec3; baseScale: Vec3 }
       >;
+      curveGroupsByObjId: Map<string, THREE.Group>;
+      curvePointHits: { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[];
       lockedMirrorOutlineMesh: THREE.Mesh | null;
       isSoftwareGl: boolean;
       cameraAnim: { active: boolean; pos: THREE.Vector3; target: THREE.Vector3 };
@@ -703,6 +745,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         latestEmptyScale?: Vec3;
         latestObjectDeltaQuat?: [number, number, number, number];
         latestObjectDeltaScale?: Vec3;
+        beforeObjRotation?: Vec3;
+        beforeObjScale?: Vec3;
+        latestObjRotation?: Vec3;
+        latestObjScale?: Vec3;
+        startObjPivotMat?: THREE.Matrix4;
+        startObjPivotMatInv?: THREE.Matrix4;
         pieStartAngleDeg?: number;
         pieLatestAngleDeg?: number;
         pieAxis?: Vec3;
@@ -713,8 +761,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         latestMirrorConfig?: MirrorConfig | null;
         startMirrorQuat?: THREE.Quaternion;
         startMirrorScale?: Vec3;
-        descendantStarts?: { id: string; startMesh: MeshData; startOrigin: Vec3; startMirror?: MirrorConfig }[];
-        latestChildUpdates?: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[];
+        descendantStarts?: { id: string; startMesh: MeshData; startOrigin: Vec3; startRotation?: Vec3; startScale?: Vec3; startMirror?: MirrorConfig }[];
+        latestChildUpdates?: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[];
       };
     } | null>(null);
 
@@ -3868,17 +3916,30 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           if (st.edges.length === 0 || st.lastCamKey === key) continue;
           st.lastCamKey = key;
 
+          const hasLineMat = !st.line.matrixAutoUpdate;
+          let localCamX = cp.x, localCamY = cp.y, localCamZ = cp.z;
+          let localOrthoVx = orthoVx, localOrthoVy = orthoVy, localOrthoVz = orthoVz;
+          if (hasLineMat) {
+            _mat4B.copy(st.line.matrix).invert();
+            _vec3C.set(cp.x, cp.y, cp.z).applyMatrix4(_mat4B);
+            localCamX = _vec3C.x; localCamY = _vec3C.y; localCamZ = _vec3C.z;
+            if (isOrtho) {
+              _vec3C.set(orthoVx, orthoVy, orthoVz).transformDirection(_mat4B);
+              localOrthoVx = _vec3C.x; localOrthoVy = _vec3C.y; localOrthoVz = _vec3C.z;
+            }
+          }
+
           const positions: number[] = [];
           for (let i = 0; i < st.edges.length; i++) {
             const e = st.edges[i];
             let vx: number, vy: number, vz: number, bias: number;
             if (isOrtho) {
-              vx = orthoVx; vy = orthoVy; vz = orthoVz;
+              vx = localOrthoVx; vy = localOrthoVy; vz = localOrthoVz;
               bias = 0.004;
             } else {
-              const dx = cp.x - e.mx;
-              const dy = cp.y - e.my;
-              const dz = cp.z - e.mz;
+              const dx = localCamX - e.mx;
+              const dy = localCamY - e.my;
+              const dz = localCamZ - e.mz;
               const dist = Math.hypot(dx, dy, dz) || 1;
               vx = dx / dist; vy = dy / dist; vz = dz / dist;
               bias = Math.min(0.014, Math.max(0.002, dist * 0.0018));
@@ -4017,6 +4078,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
             solidMesh: THREE.Mesh;
             wireLines: THREE.LineSegments | null;
             origin: Vec3;
+            baseMatrix: THREE.Matrix4;
+            baseRotation: Vec3;
+            baseScale: Vec3;
+            previewPos?: Vec3;
+            previewRotation?: Vec3;
+            previewScale?: Vec3;
             baseColor: string;
             baseOpacity: number;
             baseRoughness: number;
@@ -4314,6 +4381,17 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
                 binding.wireLines.matrix.copy(pivotMat);
                 binding.wireLines.matrixWorldNeedsUpdate = true;
               }
+              binding.previewPos = [
+                ox + st.posOffset[0],
+                oy + st.posOffset[1],
+                oz + st.posOffset[2],
+              ];
+              binding.previewRotation = [st.rotation[0], st.rotation[1], st.rotation[2]];
+              binding.previewScale = [
+                Math.max(0.01, st.scale[0]),
+                Math.max(0.01, st.scale[1]),
+                Math.max(0.01, st.scale[2]),
+              ];
 
               const vis = st.visible !== undefined ? st.visible : binding.baseVisible;
               binding.solidMesh.visible = vis;
@@ -4356,13 +4434,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const rt = runtimeRef.current;
           if (!rt) return;
           for (const binding of rt.animatedObjectBindings.values()) {
-            binding.solidMesh.matrix.identity();
-            binding.solidMesh.matrixAutoUpdate = true;
+            binding.solidMesh.matrixAutoUpdate = false;
+            binding.solidMesh.matrix.copy(binding.baseMatrix);
             binding.solidMesh.matrixWorldNeedsUpdate = true;
             binding.solidMesh.visible = binding.baseVisible;
+            binding.previewPos = undefined;
+            binding.previewRotation = undefined;
+            binding.previewScale = undefined;
             if (binding.wireLines) {
-              binding.wireLines.matrix.identity();
-              binding.wireLines.matrixAutoUpdate = true;
+              binding.wireLines.matrixAutoUpdate = false;
+              binding.wireLines.matrix.copy(binding.baseMatrix);
               binding.wireLines.matrixWorldNeedsUpdate = true;
               binding.wireLines.visible = binding.baseVisible;
             }
@@ -4445,6 +4526,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           string,
           { group: THREE.Group; baseOrigin: Vec3; baseRot: Vec3; baseScale: Vec3 }
         >(),
+        curveGroupsByObjId: new Map<string, THREE.Group>(),
+        curvePointHits: [] as { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[],
         lockedMirrorOutlineMesh: null as THREE.Mesh | null,
         texCache: new Map(),
         paintCanvases: new Map(),
@@ -4512,6 +4595,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           latestEmptyScale: undefined as Vec3 | undefined,
           latestObjectDeltaQuat: undefined as [number, number, number, number] | undefined,
           latestObjectDeltaScale: undefined as Vec3 | undefined,
+          beforeObjRotation: undefined as Vec3 | undefined,
+          beforeObjScale: undefined as Vec3 | undefined,
+          latestObjRotation: undefined as Vec3 | undefined,
+          latestObjScale: undefined as Vec3 | undefined,
+          startObjPivotMat: undefined as THREE.Matrix4 | undefined,
+          startObjPivotMatInv: undefined as THREE.Matrix4 | undefined,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
           startAnchorQuatInv: undefined as THREE.Quaternion | undefined,
@@ -4520,10 +4609,10 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           startMirrorQuat: undefined as THREE.Quaternion | undefined,
           startMirrorScale: undefined as Vec3 | undefined,
           descendantStarts: undefined as
-            | { id: string; startMesh: MeshData; startOrigin: Vec3; startMirror?: MirrorConfig }[]
+            | { id: string; startMesh: MeshData; startOrigin: Vec3; startRotation?: Vec3; startScale?: Vec3; startMirror?: MirrorConfig }[]
             | undefined,
           latestChildUpdates: undefined as
-            | { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[]
+            | { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[]
             | undefined,
           pieStartAngleDeg: undefined as number | undefined,
           pieLatestAngleDeg: undefined as number | undefined,
@@ -4691,6 +4780,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
               latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
               pieStartAngleDeg: p.pieSession.angleDeg,
               pieLatestAngleDeg: p.pieSession.angleDeg,
               pieAxis: [...p.pieSession.axis] as Vec3,
@@ -4766,6 +4861,12 @@ latestObjectDeltaScale: undefined,
                           latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
                           pieStartAngleDeg: undefined,
                           pieLatestAngleDeg: undefined,
                           pieAxis: undefined,
@@ -4837,6 +4938,12 @@ latestObjectDeltaScale: undefined,
                       latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
                       pieStartAngleDeg: undefined,
                       pieLatestAngleDeg: undefined,
                       pieAxis: undefined,
@@ -4899,6 +5006,12 @@ latestObjectDeltaScale: undefined,
                     latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -4958,6 +5071,12 @@ latestObjectDeltaScale: undefined,
                     latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -5034,6 +5153,12 @@ latestObjectDeltaScale: undefined,
                   latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
                   pieStartAngleDeg: undefined,
                   pieLatestAngleDeg: undefined,
                   pieAxis: undefined,
@@ -5114,6 +5239,12 @@ latestObjectDeltaScale: undefined,
               latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5207,6 +5338,12 @@ latestObjectDeltaScale: undefined,
               latestEmptyScale: undefined,
 latestObjectDeltaQuat: undefined,
 latestObjectDeltaScale: undefined,
+beforeObjRotation: undefined,
+beforeObjScale: undefined,
+latestObjRotation: undefined,
+latestObjScale: undefined,
+startObjPivotMat: undefined,
+startObjPivotMatInv: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5251,6 +5388,8 @@ latestObjectDeltaScale: undefined,
                       id: desc.id,
                       startMesh: cloneMeshData(desc.mesh),
                       startOrigin: [...getObjectOrigin(desc)] as Vec3,
+                      startRotation: getObjectRotation(desc),
+                      startScale: getObjectScale(desc),
                       startMirror: { ...desc.mirror },
                     }));
                 })()
@@ -5260,6 +5399,17 @@ latestObjectDeltaScale: undefined,
             const snap = cloneMeshData(obj.mesh);
             const mq = getMirrorLocalRotation(obj.mirror);
             const ms = getMirrorLocalScale(obj.mirror);
+            const liveBinding = isObjectTransform && !isEmptyTarget
+              ? runtime.animatedObjectBindings.get(obj.id)
+              : undefined;
+            const startObjRot = liveBinding?.previewRotation
+              ? ([...liveBinding.previewRotation] as Vec3)
+              : getObjectRotation(obj);
+            const startObjScl = liveBinding?.previewScale
+              ? ([...liveBinding.previewScale] as Vec3)
+              : getObjectScale(obj);
+            const startPivotMat = buildObjectPivotMatrix(objOrigin, startObjRot, startObjScl);
+            const startPivotMatInv = startPivotMat.clone().invert();
             runtime.dragState = {
               dragging: true,
               kind: 'mesh',
@@ -5270,8 +5420,14 @@ latestObjectDeltaScale: undefined,
               latestEmptyRotation: undefined,
               beforeEmptyScale: isEmptyTarget ? ([...(obj.emptyScale ?? [1, 1, 1])] as Vec3) : undefined,
               latestEmptyScale: undefined,
-latestObjectDeltaQuat: undefined,
-latestObjectDeltaScale: undefined,
+              latestObjectDeltaQuat: undefined,
+              latestObjectDeltaScale: undefined,
+              beforeObjRotation: startObjRot,
+              beforeObjScale: startObjScl,
+              latestObjRotation: startObjRot,
+              latestObjScale: startObjScl,
+              startObjPivotMat: startPivotMat,
+              startObjPivotMatInv: startPivotMatInv,
               moved: false,
               objectId: obj.id,
               beforeDragMesh: snap,
@@ -5409,8 +5565,29 @@ latestObjectDeltaScale: undefined,
                   : undefined,
                 ds.isObjectTransform && !ds.isEmptyTransform
                   ? {
+                      rotation: ds.latestObjRotation,
+                      scale: ds.latestObjScale,
                       rotationQuat: ds.latestObjectDeltaQuat,
-                      scale: ds.latestObjectDeltaScale,
+                      deltaScale: ds.latestObjectDeltaScale,
+                      didRotate: Boolean(
+                        ds.latestObjectDeltaQuat &&
+                          (Math.abs(ds.latestObjectDeltaQuat[0]) > 1e-4 ||
+                            Math.abs(ds.latestObjectDeltaQuat[1]) > 1e-4 ||
+                            Math.abs(ds.latestObjectDeltaQuat[2]) > 1e-4)
+                      ),
+                      didScale: Boolean(
+                        ds.latestObjectDeltaScale &&
+                          (Math.abs(ds.latestObjectDeltaScale[0] - 1) > 1e-4 ||
+                            Math.abs(ds.latestObjectDeltaScale[1] - 1) > 1e-4 ||
+                            Math.abs(ds.latestObjectDeltaScale[2] - 1) > 1e-4)
+                      ),
+                      didTranslate: Boolean(
+                        ds.beforeOrigin &&
+                          ds.latestOrigin &&
+                          (Math.abs(ds.latestOrigin[0] - ds.beforeOrigin[0]) > 1e-4 ||
+                            Math.abs(ds.latestOrigin[1] - ds.beforeOrigin[1]) > 1e-4 ||
+                            Math.abs(ds.latestOrigin[2] - ds.beforeOrigin[2]) > 1e-4)
+                      ),
                     }
                   : undefined
               );
@@ -5427,6 +5604,12 @@ latestObjectDeltaScale: undefined,
           runtime.dragState.latestEmptyScale = undefined;
           runtime.dragState.latestObjectDeltaQuat = undefined;
           runtime.dragState.latestObjectDeltaScale = undefined;
+          runtime.dragState.beforeObjRotation = undefined;
+          runtime.dragState.beforeObjScale = undefined;
+          runtime.dragState.latestObjRotation = undefined;
+          runtime.dragState.latestObjScale = undefined;
+          runtime.dragState.startObjPivotMat = undefined;
+          runtime.dragState.startObjPivotMatInv = undefined;
           runtime.dragState.moved = false;
           runtime.dragState.beforeDragMesh = null;
           runtime.dragState.startMesh = null;
@@ -6011,6 +6194,150 @@ latestObjectDeltaScale: undefined,
 
         const curObj = propsRef.current.objects.find((o) => o.id === ds.objectId);
         const curOrigin = curObj ? getObjectOrigin(curObj) : ([0, 0, 0] as Vec3);
+
+        // Compute Object Mode delta quaternion & scale FIRST (used for non-destructive transform)
+        let nextMirrorConfig: MirrorConfig | undefined;
+        let deltaQuatWorld: THREE.Quaternion | null = null;
+        if (ds.isObjectTransform && ds.startAnchorQuatInv) {
+          deltaQuatWorld = effectiveQuat.clone().multiply(ds.startAnchorQuatInv);
+          ds.latestObjectDeltaQuat = [
+            deltaQuatWorld.x,
+            deltaQuatWorld.y,
+            deltaQuatWorld.z,
+            deltaQuatWorld.w,
+          ];
+          ds.latestObjectDeltaScale = [
+            Math.max(0.01, Math.abs(effectiveScale.x || 1)),
+            Math.max(0.01, Math.abs(effectiveScale.y || 1)),
+            Math.max(0.01, Math.abs(effectiveScale.z || 1)),
+          ];
+          if (ds.beforeObjRotation) {
+            ds.latestObjRotation = composeObjectRotation(
+              ds.beforeObjRotation,
+              ds.latestObjectDeltaQuat
+            );
+          }
+          if (ds.beforeObjScale) {
+            ds.latestObjScale = composeObjectScale(
+              ds.beforeObjScale,
+              ds.latestObjectDeltaScale
+            );
+          }
+          if (ds.startMirrorConfig && ds.startMirrorQuat && ds.startMirrorScale) {
+            const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
+            const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(effectiveScale.x || 1));
+            const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(effectiveScale.y || 1));
+            const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(effectiveScale.z || 1));
+            nextMirrorConfig = {
+              ...ds.startMirrorConfig,
+              localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
+              localScale: [sx, sy, sz],
+            };
+            ds.latestMirrorConfig = nextMirrorConfig;
+          }
+        }
+
+        // Permanent non-destructive Object Mode path for mesh objects:
+        // Move/Rotate/Scale update the GPU pivot matrix live at 60fps; local mesh vertices
+        // are NEVER rotated or scaled (baked) in Object Mode whether Auto-Key is ON or OFF.
+        if (ds.isObjectTransform && !ds.isEmptyTransform && ds.beforeOrigin) {
+          _vec3A
+            .set(ds.beforeOrigin[0], ds.beforeOrigin[1], ds.beforeOrigin[2])
+            .applyMatrix4(_mat4A);
+          const nextOrig: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+          ds.latestOrigin = nextOrig;
+          const moveDelta: Vec3 = [
+            nextOrig[0] - ds.beforeOrigin[0],
+            nextOrig[1] - ds.beforeOrigin[1],
+            nextOrig[2] - ds.beforeOrigin[2],
+          ];
+          const liveRot: Vec3 = ds.latestObjRotation ?? ds.beforeObjRotation ?? [0, 0, 0];
+          const liveScale: Vec3 = ds.latestObjScale ?? ds.beforeObjScale ?? [1, 1, 1];
+          const binding = runtime.animatedObjectBindings.get(ds.objectId);
+          if (binding) {
+            const liveMat = buildObjectPivotMatrix(
+              ds.beforeOrigin,
+              liveRot,
+              liveScale,
+              moveDelta
+            );
+            binding.solidMesh.matrixAutoUpdate = false;
+            binding.solidMesh.matrix.copy(liveMat);
+            binding.solidMesh.matrixWorldNeedsUpdate = true;
+            if (binding.wireLines) {
+              binding.wireLines.matrixAutoUpdate = false;
+              binding.wireLines.matrix.copy(liveMat);
+              binding.wireLines.matrixWorldNeedsUpdate = true;
+            }
+          }
+          if (ds.descendantStarts && ds.descendantStarts.length > 0 && ds.latestObjectDeltaQuat && ds.latestObjectDeltaScale) {
+            const dQuatArr = ds.latestObjectDeltaQuat;
+            const dSclArr = ds.latestObjectDeltaScale;
+            ds.latestChildUpdates = ds.descendantStarts.map((desc) => {
+              _vec3A
+                .set(desc.startOrigin[0], desc.startOrigin[1], desc.startOrigin[2])
+                .applyMatrix4(_mat4A);
+              const cOrig: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+              const cMove: Vec3 = [
+                cOrig[0] - desc.startOrigin[0],
+                cOrig[1] - desc.startOrigin[1],
+                cOrig[2] - desc.startOrigin[2],
+              ];
+              const cRot = composeObjectRotation(desc.startRotation ?? [0, 0, 0], dQuatArr);
+              const cScl = composeObjectScale(desc.startScale ?? [1, 1, 1], dSclArr);
+              const cBinding = runtime.animatedObjectBindings.get(desc.id);
+              if (cBinding) {
+                const cMat = buildObjectPivotMatrix(desc.startOrigin, cRot, cScl, cMove);
+                cBinding.solidMesh.matrixAutoUpdate = false;
+                cBinding.solidMesh.matrix.copy(cMat);
+                cBinding.solidMesh.matrixWorldNeedsUpdate = true;
+                if (cBinding.wireLines) {
+                  cBinding.wireLines.matrixAutoUpdate = false;
+                  cBinding.wireLines.matrix.copy(cMat);
+                  cBinding.wireLines.matrixWorldNeedsUpdate = true;
+                }
+              }
+              let childMirror: MirrorConfig | undefined;
+              if (desc.startMirror && deltaQuatWorld) {
+                const cmq = getMirrorLocalRotation(desc.startMirror);
+                const cms = getMirrorLocalScale(desc.startMirror);
+                const nextChildQuat = deltaQuatWorld
+                  .clone()
+                  .multiply(new THREE.Quaternion(cmq[0], cmq[1], cmq[2], cmq[3]))
+                  .normalize();
+                childMirror = {
+                  ...desc.startMirror,
+                  localRotation: [nextChildQuat.x, nextChildQuat.y, nextChildQuat.z, nextChildQuat.w],
+                  localScale: [
+                    Math.max(1e-4, cms[0] * Math.abs(effectiveScale.x || 1)),
+                    Math.max(1e-4, cms[1] * Math.abs(effectiveScale.y || 1)),
+                    Math.max(1e-4, cms[2] * Math.abs(effectiveScale.z || 1)),
+                  ],
+                };
+              }
+              return {
+                id: desc.id,
+                mesh: desc.startMesh,
+                origin: cOrig,
+                rotation: cRot,
+                scale: cScl,
+                ...(childMirror ? { mirror: childMirror } : {}),
+              };
+            });
+          }
+          ds.latestMesh = ds.beforeDragMesh;
+          requestRender();
+          return;
+        }
+
+        // Edit Mode / Empty transform path: transform vertices in the object's local rest space
+        // when the object has a permanent non-identity rotation or scale.
+        let editLocalMat = _mat4A;
+        if (!ds.isObjectTransform && ds.startObjPivotMat && ds.startObjPivotMatInv) {
+          _mat4B.copy(ds.startObjPivotMatInv).multiply(_mat4A).multiply(ds.startObjPivotMat);
+          editLocalMat = _mat4B;
+        }
+
         const nextMesh = cloneMeshData(ds.startMesh);
         const vMap = getVertMap(nextMesh);
         const transformWeights = ds.proportionalWeights;
@@ -6021,7 +6348,7 @@ latestObjectDeltaScale: undefined,
           const v = vMap.get(vid);
           if (!v) continue;
           const original: Vec3 = [...v.pos] as Vec3;
-          _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(_mat4A);
+          _vec3A.set(v.pos[0], v.pos[1], v.pos[2]).applyMatrix4(editLocalMat);
           const transformed: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
           const weight = transformWeights ? transformWeights[vid] ?? 0 : 1;
           const candidate: Vec3 = [
@@ -6051,47 +6378,19 @@ latestObjectDeltaScale: undefined,
           ds.latestOrigin = [_vec3A.x, _vec3A.y, _vec3A.z];
         }
 
-        // Track exact Object Mode delta quaternion & scale for Auto-Key and Object-local mirror basis
-        let nextMirrorConfig: MirrorConfig | undefined;
-        let deltaQuatWorld: THREE.Quaternion | null = null;
-        if (ds.isObjectTransform && ds.startAnchorQuatInv) {
-          deltaQuatWorld = effectiveQuat.clone().multiply(ds.startAnchorQuatInv);
-          ds.latestObjectDeltaQuat = [
-            deltaQuatWorld.x,
-            deltaQuatWorld.y,
-            deltaQuatWorld.z,
-            deltaQuatWorld.w,
-          ];
-          ds.latestObjectDeltaScale = [
-            Math.max(0.01, Math.abs(effectiveScale.x || 1)),
-            Math.max(0.01, Math.abs(effectiveScale.y || 1)),
-            Math.max(0.01, Math.abs(effectiveScale.z || 1)),
-          ];
-          if (ds.startMirrorConfig && ds.startMirrorQuat && ds.startMirrorScale) {
-            const nextQuat = deltaQuatWorld.clone().multiply(ds.startMirrorQuat).normalize();
-            const sx = Math.max(1e-4, ds.startMirrorScale[0] * Math.abs(effectiveScale.x || 1));
-            const sy = Math.max(1e-4, ds.startMirrorScale[1] * Math.abs(effectiveScale.y || 1));
-            const sz = Math.max(1e-4, ds.startMirrorScale[2] * Math.abs(effectiveScale.z || 1));
-            nextMirrorConfig = {
-              ...ds.startMirrorConfig,
-              localRotation: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w],
-              localScale: [sx, sy, sz],
-            };
-            ds.latestMirrorConfig = nextMirrorConfig;
-          }
-        }
-
-        let childUpdates: { id: string; mesh: MeshData; origin: Vec3; mirror?: MirrorConfig }[] | undefined;
+        let childUpdates: { id: string; mesh: MeshData; origin: Vec3; rotation?: Vec3; scale?: Vec3; mirror?: MirrorConfig }[] | undefined;
         if (ds.isObjectTransform && ds.descendantStarts && ds.descendantStarts.length > 0) {
           childUpdates = ds.descendantStarts.map((desc) => {
-            const cMesh = cloneMeshData(desc.startMesh);
-            for (const cv of cMesh.vertices) {
-              _vec3A.set(cv.pos[0], cv.pos[1], cv.pos[2]).applyMatrix4(_mat4A);
-              cv.pos = [_vec3A.x, _vec3A.y, _vec3A.z];
-            }
             _vec3A
               .set(desc.startOrigin[0], desc.startOrigin[1], desc.startOrigin[2])
               .applyMatrix4(_mat4A);
+            const cOrig: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+            const cRot = ds.latestObjectDeltaQuat
+              ? composeObjectRotation(desc.startRotation ?? [0, 0, 0], ds.latestObjectDeltaQuat)
+              : desc.startRotation;
+            const cScl = ds.latestObjectDeltaScale
+              ? composeObjectScale(desc.startScale ?? [1, 1, 1], ds.latestObjectDeltaScale)
+              : desc.startScale;
             let childMirror: MirrorConfig | undefined;
             if (desc.startMirror && deltaQuatWorld) {
               const cmq = getMirrorLocalRotation(desc.startMirror);
@@ -6112,8 +6411,10 @@ latestObjectDeltaScale: undefined,
             }
             return {
               id: desc.id,
-              mesh: cMesh,
-              origin: [_vec3A.x, _vec3A.y, _vec3A.z] as Vec3,
+              mesh: desc.startMesh,
+              origin: cOrig,
+              rotation: cRot,
+              scale: cScl,
               ...(childMirror ? { mirror: childMirror } : {}),
             };
           });
@@ -6221,6 +6522,102 @@ latestObjectDeltaScale: undefined,
         drawSequenceStage = 0;
         drawPointerId = null;
         hideAllDrawPreviews();
+      };
+      // Curve Draw-on-Surface & Control Point Edit state
+      let curveDrawPointerId: number | null = null;
+      let curveDrawRawPts: Array<{ pos: Vec3; normal?: Vec3 }> = [];
+      let curveDrawPreviewLine: THREE.Line | null = null;
+      let curveDragPoint: {
+        pointerId: number;
+        objectId: string;
+        pointId: string;
+        dragPlane: THREE.Plane;
+      } | null = null;
+      const clearCurveDrawPreview = () => {
+        if (curveDrawPreviewLine) {
+          scene.remove(curveDrawPreviewLine);
+          curveDrawPreviewLine.geometry.dispose();
+          (curveDrawPreviewLine.material as THREE.Material).dispose();
+          curveDrawPreviewLine = null;
+        }
+      };
+      const updateCurveDrawPreview = () => {
+        if (curveDrawRawPts.length < 2) return;
+        const pts = curveDrawRawPts.map((pt) => new THREE.Vector3(pt.pos[0], pt.pos[1], pt.pos[2]));
+        if (propsRef.current.curveToolSettings?.cyclic && pts.length >= 3) {
+          pts.push(pts[0].clone());
+        }
+        if (!curveDrawPreviewLine) {
+          const geo = new THREE.BufferGeometry().setFromPoints(pts);
+          const mat = new THREE.LineBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.98,
+            depthTest: false,
+          });
+          curveDrawPreviewLine = new THREE.Line(geo, mat);
+          curveDrawPreviewLine.renderOrder = 40;
+          scene.add(curveDrawPreviewLine);
+        } else {
+          curveDrawPreviewLine.geometry.dispose();
+          curveDrawPreviewLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+        }
+      };
+      const raycastCurveSurface = (
+        clientX: number,
+        clientY: number,
+        surfaceSnap: boolean,
+        surfaceOffset: number,
+        fallbackPlane?: THREE.Plane
+      ): { pos: Vec3; normal?: Vec3 } | null => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+
+        if (surfaceSnap) {
+          const nonCurveMeshes: THREE.Object3D[] = [];
+          for (const [objId, entry] of runtime.activeHitMeshes.entries()) {
+            const obj = propsRef.current.objects.find((o) => o.id === objId);
+            if (!obj || isEmptyObject(obj) || isCurveObject(obj)) continue;
+            nonCurveMeshes.push(entry.mesh);
+          }
+          if (nonCurveMeshes.length > 0) {
+            const hit = raycaster.intersectObjects(nonCurveMeshes, false)[0];
+            if (hit) {
+              let nrm: Vec3 = [0, 1, 0];
+              if (hit.face) {
+                const n = hit.face.normal.clone();
+                const nMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+                n.applyMatrix3(nMat).normalize();
+                if (n.dot(raycaster.ray.direction) > 0) n.negate();
+                nrm = [n.x, n.y, n.z];
+              }
+              const off = Math.max(0, surfaceOffset);
+              return {
+                pos: [
+                  hit.point.x + nrm[0] * off,
+                  hit.point.y + nrm[1] * off,
+                  hit.point.z + nrm[2] * off,
+                ],
+                normal: nrm,
+              };
+            }
+          }
+        }
+
+        const plane =
+          fallbackPlane ??
+          (() => {
+            const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+            return new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, orbit.target);
+          })();
+        const p = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+        if (!p) return null;
+        return {
+          pos: [p.x, p.y, p.z],
+          normal: [plane.normal.x, plane.normal.y, plane.normal.z],
+        };
       };
       runtime.resetDrawState = () => {
         resetDrawStateInternal();
@@ -6664,6 +7061,51 @@ latestObjectDeltaScale: undefined,
           multiTouchOccurred = activePointers > 1;
 
           const p = propsRef.current;
+          if (p.curveDrawMode && e.button === 0) {
+            const settings = p.curveToolSettings ?? {
+              surfaceSnap: true,
+              surfaceOffset: 0.015,
+              profile: 'round' as const,
+              depth: 0.06,
+              cyclic: false,
+            };
+            const hit = raycastCurveSurface(e.clientX, e.clientY, settings.surfaceSnap, settings.surfaceOffset);
+            if (hit) {
+              curveDrawPointerId = e.pointerId;
+              curveDrawRawPts = [hit];
+              orbit.enabled = false;
+              renderer.domElement.setPointerCapture(e.pointerId);
+              updateCurveDrawPreview();
+              requestRender();
+              e.preventDefault();
+              return;
+            }
+          }
+          if (p.curveEditMode && !p.curveDrawMode && e.button === 0 && runtime.curvePointHits.length > 0) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+            const hitObjs = runtime.curvePointHits.map((h) => h.mesh);
+            const cpHit = raycaster.intersectObjects(hitObjs, false)[0];
+            if (cpHit) {
+              const info = runtime.curvePointHits.find((h) => h.mesh === cpHit.object);
+              if (info) {
+                const worldPt = cpHit.object.getWorldPosition(new THREE.Vector3());
+                const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+                curveDragPoint = {
+                  pointerId: e.pointerId,
+                  objectId: info.objectId,
+                  pointId: info.pointId,
+                  dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
+                };
+                orbit.enabled = false;
+                renderer.domElement.setPointerCapture(e.pointerId);
+                e.preventDefault();
+                return;
+              }
+            }
+          }
           if (p.drawMode) {
             if (e.button !== 0) return;
             const rect = renderer.domElement.getBoundingClientRect();
@@ -6992,6 +7434,52 @@ latestObjectDeltaScale: undefined,
           brushSelectRingRef.current.style.opacity = '0';
         }
 
+        if (curveDrawPointerId === e.pointerId) {
+          const settings = p.curveToolSettings ?? {
+            surfaceSnap: true,
+            surfaceOffset: 0.015,
+            profile: 'round' as const,
+            depth: 0.06,
+            cyclic: false,
+          };
+          const hit = raycastCurveSurface(e.clientX, e.clientY, settings.surfaceSnap, settings.surfaceOffset);
+          if (hit) {
+            const prev = curveDrawRawPts[curveDrawRawPts.length - 1];
+            const dist = prev
+              ? Math.hypot(hit.pos[0] - prev.pos[0], hit.pos[1] - prev.pos[1], hit.pos[2] - prev.pos[2])
+              : 1;
+            if (dist >= 0.025) {
+              curveDrawRawPts.push(hit);
+              updateCurveDrawPreview();
+              requestRender();
+            }
+          }
+          e.preventDefault();
+          return;
+        }
+        if (curveDragPoint && curveDragPoint.pointerId === e.pointerId) {
+          const settings = p.curveToolSettings ?? {
+            surfaceSnap: true,
+            surfaceOffset: 0.015,
+            profile: 'round' as const,
+            depth: 0.06,
+            cyclic: false,
+          };
+          const hit = raycastCurveSurface(
+            e.clientX,
+            e.clientY,
+            settings.surfaceSnap,
+            settings.surfaceOffset,
+            curveDragPoint.dragPlane
+          );
+          const curveObj = p.objects.find((o) => o.id === curveDragPoint!.objectId);
+          if (hit && curveObj) {
+            const localPos = worldToCurveLocal(hit.pos, curveObj);
+            p.onLiveMoveCurvePoint?.(curveDragPoint.objectId, curveDragPoint.pointId, localPos, hit.normal);
+          }
+          e.preventDefault();
+          return;
+        }
         if (drawPointerId === e.pointerId && drawStart) {
           pointerNdc.x = (px / rect.width) * 2 - 1;
           pointerNdc.y = -(py / rect.height) * 2 + 1;
@@ -7258,6 +7746,34 @@ latestObjectDeltaScale: undefined,
           }
           if (selectionRectRef.current) selectionRectRef.current.style.opacity = '0';
           if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
+          return;
+        }
+        if (curveDrawPointerId === e.pointerId) {
+          const raw = curveDrawRawPts;
+          curveDrawPointerId = null;
+          curveDrawRawPts = [];
+          clearCurveDrawPreview();
+          orbit.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          if (raw.length >= 2) {
+            const simplified = simplifyStrokePoints(raw, 0.035, 32);
+            if (simplified.length >= 2) {
+              propsRef.current.onCommitCurveStroke?.(simplified);
+            }
+          }
+          requestRender();
+          return;
+        }
+        if (curveDragPoint && curveDragPoint.pointerId === e.pointerId) {
+          curveDragPoint = null;
+          orbit.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          propsRef.current.onCommitCurvePointMove?.();
+          requestRender();
           return;
         }
         if (drawPointerId === e.pointerId && drawStart) {
@@ -7734,6 +8250,7 @@ latestObjectDeltaScale: undefined,
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
         resizeObserver.disconnect();
+        clearCurveDrawPreview();
         renderer.domElement.removeEventListener('pointerdown', onPointerDown);
         renderer.domElement.removeEventListener('pointermove', onPointerMove);
         renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -7840,6 +8357,8 @@ latestObjectDeltaScale: undefined,
       rt.secondaryOutlineTargetMeshes = [];
       rt.groupOutlineTargetMeshes = [];
       rt.emptyGroupsByObjId.clear();
+      rt.curveGroupsByObjId.clear();
+      rt.curvePointHits = [];
       if (rt.lockedMirrorOutlineMesh) {
         rt.lockedMirrorOutlineMesh.geometry.dispose();
         rt.lockedMirrorOutlineMesh = null;
@@ -8004,6 +8523,73 @@ latestObjectDeltaScale: undefined,
           continue;
         }
 
+        if (isCurveObject(obj) && obj.curveData) {
+          const cOrigin = getObjectOrigin(obj);
+          const cRot = getObjectRotation(obj);
+          const cScale = getObjectScale(obj);
+          const curveGroup = new THREE.Group();
+          curveGroup.position.set(cOrigin[0], cOrigin[1], cOrigin[2]);
+          curveGroup.rotation.set(cRot[0], cRot[1], cRot[2]);
+          curveGroup.scale.set(cScale[0], cScale[1], cScale[2]);
+
+          const samples = sampleCurve(obj.curveData);
+          const hasSolidMesh = Boolean(obj.curveData.geometry.enabled && obj.mesh.vertices.length > 0);
+          const showControls = Boolean(isActive && (props.curveEditMode || !hasSolidMesh));
+
+          if (samples.length >= 2) {
+            const linePts = samples.map((s) => new THREE.Vector3(s.pos[0], s.pos[1], s.pos[2]));
+            const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+            const lineMat = new THREE.LineBasicMaterial({
+              color: isActive ? 0xf59e0b : isSecondarySelected ? 0xfde68a : 0x38bdf8,
+              transparent: true,
+              opacity: isActive ? 1 : 0.72,
+              depthTest: !showControls,
+            });
+            const splineLine = new THREE.Line(lineGeo, lineMat);
+            splineLine.renderOrder = showControls ? 26 : 12;
+            curveGroup.add(splineLine);
+          }
+
+          if (showControls) {
+            const ptGeo = new THREE.SphereGeometry(0.055, 10, 8);
+            const hitGeo = new THREE.SphereGeometry(0.115, 8, 6);
+            obj.curveData.points.forEach((pt, idx) => {
+              const isFirst = idx === 0;
+              const isLast = idx === obj.curveData!.points.length - 1;
+              const ptMat = new THREE.MeshBasicMaterial({
+                color: isFirst ? 0x34d399 : isLast ? 0xf472b6 : 0xfbbf24,
+                depthTest: false,
+              });
+              const sphere = new THREE.Mesh(ptGeo, ptMat);
+              sphere.position.set(pt.pos[0], pt.pos[1], pt.pos[2]);
+              sphere.renderOrder = 28;
+              curveGroup.add(sphere);
+
+              const hitMesh = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));
+              hitMesh.position.set(pt.pos[0], pt.pos[1], pt.pos[2]);
+              curveGroup.add(hitMesh);
+              rt.curvePointHits.push({ mesh: hitMesh, objectId: obj.id, pointId: pt.id, pointIndex: idx });
+            });
+          }
+
+          rt.objectsGroup.add(curveGroup);
+          rt.curveGroupsByObjId.set(obj.id, curveGroup);
+
+          if (!hasSolidMesh) {
+            if (samples.length >= 2) {
+              const c3 = new THREE.CatmullRomCurve3(
+                samples.map((s) => new THREE.Vector3(s.pos[0], s.pos[1], s.pos[2])),
+                Boolean(obj.curveData.cyclic && obj.curveData.points.length >= 3)
+              );
+              const proxyGeo = new THREE.TubeGeometry(c3, Math.min(48, Math.max(8, samples.length)), 0.08, 6, false);
+              const proxyMesh = new THREE.Mesh(proxyGeo, new THREE.MeshBasicMaterial({ visible: false }));
+              curveGroup.add(proxyMesh);
+              rt.activeHitMeshes.set(obj.id, { mesh: proxyMesh, triToFaceId: [] });
+            }
+            continue;
+          }
+        }
+
         const hiddenVertexIds = getHiddenVertexIds(
           obj.mesh,
           obj.vertexGroups,
@@ -8079,11 +8665,23 @@ latestObjectDeltaScale: undefined,
           isActive && props.selectionMode === 'edge' ? displaySelectedEdges : []
         );
 
+        const objOrigin = getObjectOrigin(obj);
+        const objRot = getObjectRotation(obj);
+        const objScale = getObjectScale(obj);
+        const hasObjTransform = !isIdentityObjectTransform(objRot, objScale);
+        const objPivotMat = buildObjectPivotMatrix(objOrigin, objRot, objScale);
+        const applyObjPivot = (target: THREE.Object3D) => {
+          target.matrixAutoUpdate = false;
+          target.matrix.copy(objPivotMat);
+          target.matrixWorldNeedsUpdate = true;
+        };
+
         const hitMat = new THREE.MeshBasicMaterial({
           visible: false,
           side: THREE.DoubleSide,
         });
         const cageHitMesh = new THREE.Mesh(cageBuilt.solidGeo.clone(), hitMat);
+        if (hasObjTransform) applyObjPivot(cageHitMesh);
         rt.overlayGroup.add(cageHitMesh);
         rt.cageHitMeshes.set(obj.id, {
           mesh: cageHitMesh,
@@ -8338,6 +8936,7 @@ latestObjectDeltaScale: undefined,
           const solidMesh = new THREE.Mesh(displayBuilt.solidGeo, solidMat);
           solidMesh.castShadow = !rt.isSoftwareGl && props.shadingMode === 'solid';
           solidMesh.receiveShadow = !rt.isSoftwareGl;
+          applyObjPivot(solidMesh);
           rt.objectsGroup.add(solidMesh);
           rt.activeHitMeshes.set(obj.id, {
             mesh: solidMesh,
@@ -8349,6 +8948,7 @@ latestObjectDeltaScale: undefined,
             displayBuilt.solidGeo,
             new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
           );
+          applyObjPivot(wfHitMesh);
           rt.objectsGroup.add(wfHitMesh);
           rt.activeHitMeshes.set(obj.id, {
             mesh: wfHitMesh,
@@ -8393,6 +8993,7 @@ latestObjectDeltaScale: undefined,
             isActive && props.selectionMode === 'edge' ? cageBuilt.wireGeo : displayBuilt.wireGeo,
             wireMat
           );
+          applyObjPivot(wireLines);
           rt.objectsGroup.add(wireLines);
           if (!(isActive && props.selectionMode === 'edge')) {
             activeWireLines = wireLines;
@@ -8427,6 +9028,7 @@ latestObjectDeltaScale: undefined,
               const selectedLines = new LineSegments2(selectedGeometry, selectedMaterial);
               selectedLines.computeLineDistances();
               selectedLines.renderOrder = 5;
+              if (hasObjTransform) applyObjPivot(selectedLines);
               rt.overlayGroup.add(selectedLines);
             }
           }
@@ -8447,6 +9049,7 @@ latestObjectDeltaScale: undefined,
               })
             );
             cageLines.renderOrder = 4;
+            if (hasObjTransform) applyObjPivot(cageLines);
             rt.overlayGroup.add(cageLines);
           } else if (evalStack.hasPostMirrorModifiers) {
             cageBuilt.wireGeo.dispose();
@@ -8490,6 +9093,7 @@ latestObjectDeltaScale: undefined,
                 const egLines = new LineSegments2(egGeo, egMat);
                 egLines.computeLineDistances();
                 egLines.renderOrder = 4;
+                if (hasObjTransform) applyObjPivot(egLines);
                 rt.overlayGroup.add(egLines);
               }
             }
@@ -8539,6 +9143,7 @@ latestObjectDeltaScale: undefined,
                 outline.visible = false;
                 outline.frustumCulled = false;
                 outline.renderOrder = showGreenGroupOutline ? 6 : isActive ? 7 : 6;
+                if (hasObjTransform) applyObjPivot(outline);
                 rt.overlayGroup.add(outline);
                 const stateEntry = {
                   line: outline,
@@ -8563,6 +9168,7 @@ latestObjectDeltaScale: undefined,
                 const outline = new LineSegments2(wideGeometry, outlineMaterial);
                 outline.computeLineDistances();
                 outline.renderOrder = showGreenGroupOutline ? 6 : isActive ? 7 : 6;
+                if (hasObjTransform) applyObjPivot(outline);
                 rt.overlayGroup.add(outline);
               } else {
                 outlineMaterial.dispose();
@@ -8611,7 +9217,7 @@ latestObjectDeltaScale: undefined,
             props.selectionMode === 'face' &&
             cageBuilt.selectedFaceGeo.getAttribute('position').count > 0
           ) {
-            const selFaceMesh = new THREE.Mesh(
+              const selFaceMesh = new THREE.Mesh(
               cageBuilt.selectedFaceGeo,
               new THREE.MeshBasicMaterial({
                 color: 0xf59e0b,
@@ -8621,6 +9227,7 @@ latestObjectDeltaScale: undefined,
                 depthTest: props.shadingMode !== 'xray',
               })
             );
+            if (hasObjTransform) applyObjPivot(selFaceMesh);
             rt.overlayGroup.add(selFaceMesh);
           } else {
             cageBuilt.selectedFaceGeo.dispose();
@@ -8670,6 +9277,7 @@ latestObjectDeltaScale: undefined,
               inst.setColorAt(idx, color);
             });
             if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+            if (hasObjTransform) applyObjPivot(inst);
             rt.overlayGroup.add(inst);
             rt.vertInstanced = inst;
             rt.vertRenderMeta = metaList;
@@ -8760,7 +9368,10 @@ latestObjectDeltaScale: undefined,
         rt.animatedObjectBindings.set(obj.id, {
           solidMesh: activeDisplayMesh,
           wireLines: activeWireLines,
-          origin: getObjectOrigin(obj),
+          origin: objOrigin,
+          baseMatrix: objPivotMat.clone(),
+          baseRotation: objRot,
+          baseScale: objScale,
           baseColor: physMat ? `#${physMat.color.getHexString()}` : obj.color,
           baseOpacity: physMat ? physMat.opacity : obj.opacity ?? 1,
           baseRoughness: physMat ? physMat.roughness : obj.roughness,
@@ -9226,13 +9837,19 @@ latestObjectDeltaScale: undefined,
                 return mirrorLocalToWorld(rl, objOrigin, activeObj.mirror);
               })()
             : c;
-          rt.anchor.position.set(reflectedC[0], reflectedC[1], reflectedC[2]);
-          if (isActiveEmpty && isObjMode && activeObj.emptyRotation) {
-            rt.anchor.rotation.set(
-              activeObj.emptyRotation[0],
-              activeObj.emptyRotation[1],
-              activeObj.emptyRotation[2]
-            );
+          const activeObjRot = getObjectRotation(activeObj);
+          const activeObjScl = getObjectScale(activeObj);
+          const activeHasObjTransform = !isIdentityObjectTransform(activeObjRot, activeObjScl);
+          const gizmoBaseC = !isObjMode && activeHasObjTransform
+            ? (() => {
+                const mat = buildObjectPivotMatrix(objOrigin, activeObjRot, activeObjScl);
+                const v = new THREE.Vector3(reflectedC[0], reflectedC[1], reflectedC[2]).applyMatrix4(mat);
+                return [v.x, v.y, v.z] as Vec3;
+              })()
+            : reflectedC;
+          rt.anchor.position.set(gizmoBaseC[0], gizmoBaseC[1], gizmoBaseC[2]);
+          if (isObjMode && !sharedPivot) {
+            rt.anchor.rotation.set(activeObjRot[0], activeObjRot[1], activeObjRot[2], 'XYZ');
           } else {
             rt.anchor.rotation.set(0, 0, 0);
           }
@@ -9253,15 +9870,19 @@ latestObjectDeltaScale: undefined,
           const localObjQuat = activeObj.mirror.localRotation
             ? getMirrorLocalRotation(activeObj.mirror)
             : null;
+          const hasPermanentObjRot =
+            Math.abs(activeObjRot[0]) > 1e-4 ||
+            Math.abs(activeObjRot[1]) > 1e-4 ||
+            Math.abs(activeObjRot[2]) > 1e-4;
           // Default preserves Extrude = Normal, and aligns Object Mode Scale/Rotate
-          // to the object's local mirror basis so scaling a rotated object never shears.
+          // to the object's permanent rotation (or mirror basis) so scaling a rotated object never shears.
           const orientation = props.gizmoOrientation === 'default'
             ? props.transformMode === 'extrude'
               ? 'normal'
               : sharedPivot
               ? 'world'
               : isObjMode &&
-                localObjQuat &&
+                (hasPermanentObjRot || localObjQuat) &&
                 (props.transformMode === 'scale' || props.transformMode === 'rotate')
               ? 'local'
               : 'world'
@@ -9279,15 +9900,20 @@ latestObjectDeltaScale: undefined,
             rt.transform.setSpace('local');
           } else if (
             isObjMode &&
-            localObjQuat &&
+            !sharedPivot &&
+            (hasPermanentObjRot || localObjQuat) &&
             (orientation === 'local' || orientation === 'gimbal')
           ) {
-            rt.anchor.quaternion.set(
-              localObjQuat[0],
-              localObjQuat[1],
-              localObjQuat[2],
-              localObjQuat[3]
-            );
+            if (hasPermanentObjRot) {
+              rt.anchor.rotation.set(activeObjRot[0], activeObjRot[1], activeObjRot[2], 'XYZ');
+            } else if (localObjQuat) {
+              rt.anchor.quaternion.set(
+                localObjQuat[0],
+                localObjQuat[1],
+                localObjQuat[2],
+                localObjQuat[3]
+              );
+            }
             rt.transform.setSpace('local');
           } else {
             rt.anchor.quaternion.identity();
@@ -9479,6 +10105,8 @@ latestObjectDeltaScale: undefined,
       props.activeArmatureId,
       props.rigMode,
       props.rigSelection,
+      props.curveEditMode,
+      props.curveDrawMode,
       props.pieSession,
     ]);
 

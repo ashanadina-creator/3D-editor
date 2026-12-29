@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Crosshair,
+  Spline,
   Eye,
   EyeOff,
   Folder,
@@ -24,7 +25,7 @@ import {
   isObjectInCollection,
   wouldCreateCollectionCycle,
 } from '../engine/sceneTree';
-import { isEmptyObject } from '../engine/objectCore';
+import { isCurveObject, isEmptyObject } from '../engine/objectCore';
 import { getAddonLabel, isAddonEnabled } from '../addons/registry';
 import { EditorAddonsState } from '../addons/types';
 import { resolveObjectAddonId } from '../engine/geometryNodes';
@@ -206,6 +207,8 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                     : 'text-amber-300'
                 }`}
               />
+            ) : isCurveObject(obj) ? (
+              <Spline className="w-3.5 h-3.5 shrink-0 text-sky-300" />
             ) : (
               <span
                 className="w-3 h-3 rounded-sm shrink-0 border border-white/20"
@@ -226,6 +229,11 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 }`}
               >
                 {obj.ikLink ? 'IK Empty' : 'Empty'}
+              </span>
+            )}
+            {isCurveObject(obj) && (
+              <span className="inline-flex items-center rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-sky-400/35 bg-sky-500/15 text-sky-200">
+                Curve
               </span>
             )}
             {isMultiActive && isSel && (

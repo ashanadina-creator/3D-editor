@@ -4,6 +4,7 @@ import { applyMirrorModifierWithOrigins, MirrorEvalResult } from './mirrorModifi
 import { cloneMeshData, makeEdgeKey } from './primitives';
 import { getCreaseEdgeWeights } from './edgeGroups';
 import { applyArmatureModifier, getArmatureModifierConfig } from './rigging';
+import { applyCurveModifier, getCurveModifierConfig } from './curveEngine';
 import {
   ArmatureData,
   EdgeKey,
@@ -1436,6 +1437,7 @@ export interface EvaluatedModifierStack {
   hasSmooth: boolean;
   hasShrinkwrap: boolean;
   hasDisplace: boolean;
+  hasCurve: boolean;
   hasArmature: boolean;
   armatureId: string | null;
   hasPostMirrorModifiers: boolean;
@@ -1520,6 +1522,21 @@ export function evaluateObjectModifiers(
   const hasDisplace = displaceCfg.enabled;
   if (hasDisplace) currentMesh = applyDisplaceModifier(currentMesh, displaceCfg);
 
+  const curveCfg = getCurveModifierConfig(obj);
+  let hasCurve = false;
+  if (
+    curveCfg.enabled &&
+    curveCfg.curveObjectId &&
+    curveCfg.curveObjectId !== obj.id &&
+    allObjects
+  ) {
+    const curveObj = allObjects.find((o) => o.id === curveCfg.curveObjectId);
+    if (curveObj && curveObj.objectType === 'curve' && curveObj.curveData && curveObj.curveData.points.length >= 2) {
+      currentMesh = applyCurveModifier(currentMesh, curveObj, curveCfg, objOrigin);
+      hasCurve = true;
+    }
+  }
+
   const preArmatureMesh = currentMesh;
   const armCfg = getArmatureModifierConfig(obj);
   let hasArmature = false;
@@ -1545,9 +1562,16 @@ export function evaluateObjectModifiers(
     hasSmooth,
     hasShrinkwrap,
     hasDisplace,
+    hasCurve,
     hasArmature,
     armatureId,
     hasPostMirrorModifiers:
-      hasGeometryNodes || hasSubdivide || hasSmooth || hasShrinkwrap || hasDisplace || hasArmature,
+      hasGeometryNodes ||
+      hasSubdivide ||
+      hasSmooth ||
+      hasShrinkwrap ||
+      hasDisplace ||
+      hasCurve ||
+      hasArmature,
   };
 }

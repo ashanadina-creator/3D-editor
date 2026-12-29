@@ -56,6 +56,7 @@ import {
   transformUvFaces,
 } from '../engine/uvUnwrap';
 import { UvEditOverlay, UvSelectMode } from './UvEditOverlay';
+import { PaintPresetDock, PaintToolPreset } from './PaintPresetDock';
 import { useImageDataBlocks } from '../engine/dataBlocks';
 import {
   FRENCH_CURVE_VARIANTS,
@@ -295,6 +296,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   const [brushSpacing, setBrushSpacing] = useState(DEFAULT_BRUSH_DYNAMICS.spacing);
   const [brushBlend, setBrushBlend] = useState<GlobalCompositeOperation>(DEFAULT_BRUSH_DYNAMICS.blend);
   const [brushPreset, setBrushPreset] = useState<'hard' | 'soft' | 'airbrush' | 'pencil'>('hard');
+  const [activeToolPresetId, setActiveToolPresetId] = useState<string>('hard-round');
   const [brushSettingsTab, setBrushSettingsTab] = useState<'tip' | 'dynamics' | 'scatter' | 'texture'>('tip');
   const [brushTexture, setBrushTexture] = useState<BrushTextureSettings>({ ...DEFAULT_BRUSH_TEXTURE });
   const [builtinBrushTextures] = useState<BrushTexturePattern[]>(() => getBuiltinBrushTextures());
@@ -474,6 +476,23 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
         ...(tip.defaults!.wetEdges !== undefined ? { wetEdges: tip.defaults!.wetEdges } : {}),
       }));
     }
+  };
+
+  const handleSelectToolPreset = (preset: PaintToolPreset) => {
+    setActiveToolPresetId(preset.id);
+    setActiveTool('brush');
+    setNavigationOnly(false);
+    const matchingTip = builtinBrushTips.find((t) => t.id === preset.tipId);
+    if (matchingTip) {
+      selectBrushTip(matchingTip);
+    } else {
+      setActiveBrushTipId(preset.tipId);
+    }
+    setBrushHardness(preset.hardness);
+    setBrushFlow(preset.flow);
+    setBrushSpacing(preset.spacing);
+    setBrushBlend(preset.blend);
+    onUpdatePaintSettings({ size: preset.size, opacity: preset.opacity });
   };
 
   const handleImportBrushFile = async (file?: File) => {
@@ -3621,7 +3640,7 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
   };
 
   const handleViewportPointerDownCapture = (e: React.PointerEvent<HTMLElement>) => {
-    if ((e.target as HTMLElement | null)?.closest?.('[data-ruler-ui="true"]')) return;
+    if ((e.target as HTMLElement | null)?.closest?.('[data-ruler-ui="true"], [data-brush-ui="true"]')) return;
     const isUvUiTarget = Boolean((e.target as HTMLElement | null)?.closest?.('[data-uv-edit-ui="true"]'));
     if (e.pointerType === 'touch') {
       touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -4929,6 +4948,96 @@ export const PaintPanel: React.FC<PaintPanelProps> = ({
                   </div>
                 )}
               </div>
+            )}
+
+            {editorMode === 'paint' && activeTool === 'brush' && (
+              <div
+                data-brush-ui="true"
+                onPointerDown={e => e.stopPropagation()}
+                className={`absolute left-1/2 -translate-x-1/2 z-[74] max-w-[calc(100%-16px)] flex flex-col items-center pointer-events-auto transition-[top] duration-150 ${
+                  rulersVisible && activeRuler
+                    ? rulers.length > 1
+                      ? 'top-[96px]'
+                      : 'top-[58px]'
+                    : 'top-[52px] sm:top-3'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full rounded-xl border border-white/15 bg-[#0f141d]/[0.96] px-2.5 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,0.55)] backdrop-blur-md">
+                  <label className="flex items-center gap-1.5 shrink-0 text-[11px] font-semibold text-slate-300" title="Ukuran brush (Size)">
+                    <span className="text-[10px] uppercase tracking-wide text-slate-400">Size</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={250}
+                      step={1}
+                      value={paintSettings.size}
+                      onChange={e => onUpdatePaintSettings({ size: parseInt(e.target.value, 10) })}
+                      aria-label="Brush Size"
+                      className="touch-slider w-14 sm:w-20 min-w-0"
+                    />
+                    <span className="w-8 text-right font-mono text-[10px] text-sky-200">{paintSettings.size}</span>
+                  </label>
+                  <div className="h-5 w-px bg-white/15 shrink-0" />
+                  <label className="flex items-center gap-1.5 shrink-0 text-[11px] font-semibold text-slate-300" title="Aliran cat (Flow)">
+                    <span className="text-[10px] uppercase tracking-wide text-slate-400">Flow</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={brushFlow}
+                      onChange={e => setBrushFlow(Number(e.target.value))}
+                      aria-label="Brush Flow"
+                      className="touch-slider w-14 sm:w-20 min-w-0"
+                    />
+                    <span className="w-8 text-right font-mono text-[10px] text-cyan-200">{brushFlow}%</span>
+                  </label>
+                  <div className="h-5 w-px bg-white/15 shrink-0" />
+                  <label className="flex items-center gap-1.5 shrink-0" title="Mode pencampuran (Blending Mode)">
+                    <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-slate-400">Blend</span>
+                    <select
+                      value={brushBlend}
+                      onChange={e => setBrushBlend(e.target.value as GlobalCompositeOperation)}
+                      aria-label="Brush Blending Mode"
+                      className="h-7 rounded-lg border border-white/15 bg-[#171d27] px-1.5 text-[11px] font-semibold text-slate-100 focus:outline-none focus:border-sky-400/70"
+                    >
+                      <option value="source-over">Normal</option>
+                      <option value="multiply">Multiply</option>
+                      <option value="screen">Screen</option>
+                      <option value="overlay">Overlay</option>
+                      <option value="darken">Darken</option>
+                      <option value="lighten">Lighten</option>
+                      <option value="color-dodge">Color Dodge</option>
+                      <option value="color-burn">Color Burn</option>
+                      <option value="hard-light">Hard Light</option>
+                      <option value="soft-light">Soft Light</option>
+                      <option value="difference">Difference</option>
+                      <option value="exclusion">Exclusion</option>
+                    </select>
+                  </label>
+                  <div className="h-5 w-px bg-white/15 shrink-0" />
+                  <button
+                    type="button"
+                    title="Pengaturan brush lengkap"
+                    aria-label="Pengaturan brush lengkap"
+                    onClick={() => setToolSettingsOpen(v => !v)}
+                    className={`h-7 w-7 shrink-0 rounded-lg border flex items-center justify-center transition-colors ${
+                      toolSettingsOpen
+                        ? 'bg-sky-500/25 text-sky-200 border-sky-400/50'
+                        : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {editorMode === 'paint' && (
+              <PaintPresetDock
+                activePresetId={activeToolPresetId}
+                onSelectPreset={handleSelectToolPreset}
+              />
             )}
 </main>
 

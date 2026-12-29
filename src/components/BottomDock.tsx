@@ -2116,34 +2116,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               ]}
               rightSlot={
                 <>
-                  {effectiveCollectionSubTab === 'vertexGroups' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateVertexDisplay({
-                            constantScreenSize: !vertexDisplay.constantScreenSize,
-                          })
-                        }
-                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
-                          vertexDisplay.constantScreenSize
-                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                            : 'bg-[#262b38] border-white/10 text-slate-300'
-                        }`}
-                      >
-                        Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
-                        }
-                        className="min-h-[32px] px-2.5 rounded-lg bg-[#262b38] text-[11px] font-medium text-slate-300"
-                      >
-                        Reset
-                      </button>
-                    </>
-                  )}
                   <button
                     type="button"
                     onClick={() => onOpenToolSettings(null)}
@@ -2190,24 +2162,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onAssignArmatureToGroup={onAssignArmatureToGroup}
                 />
               ) : effectiveCollectionSubTab === 'vertexGroups' ? (
-                <div className="space-y-2">
-                  <label className="flex items-center gap-2 text-xs text-slate-200">
-                    <span className="w-24 shrink-0">Ukuran Vertex</span>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={1.8}
-                      step={0.05}
-                      value={vertexDisplay.size}
-                      onChange={(e) =>
-                        onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
-                      }
-                      className="touch-slider flex-1"
-                    />
-                    <span className="w-12 text-right font-mono-num">
-                      {Math.round(vertexDisplay.size * 100)}%
-                    </span>
-                  </label>
+                <div className="space-y-3">
                   <VertexGroupsPanel
                     vertexGroups={vertexGroups}
                     vertexGroupCollections={vertexGroupCollections}
@@ -2226,6 +2181,56 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onToggleVertexGroupExclusive={onToggleVertexGroupExclusive}
                     onAssignSelectedToGroup={onAssignSelectedToGroup}
                   />
+                  <div className="pt-2.5 border-t border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-semibold text-slate-200">
+                        Tampilan Vertex
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateVertexDisplay({
+                              constantScreenSize: !vertexDisplay.constantScreenSize,
+                            })
+                          }
+                          className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                            vertexDisplay.constantScreenSize
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-[#262b38] border-white/10 text-slate-300'
+                          }`}
+                        >
+                          Tetap Zoom: {vertexDisplay.constantScreenSize ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                          }
+                          className="min-h-[30px] px-2.5 rounded-lg bg-[#262b38] border border-white/10 text-[11px] font-medium text-slate-300"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="w-24 shrink-0">Ukuran Vertex</span>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1.8}
+                        step={0.05}
+                        value={vertexDisplay.size}
+                        onChange={(e) =>
+                          onUpdateVertexDisplay({ size: parseFloat(e.target.value) })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-12 text-right font-mono-num">
+                        {Math.round(vertexDisplay.size * 100)}%
+                      </span>
+                    </label>
+                  </div>
                 </div>
               ) : (
                 <EdgeGroupsPanel
