@@ -1159,6 +1159,17 @@ export interface PieToolSettings {
   innerEdges: number;
   /** When true, keeps subdivision edges only on the pie side walls (no cross-edges on top/bottom arc). */
   sideEdgesOnly: boolean;
+  /** Optional 6-sided guide curves to constrain/scale the pie sweep rings. */
+  curveBounds?: {
+    enabled: boolean;
+    mirror: boolean;
+    posX: string | null;
+    negX: string | null;
+    posY: string | null;
+    negY: string | null;
+    posZ: string | null;
+    negZ: string | null;
+  };
 }
 
 export interface ActivePieSession {

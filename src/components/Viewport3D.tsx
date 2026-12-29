@@ -128,6 +128,11 @@ import {
   HideVolumeConfig,
   isPointHiddenByClip,
 } from '../engine/hideVolume';
+import {
+  applyCurveBoundsToMeshVertices,
+  CurveBoundsConfig,
+  getDominantAxis,
+} from '../engine/curveBounds';
 
 interface SilhouetteEdgeEntry {
   ax: number; ay: number; az: number;
@@ -357,6 +362,7 @@ interface Viewport3DProps {
   onLiveMoveCurvePoint?: (objectId: string, pointId: string, localPos: Vec3, localNormal?: Vec3) => void;
   onCommitCurvePointMove?: () => void;
   hideVolume?: HideVolumeConfig;
+  extrudeCurveBounds?: CurveBoundsConfig;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -833,6 +839,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         latestObjScale?: Vec3;
         startObjPivotMat?: THREE.Matrix4;
         startObjPivotMatInv?: THREE.Matrix4;
+        extrudeStartCenter?: Vec3;
+        extrudeFaceNormal?: Vec3;
         pieStartAngleDeg?: number;
         pieLatestAngleDeg?: number;
         pieAxis?: Vec3;
@@ -4692,6 +4700,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           latestObjScale: undefined as Vec3 | undefined,
           startObjPivotMat: undefined as THREE.Matrix4 | undefined,
           startObjPivotMatInv: undefined as THREE.Matrix4 | undefined,
+          extrudeStartCenter: undefined as Vec3 | undefined,
+          extrudeFaceNormal: undefined as Vec3 | undefined,
           startPrePoseWorldQuatInv: new THREE.Quaternion(),
           startBonePosePos: [0, 0, 0] as Vec3,
           startAnchorQuatInv: undefined as THREE.Quaternion | undefined,
@@ -4877,6 +4887,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+              extrudeStartCenter: undefined,
+              extrudeFaceNormal: undefined,
               pieStartAngleDeg: p.pieSession.angleDeg,
               pieLatestAngleDeg: p.pieSession.angleDeg,
               pieAxis: [...p.pieSession.axis] as Vec3,
@@ -4958,6 +4970,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+                          extrudeStartCenter: undefined,
+                          extrudeFaceNormal: undefined,
                           pieStartAngleDeg: undefined,
                           pieLatestAngleDeg: undefined,
                           pieAxis: undefined,
@@ -5035,6 +5049,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+                      extrudeStartCenter: undefined,
+                      extrudeFaceNormal: undefined,
                       pieStartAngleDeg: undefined,
                       pieLatestAngleDeg: undefined,
                       pieAxis: undefined,
@@ -5103,6 +5119,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+                    extrudeStartCenter: undefined,
+                    extrudeFaceNormal: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -5168,6 +5186,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+                    extrudeStartCenter: undefined,
+                    extrudeFaceNormal: undefined,
                     pieStartAngleDeg: undefined,
                     pieLatestAngleDeg: undefined,
                     pieAxis: undefined,
@@ -5250,6 +5270,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+                  extrudeStartCenter: undefined,
+                  extrudeFaceNormal: undefined,
                   pieStartAngleDeg: undefined,
                   pieLatestAngleDeg: undefined,
                   pieAxis: undefined,
@@ -5336,6 +5358,8 @@ latestObjRotation: undefined,
 latestObjScale: undefined,
 startObjPivotMat: undefined,
 startObjPivotMatInv: undefined,
+              extrudeStartCenter: undefined,
+              extrudeFaceNormal: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5374,6 +5398,33 @@ startObjPivotMatInv: undefined,
             );
             if (!res) return;
 
+            const startObjRot = getObjectRotation(obj);
+            const startObjScl = getObjectScale(obj);
+            const startPivotMat = buildObjectPivotMatrix(objOrigin, startObjRot, startObjScl);
+            const startPivotMatInv = startPivotMat.clone().invert();
+            let enx = 0;
+            let eny = 0;
+            let enz = 0;
+            let enCount = 0;
+            for (const vid of res.session.extrudedVertIds) {
+              const n = res.session.vertNormals[vid];
+              if (!n) continue;
+              enx += n[0];
+              eny += n[1];
+              enz += n[2];
+              enCount += 1;
+            }
+            const extrudeFaceNormal: Vec3 =
+              enCount > 0 ? [enx / enCount, eny / enCount, enz / enCount] : [0, 1, 0];
+            _vec3A
+              .set(
+                res.session.center[0],
+                res.session.center[1],
+                res.session.center[2]
+              )
+              .applyMatrix4(startPivotMat);
+            const extrudeStartCenter: Vec3 = [_vec3A.x, _vec3A.y, _vec3A.z];
+
             anchor.updateMatrixWorld();
             runtime.dragState = {
               dragging: true,
@@ -5398,6 +5449,10 @@ startObjPivotMatInv: undefined,
               shrinkwrapOffset,
               startMirrorOffset: [0, 0, 0],
               latestMirrorOffset: null,
+              startObjPivotMat: startPivotMat,
+              startObjPivotMatInv: startPivotMatInv,
+              extrudeStartCenter,
+              extrudeFaceNormal,
               pendingSelection: {
                 verts: res.nextSelectedVerts,
                 edges: res.nextSelectedEdges,
@@ -5433,8 +5488,6 @@ beforeObjRotation: undefined,
 beforeObjScale: undefined,
 latestObjRotation: undefined,
 latestObjScale: undefined,
-startObjPivotMat: undefined,
-startObjPivotMatInv: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -5568,6 +5621,8 @@ startObjPivotMatInv: undefined,
               startBonePosePos: [0, 0, 0],
               descendantStarts,
               latestChildUpdates: undefined,
+              extrudeStartCenter: undefined,
+              extrudeFaceNormal: undefined,
               pieStartAngleDeg: undefined,
               pieLatestAngleDeg: undefined,
               pieAxis: undefined,
@@ -6465,6 +6520,70 @@ startObjPivotMatInv: undefined,
             curObj && !ds.isObjectTransform
               ? clampVertexMirrorCrossing(original, shrinkClamped, curObj.mirror, curOrigin)
               : shrinkClamped;
+        }
+
+        if (
+          ds.isExtrude &&
+          propsRef.current.extrudeCurveBounds?.enabled &&
+          verticesToTransform.length > 0 &&
+          curObj
+        ) {
+          const pMat = ds.startObjPivotMat;
+          const pMatInv = ds.startObjPivotMatInv;
+          const toWorld = pMat
+            ? (pos: Vec3): Vec3 => {
+                _vec3A.set(pos[0], pos[1], pos[2]).applyMatrix4(pMat);
+                return [_vec3A.x, _vec3A.y, _vec3A.z];
+              }
+            : undefined;
+          const toLocal = pMatInv
+            ? (pos: Vec3): Vec3 => {
+                _vec3A.set(pos[0], pos[1], pos[2]).applyMatrix4(pMatInv);
+                return [_vec3A.x, _vec3A.y, _vec3A.z];
+              }
+            : undefined;
+
+          let cx = 0;
+          let cy = 0;
+          let cz = 0;
+          let cCnt = 0;
+          for (const vid of verticesToTransform) {
+            const v = vMap.get(vid);
+            if (!v) continue;
+            const wp = toWorld ? toWorld(v.pos) : v.pos;
+            cx += wp[0];
+            cy += wp[1];
+            cz += wp[2];
+            cCnt += 1;
+          }
+          let primaryDir: Vec3 = ds.extrudeFaceNormal ?? [0, 1, 0];
+          if (cCnt > 0 && ds.extrudeStartCenter) {
+            const dx = cx / cCnt - ds.extrudeStartCenter[0];
+            const dy = cy / cCnt - ds.extrudeStartCenter[1];
+            const dz = cz / cCnt - ds.extrudeStartCenter[2];
+            if (dx * dx + dy * dy + dz * dz > 1e-6) {
+              primaryDir = [dx, dy, dz];
+            } else if (ds.extrudeFaceNormal && pMat) {
+              _vec3A
+                .set(
+                  ds.extrudeFaceNormal[0],
+                  ds.extrudeFaceNormal[1],
+                  ds.extrudeFaceNormal[2]
+                )
+                .transformDirection(pMat);
+              primaryDir = [_vec3A.x, _vec3A.y, _vec3A.z];
+            }
+          }
+          const primaryAxis = getDominantAxis(primaryDir);
+          applyCurveBoundsToMeshVertices(
+            nextMesh,
+            verticesToTransform,
+            primaryAxis,
+            propsRef.current.extrudeCurveBounds,
+            propsRef.current.objects,
+            toWorld,
+            toLocal
+          );
         }
 
         if (ds.isObjectTransform && ds.beforeOrigin) {

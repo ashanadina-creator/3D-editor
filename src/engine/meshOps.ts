@@ -1150,7 +1150,8 @@ function mergeFaceComponent(mesh: MeshData, compFaces: MeshFace[]): boolean {
 export function dissolveEdgesFromMesh(
   mesh: MeshData,
   edgeKeys: EdgeKey[],
-  dissolveLoopCrossings = false
+  dissolveLoopCrossings = false,
+  skipCrossingVertices = false
 ): MeshData {
   const next = cloneMeshData(mesh);
   const dissolvedEdgeCounts = new Map<number, number>();
@@ -1200,7 +1201,22 @@ export function dissolveEdgesFromMesh(
     const compFaces = Array.from(compFaceIds)
       .map((id) => faceById.get(id))
       .filter((f): f is MeshFace => Boolean(f));
-    if (mergeFaceComponent(next, compFaces)) {
+    let hasProtectedInternalEdge = false;
+    const seenInternalEdges = new Map<EdgeKey, number>();
+    for (const f of compFaces) {
+      const n = f.vertIds.length;
+      for (let i = 0; i < n; i++) {
+        const k = makeEdgeKey(f.vertIds[i], f.vertIds[(i + 1) % n]);
+        const nextCount = (seenInternalEdges.get(k) ?? 0) + 1;
+        seenInternalEdges.set(k, nextCount);
+        if (nextCount >= 2 && !compEdgeKeys.has(k)) {
+          hasProtectedInternalEdge = true;
+          break;
+        }
+      }
+      if (hasProtectedInternalEdge) break;
+    }
+    if (!hasProtectedInternalEdge && mergeFaceComponent(next, compFaces)) {
       for (const key of compEdgeKeys) markDissolved(key);
     } else {
       for (const key of compEdgeKeys) {
@@ -1209,12 +1225,218 @@ export function dissolveEdgesFromMesh(
     }
   }
 
+  if (skipCrossingVertices) {
+    return purgeOrphanVertices(next);
+  }
   const dissolved = dissolveCrossingVertices(
     next,
     dissolvedEdgeCounts,
     dissolveLoopCrossings
   );
   return purgeOrphanVertices(dissolved);
+}
+
+export interface LimitedDissolveOptions {
+  /** Maximum dihedral angle (degrees) between adjacent faces for dissolving shared edges. */
+  maxAngleDeg: number;
+  /** Also collapse flat collinear vertices left along merged boundary/edge loops. */
+  dissolveVertices: boolean;
+  /** Keep edges marked as UV seam intact. */
+  delimitSeam: boolean;
+  /** Keep edges marked as crease/sharp intact. */
+  delimitCrease: boolean;
+  /** Optional seam edge keys (from getSeamEdgeKeys). */
+  seamEdgeKeys?: Set<EdgeKey>;
+  /** Optional crease edge keys (from getCreaseEdgeWeights). */
+  creaseEdgeKeys?: Set<EdgeKey>;
+  /** Optional subset of edge keys to restrict dissolving (empty/undefined = entire mesh). */
+  scopeEdgeKeys?: Set<EdgeKey>;
+  /** Optional subset of vertex IDs to restrict flat vertex cleanup. */
+  scopeVertIds?: Set<number>;
+}
+
+export interface LimitedDissolveResult {
+  mesh: MeshData;
+  dissolvedEdges: number;
+  dissolvedVertices: number;
+  beforeFaces: number;
+  afterFaces: number;
+}
+
+export const DEFAULT_LIMITED_DISSOLVE_OPTIONS: Pick<
+  LimitedDissolveOptions,
+  'maxAngleDeg' | 'dissolveVertices' | 'delimitSeam' | 'delimitCrease'
+> = {
+  maxAngleDeg: 5,
+  dissolveVertices: true,
+  delimitSeam: false,
+  delimitCrease: false,
+};
+
+function dissolveFlatCollinearVertices(
+  mesh: MeshData,
+  maxAngleDeg: number,
+  protectedEdges: Set<EdgeKey>,
+  scopeVertIds?: Set<number>
+): MeshData {
+  let next = mesh;
+  const maxRad = (Math.max(0.1, Math.min(180, maxAngleDeg)) * Math.PI) / 180;
+  const cosMin = Math.cos(maxRad) - 1e-4;
+
+  let removedAny = true;
+  let guard = 0;
+  while (removedAny && guard < 10000) {
+    guard += 1;
+    removedAny = false;
+    const vertMap = getVertMap(next);
+    const incidentMap = new Map<number, MeshFace[]>();
+    const neighborsMap = new Map<number, Set<number>>();
+
+    for (const face of next.faces) {
+      const len = face.vertIds.length;
+      for (let i = 0; i < len; i++) {
+        const vId = face.vertIds[i];
+        const prevId = face.vertIds[(i - 1 + len) % len];
+        const nextId = face.vertIds[(i + 1) % len];
+        if (!incidentMap.has(vId)) incidentMap.set(vId, []);
+        incidentMap.get(vId)!.push(face);
+        if (!neighborsMap.has(vId)) neighborsMap.set(vId, new Set());
+        const nSet = neighborsMap.get(vId)!;
+        if (prevId !== vId) nSet.add(prevId);
+        if (nextId !== vId) nSet.add(nextId);
+      }
+    }
+
+    for (const [vId, nSet] of neighborsMap.entries()) {
+      if (scopeVertIds && scopeVertIds.size > 0 && !scopeVertIds.has(vId)) continue;
+      if (nSet.size !== 2) continue;
+      const [uId, wId] = Array.from(nSet);
+      if (
+        protectedEdges.has(makeEdgeKey(vId, uId)) ||
+        protectedEdges.has(makeEdgeKey(vId, wId))
+      ) {
+        continue;
+      }
+
+      const incidentFaces = incidentMap.get(vId) ?? [];
+      if (incidentFaces.length === 0) continue;
+      const canRemove = incidentFaces.every((f) => {
+        const kept = f.vertIds.filter((id) => id !== vId);
+        return kept.length >= 3 && new Set(kept).size === kept.length;
+      });
+      if (!canRemove) continue;
+
+      const pU = vertMap.get(uId)?.pos;
+      const pV = vertMap.get(vId)?.pos;
+      const pW = vertMap.get(wId)?.pos;
+      if (!pU || !pV || !pW) continue;
+
+      const d1x = pV[0] - pU[0];
+      const d1y = pV[1] - pU[1];
+      const d1z = pV[2] - pU[2];
+      const l1 = Math.hypot(d1x, d1y, d1z);
+      const d2x = pW[0] - pV[0];
+      const d2y = pW[1] - pV[1];
+      const d2z = pW[2] - pV[2];
+      const l2 = Math.hypot(d2x, d2y, d2z);
+      if (l1 < 1e-6 || l2 < 1e-6) continue;
+
+      const dot =
+        (d1x * d2x + d1y * d2y + d1z * d2z) / (l1 * l2);
+      if (dot < cosMin) continue;
+
+      next.faces = next.faces.map((face) => {
+        if (!face.vertIds.includes(vId)) return face;
+        const kept = face.vertIds
+          .map((id, index) => ({ id, uv: face.uvs?.[index] }))
+          .filter((item) => item.id !== vId);
+        return {
+          ...face,
+          vertIds: kept.map((item) => item.id),
+          uvs: face.uvs ? kept.map((item) => item.uv!) : undefined,
+        };
+      });
+      next.vertices = next.vertices.filter((v) => v.id !== vId);
+      removedAny = true;
+      break;
+    }
+  }
+
+  return purgeOrphanVertices(next);
+}
+
+/**
+ * Blender-style Limited Dissolve: merges adjacent manifold faces whose dihedral
+ * angle is at or below `maxAngleDeg`, and optionally collapses flat collinear
+ * vertices left behind on merged edge loops while respecting seam/crease borders.
+ */
+export function limitedDissolveMesh(
+  mesh: MeshData,
+  options: LimitedDissolveOptions
+): LimitedDissolveResult {
+  const beforeFaces = mesh.faces.length;
+  const beforeVerts = mesh.vertices.length;
+  const maxAngleDeg = Math.max(0.1, Math.min(180, options.maxAngleDeg));
+  const maxRad = (maxAngleDeg * Math.PI) / 180;
+  const cosThreshold = Math.cos(maxRad) - 1e-5;
+
+  const vertMap = getVertMap(mesh);
+  const edgeMap = getEdgeMap(mesh);
+  const faceNormals = new Map<number, Vec3>();
+  for (const face of mesh.faces) {
+    faceNormals.set(face.id, computeFaceNormal(face, vertMap));
+  }
+
+  const protectedEdges = new Set<EdgeKey>();
+  if (options.delimitSeam && options.seamEdgeKeys) {
+    for (const k of options.seamEdgeKeys) protectedEdges.add(k);
+  }
+  if (options.delimitCrease && options.creaseEdgeKeys) {
+    for (const k of options.creaseEdgeKeys) protectedEdges.add(k);
+  }
+
+  const hasScope = Boolean(options.scopeEdgeKeys && options.scopeEdgeKeys.size > 0);
+  const edgesToDissolve: EdgeKey[] = [];
+
+  for (const [key, info] of edgeMap.entries()) {
+    if (info.faceIds.length !== 2) continue;
+    const [fA, fB] = info.faceIds;
+    if (fA === fB) continue;
+    if (hasScope && !options.scopeEdgeKeys!.has(key)) continue;
+    if (protectedEdges.has(key)) continue;
+
+    const nA = faceNormals.get(fA);
+    const nB = faceNormals.get(fB);
+    if (!nA || !nB) continue;
+    const dot = Math.max(-1, Math.min(1, nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]));
+    if (dot >= cosThreshold) {
+      edgesToDissolve.push(key);
+    }
+  }
+
+  let next =
+    edgesToDissolve.length > 0
+      ? dissolveEdgesFromMesh(mesh, edgesToDissolve, false, !options.dissolveVertices)
+      : cloneMeshData(mesh);
+
+  if (options.dissolveVertices) {
+    next = dissolveFlatCollinearVertices(
+      next,
+      maxAngleDeg,
+      protectedEdges,
+      options.scopeVertIds
+    );
+  }
+
+  const afterFaces = next.faces.length;
+  const afterVerts = next.vertices.length;
+  return {
+    mesh: next,
+    dissolvedEdges: edgesToDissolve.length,
+    dissolvedVertices: Math.max(0, beforeVerts - afterVerts),
+    beforeFaces,
+    afterFaces,
+  };
 }
 
 /** Dissolves selected interior vertices by replacing each incident face fan with its boundary ngon. */

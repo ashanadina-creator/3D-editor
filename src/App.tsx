@@ -36,6 +36,7 @@ import {
   flipMeshAcrossAxis,
   getSelectedVertexIds,
   insertLoopCut,
+  limitedDissolveMesh,
   performBridgeEdgeLoops,
   startBridgeSession,
   subdivideMesh,
@@ -64,6 +65,7 @@ import { applyMirrorModifier } from './engine/mirrorModifier';
 import {
   cloneMeshData,
   createPrimitiveMesh,
+  makeEdgeKey,
   mergeMeshesIntoOne,
 } from './engine/primitives';
 import {
@@ -235,15 +237,21 @@ import {
   createDefaultCurveGeometry,
   CurveLoftOptions,
   CurvePresetKind,
+  curveLocalToWorld,
   generateCurveMesh,
   getCurveModifierConfig,
   loftCurvesToMesh,
+  worldToCurveLocal,
 } from './engine/curveEngine';
 import { CurveToolSettings, ViewportCurveBar } from './components/ViewportCurveBar';
 import {
   DEFAULT_HIDE_VOLUME_CONFIG,
   HideVolumeConfig,
 } from './engine/hideVolume';
+import {
+  CurveBoundsConfig,
+  DEFAULT_CURVE_BOUNDS_CONFIG,
+} from './engine/curveBounds';
 import { ViewportHideBar } from './components/ViewportHideBar';
 import {
   assignNewVerticesToGroups,
@@ -257,6 +265,7 @@ import {
   pruneDeletedVertexIdsFromGroups,
 } from './engine/vertexGroups';
 import {
+  getCreaseEdgeWeights,
   getSeamEdgeKeys,
   pruneDeletedEdgesFromGroups,
 } from './engine/edgeGroups';
@@ -1006,9 +1015,13 @@ export default function App() {
   const [slideSession, setSlideSession] = useState<SlideSession | null>(null);
   const slideSessionRef = useRef<SlideSession | null>(slideSession);
   useEffect(() => { slideSessionRef.current = slideSession; }, [slideSession]);
+  const [extrudeCurveBounds, setExtrudeCurveBounds] = useState<CurveBoundsConfig>(() => ({
+    ...DEFAULT_CURVE_BOUNDS_CONFIG,
+  }));
   const [pieSettings, setPieSettings] = useState<PieToolSettings>({
     innerEdges: 4,
     sideEdgesOnly: false,
+    curveBounds: { ...DEFAULT_CURVE_BOUNDS_CONFIG },
   });
   const pieSettingsRef = useRef<PieToolSettings>(pieSettings);
   useEffect(() => { pieSettingsRef.current = pieSettings; }, [pieSettings]);
@@ -3503,13 +3516,30 @@ export default function App() {
   }, [objects, pushHistory, showToast]);
 
   // Pie Tool (single-side hinged wedge extrude) handlers
+  const getPieCurveBoundsOpts = useCallback(
+    (sess: ActivePieSession) => {
+      const cfg = pieSettingsRef.current.curveBounds;
+      if (!cfg?.enabled) return undefined;
+      const allObjs = objectsRef.current;
+      const target = allObjs.find((o) => o.id === sess.objectId);
+      if (!target) return { config: cfg, objects: allObjs };
+      return {
+        config: cfg,
+        objects: allObjs,
+        localToWorld: (pos: Vec3): Vec3 => curveLocalToWorld(pos, target),
+        worldToLocal: (pos: Vec3): Vec3 => worldToCurveLocal(pos, target),
+      };
+    },
+    []
+  );
+
   const applyPiePreview = useCallback((sess: ActivePieSession) => {
-    const res = buildPieExtrudeMesh(sess);
+    const res = buildPieExtrudeMesh(sess, getPieCurveBoundsOpts(sess));
     setObjects((prev) =>
       prev.map((o) => (o.id === sess.objectId ? { ...o, mesh: res.mesh } : o))
     );
     return res;
-  }, []);
+  }, [getPieCurveBoundsOpts]);
 
   const handleCancelPie = useCallback(() => {
     const cur = pieSessionRef.current;
@@ -3530,7 +3560,7 @@ export default function App() {
     const curPie = pieSessionRef.current;
     if (curPie) {
       if (Math.abs(curPie.angleDeg) > 0.5) {
-        const res = buildPieExtrudeMesh(curPie);
+        const res = buildPieExtrudeMesh(curPie, getPieCurveBoundsOpts(curPie));
         const next = objects.map((o) =>
           o.id === curPie.objectId ? { ...o, mesh: res.mesh } : o
         );
@@ -3595,6 +3625,7 @@ export default function App() {
     handleCancelSlide,
     restoreBevelSession,
     applyPiePreview,
+    getPieCurveBoundsOpts,
     showToast,
   ]);
 
@@ -3655,6 +3686,10 @@ export default function App() {
           patch.sideEdgesOnly !== undefined
             ? Boolean(patch.sideEdgesOnly)
             : pieSettingsRef.current.sideEdgesOnly,
+        curveBounds:
+          patch.curveBounds !== undefined
+            ? patch.curveBounds
+            : pieSettingsRef.current.curveBounds ?? { ...DEFAULT_CURVE_BOUNDS_CONFIG },
       };
       pieSettingsRef.current = nextSettings;
       setPieSettings(nextSettings);
@@ -3695,7 +3730,7 @@ export default function App() {
   const handleApplyPie = useCallback(() => {
     const cur = pieSessionRef.current;
     if (!cur) return;
-    const res = buildPieExtrudeMesh(cur);
+    const res = buildPieExtrudeMesh(cur, getPieCurveBoundsOpts(cur));
     const next = objects.map((o) =>
       o.id === cur.objectId ? { ...o, mesh: res.mesh } : o
     );
@@ -3707,7 +3742,7 @@ export default function App() {
       setSelectedFaces([res.endCapFaceId]);
     }
     showToast(`Pie diterapkan (${Math.round(cur.angleDeg)}°)`);
-  }, [objects, pushHistory, showToast]);
+  }, [objects, pushHistory, getPieCurveBoundsOpts, showToast]);
 
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
@@ -3760,6 +3795,11 @@ export default function App() {
 
       if (tab === 'transform') {
         setOpenToolSettings('transform');
+        return;
+      }
+
+      if (tab === 'extrude') {
+        setOpenToolSettings('extrude');
         return;
       }
 
@@ -3980,6 +4020,106 @@ export default function App() {
         : 'Edge berhasil di-dissolve'
     );
   }, [activeObject, selectionMode, selectedEdges, applyMeshDeletion]);
+
+  const handleLimitedDissolve = useCallback(
+    (opts: {
+      maxAngleDeg: number;
+      dissolveVertices: boolean;
+      delimitSeam: boolean;
+      delimitCrease: boolean;
+    }) => {
+      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject)) {
+        showToast('Pilih objek mesh terlebih dahulu');
+        return;
+      }
+
+      let scopeEdgeKeys: Set<EdgeKey> | undefined;
+      let scopeVertIds: Set<number> | undefined;
+
+      if (selectionMode === 'edge' && selectedEdges.length > 0) {
+        scopeEdgeKeys = new Set(selectedEdges);
+        const vSet = new Set<number>();
+        for (const k of selectedEdges) {
+          const [a, b] = k.split(':').map(Number);
+          if (Number.isFinite(a)) vSet.add(a);
+          if (Number.isFinite(b)) vSet.add(b);
+        }
+        scopeVertIds = vSet;
+      } else if (selectionMode === 'face' && selectedFaces.length > 0) {
+        const selectedFaceSet = new Set(selectedFaces);
+        const edgeCounts = new Map<EdgeKey, number>();
+        const vSet = new Set<number>();
+        for (const f of activeObject.mesh.faces) {
+          if (!selectedFaceSet.has(f.id)) continue;
+          const n = f.vertIds.length;
+          for (let i = 0; i < n; i++) {
+            const a = f.vertIds[i];
+            const b = f.vertIds[(i + 1) % n];
+            vSet.add(a);
+            const k = makeEdgeKey(a, b);
+            edgeCounts.set(k, (edgeCounts.get(k) ?? 0) + 1);
+          }
+        }
+        const innerEdges = new Set<EdgeKey>();
+        for (const [k, cnt] of edgeCounts.entries()) {
+          if (cnt >= 2) innerEdges.add(k);
+        }
+        if (innerEdges.size > 0) scopeEdgeKeys = innerEdges;
+        scopeVertIds = vSet;
+      } else if (selectionMode === 'vertex' && selectedVerts.length > 0) {
+        const vSet = new Set(selectedVerts);
+        scopeVertIds = vSet;
+        const eSet = new Set<EdgeKey>();
+        for (const f of activeObject.mesh.faces) {
+          const n = f.vertIds.length;
+          for (let i = 0; i < n; i++) {
+            const a = f.vertIds[i];
+            const b = f.vertIds[(i + 1) % n];
+            if (vSet.has(a) && vSet.has(b)) eSet.add(makeEdgeKey(a, b));
+          }
+        }
+        if (eSet.size > 0) scopeEdgeKeys = eSet;
+      }
+
+      const seamEdgeKeys = opts.delimitSeam
+        ? getSeamEdgeKeys(activeObject.edgeGroups)
+        : undefined;
+      const creaseEdgeKeys = opts.delimitCrease
+        ? new Set(getCreaseEdgeWeights(activeObject.edgeGroups).keys())
+        : undefined;
+
+      const result = limitedDissolveMesh(activeObject.mesh, {
+        maxAngleDeg: opts.maxAngleDeg,
+        dissolveVertices: opts.dissolveVertices,
+        delimitSeam: opts.delimitSeam,
+        delimitCrease: opts.delimitCrease,
+        seamEdgeKeys,
+        creaseEdgeKeys,
+        scopeEdgeKeys,
+        scopeVertIds,
+      });
+
+      if (result.dissolvedEdges === 0 && result.dissolvedVertices === 0) {
+        showToast(`Tidak ada edge/vertex di bawah sudut ${opts.maxAngleDeg}°`);
+        return;
+      }
+
+      setOpenToolSettings(null);
+      applyMeshDeletion(
+        result.mesh,
+        `Limited Dissolve: ${result.dissolvedEdges} edge, ${result.dissolvedVertices} vertex dihapus (${result.beforeFaces} → ${result.afterFaces} face)`
+      );
+    },
+    [
+      activeObject,
+      selectionMode,
+      selectedEdges,
+      selectedFaces,
+      selectedVerts,
+      applyMeshDeletion,
+      showToast,
+    ]
+  );
 
   const handleStartDeleteBrush = useCallback(() => {
     if (!deleteBrushMode) selectionToolModeBeforeDeleteBrushRef.current = selectionToolMode;
@@ -8460,6 +8600,7 @@ export default function App() {
           onLiveMoveCurvePoint={handleLiveMoveCurvePoint}
           onCommitCurvePointMove={handleCommitCurvePointMove}
           hideVolume={hideVolume}
+          extrudeCurveBounds={extrudeCurveBounds}
         />
 
         {hideVolume.mode !== 'off' && !curveDrawMode && !curveEditMode && (
@@ -8769,6 +8910,8 @@ export default function App() {
         onCyclePieHinge={handleCyclePieHinge}
         onApplyPie={handleApplyPie}
         onCancelPie={handleCancelPie}
+        extrudeCurveBounds={extrudeCurveBounds}
+        onUpdateExtrudeCurveBounds={setExtrudeCurveBounds}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
@@ -8891,6 +9034,7 @@ export default function App() {
         }
         onRunLoopTool={handleRunLoopTool}
         onFillHoles={handleFillHoles}
+        onLimitedDissolve={handleLimitedDissolve}
         onLoftCurves={handleLoftCurves}
         onStartDrawCurve={() => {
           setOpenToolSettings(null);

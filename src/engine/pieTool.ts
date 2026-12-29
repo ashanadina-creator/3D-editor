@@ -1,7 +1,21 @@
 import { cloneMeshData } from './primitives';
 import { add3, cross3, dot3, norm3, scale3, sub3 } from './math';
 import { computeFaceNormal, getVertMap } from './meshOps';
-import { ActivePieSession, MeshData, MeshFace, PieToolSettings, Vec3 } from './types';
+import {
+  CurveBoundsConfig,
+  applyCurveBoundsToMeshVertices,
+  buildCurveBoundPointsCache,
+  computeWorldPointsBounds,
+  getDominantAxis,
+} from './curveBounds';
+import { ActivePieSession, MeshData, MeshFace, PieToolSettings, SceneObject, Vec3 } from './types';
+
+export interface PieCurveBoundsOptions {
+  config?: CurveBoundsConfig;
+  objects?: SceneObject[];
+  localToWorld?: (pos: Vec3) => Vec3;
+  worldToLocal?: (pos: Vec3) => Vec3;
+}
 
 function rotatePointAroundAxis(point: Vec3, pivot: Vec3, unitAxis: Vec3, angleRad: number): Vec3 {
   const vx = point[0] - pivot[0];
@@ -251,7 +265,10 @@ export function createPieSession(
  * - `sideEdgesOnly`: when true, keeps subdivision edges ONLY on the curved outer arc side surface
  *   (the "sisi samping"), omitting internal radial fan edges on the two flat wedge cap faces (top/bottom).
  */
-export function buildPieExtrudeMesh(session: ActivePieSession): {
+export function buildPieExtrudeMesh(
+  session: ActivePieSession,
+  curveBoundsOpts?: PieCurveBoundsOptions
+): {
   mesh: MeshData;
   endCapFaceId: number | null;
 } {
@@ -300,14 +317,27 @@ export function buildPieExtrudeMesh(session: ActivePieSession): {
   }
   const faceCentroid: Vec3 = [fcx / n, fcy / n, fcz / n];
 
+  const boundCache =
+    curveBoundsOpts?.config && curveBoundsOpts.objects
+      ? buildCurveBoundPointsCache(curveBoundsOpts.config, curveBoundsOpts.objects)
+      : null;
+
   // Build rotated intermediate and end-cap rings
   for (let k = 1; k <= steps; k++) {
     const t = k / steps;
     const stepAngle = angleRad * t;
     const ring: number[] = [];
+    const ringRefLocalPts: Vec3[] = [hinge.hingeA, hinge.hingeB];
+    let rcx = 0;
+    let rcy = 0;
+    let rcz = 0;
     for (let j = 0; j < m; j++) {
       const baseV = vertMap.get(chainIds[j])!;
       const pos = rotatePointAroundAxis(baseV.pos, hinge.pivot, hinge.axis, stepAngle);
+      rcx += pos[0];
+      rcy += pos[1];
+      rcz += pos[2];
+      ringRefLocalPts.push(pos);
       const id = mesh.nextVertId++;
       mesh.vertices.push({
         id,
@@ -316,6 +346,26 @@ export function buildPieExtrudeMesh(session: ActivePieSession): {
       vertMap.set(id, mesh.vertices[mesh.vertices.length - 1]);
       ring.push(id);
     }
+
+    if (boundCache && curveBoundsOpts?.config && curveBoundsOpts.objects) {
+      const ringCenter: Vec3 = [rcx / m, rcy / m, rcz / m];
+      const delta = sub3(ringCenter, faceCentroid);
+      const deltaLenSq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+      const primaryDir = deltaLenSq > 1e-6 ? delta : hinge.faceNormal;
+      const primaryAxis = getDominantAxis(primaryDir);
+      const refLocalBounds = computeWorldPointsBounds(ringRefLocalPts);
+      applyCurveBoundsToMeshVertices(
+        mesh,
+        ring,
+        primaryAxis,
+        curveBoundsOpts.config,
+        curveBoundsOpts.objects,
+        curveBoundsOpts.localToWorld,
+        curveBoundsOpts.worldToLocal,
+        refLocalBounds
+      );
+    }
+
     rings.push(ring);
   }
 

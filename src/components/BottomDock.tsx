@@ -80,6 +80,8 @@ import {
 } from '../engine/loopTools';
 import { CurveLoftOptions } from '../engine/curveEngine';
 import { HideVolumeMode } from '../engine/hideVolume';
+import { CurveBoundsConfig, countAssignedBoundCurves } from '../engine/curveBounds';
+import { CurveBoundsPicker } from './CurveBoundsPicker';
 import { CurveLoftSection } from './CurveLoftSection';
 import { EditorAddonsState } from '../addons/types';
 import { SlideSession } from '../engine/slideTool';
@@ -91,7 +93,7 @@ import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
 
-export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'vertex' | 'delete' | 'more';
+export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'extrude' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'vertex' | 'delete' | 'more';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -144,6 +146,8 @@ interface BottomDockProps {
   onCyclePieHinge?: () => void;
   onApplyPie?: () => void;
   onCancelPie?: () => void;
+  extrudeCurveBounds?: CurveBoundsConfig;
+  onUpdateExtrudeCurveBounds?: (next: CurveBoundsConfig) => void;
   smearSettings: SmearSettings;
   proportionalEditing: ProportionalEditingSettings;
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
@@ -259,6 +263,12 @@ interface BottomDockProps {
   onUpdateLoopToolsSettings?: (patch: Partial<LoopToolsSettings>) => void;
   onRunLoopTool?: (action: LoopToolsAction) => void;
   onFillHoles?: (method: FillHoleMethod, allHolesIfEmpty: boolean) => void;
+  onLimitedDissolve?: (options: {
+    maxAngleDeg: number;
+    dissolveVertices: boolean;
+    delimitSeam: boolean;
+    delimitCrease: boolean;
+  }) => void;
   onLoftCurves?: (curveIds: string[], options: CurveLoftOptions) => void;
   onStartDrawCurve?: () => void;
   hideVolumeMode?: HideVolumeMode;
@@ -324,6 +334,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onCyclePieHinge,
   onApplyPie,
   onCancelPie,
+  extrudeCurveBounds,
+  onUpdateExtrudeCurveBounds,
   smearSettings,
   proportionalEditing,
   onUpdateProportionalEditing,
@@ -429,12 +441,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateLoopToolsSettings,
   onRunLoopTool,
   onFillHoles,
+  onLimitedDissolve,
   onLoftCurves,
   onStartDrawCurve,
   hideVolumeMode = 'off',
   onSetHideVolumeMode,
   children,
 }) => {
+  const [limitedDissolveAngle, setLimitedDissolveAngle] = useState(5);
+  const [limitedDissolveVerts, setLimitedDissolveVerts] = useState(true);
+  const [limitedDissolveSeam, setLimitedDissolveSeam] = useState(false);
+  const [limitedDissolveCrease, setLimitedDissolveCrease] = useState(false);
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups'>('collections');
   const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
   const canShowEdgeGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
@@ -1423,6 +1440,109 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               );
             })()}
 
+            {onLimitedDissolve && (() => {
+              const activeObj = objects.find((o) => o.id === activeObjectId);
+              const isMeshTarget = Boolean(
+                activeObj &&
+                  activeObj.objectType !== 'empty' &&
+                  activeObj.objectType !== 'curve' &&
+                  selectionMode !== 'bone'
+              );
+              const scopeLabel =
+                selectionMode === 'face' && selectedFaceCount > 0
+                  ? `${selectedFaceCount} face terpilih`
+                  : selectionMode === 'edge' && selectedEdgeCount > 0
+                  ? `${selectedEdgeCount} edge terpilih`
+                  : selectionMode === 'vertex' && selectedVertexCount > 0
+                  ? `${selectedVertexCount} vertex terpilih`
+                  : 'Seluruh mesh';
+              return (
+                <div className="border-t border-white/10 pt-2.5 space-y-2 pb-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                      <Eraser className="w-3.5 h-3.5" />
+                      <span>Limited Dissolve</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {scopeLabel}
+                    </span>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-xs text-slate-200">
+                    <span className="w-24 shrink-0 text-[11px]">Max Angle</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={89}
+                      step={1}
+                      value={limitedDissolveAngle}
+                      onChange={(e) => setLimitedDissolveAngle(Number(e.target.value))}
+                      className="touch-slider flex-1"
+                    />
+                    <span className="w-9 text-right font-mono-num text-[11px] text-amber-200">
+                      {limitedDissolveAngle}°
+                    </span>
+                  </label>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={limitedDissolveVerts}
+                      onClick={() => setLimitedDissolveVerts((v) => !v)}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10.5px] font-semibold transition-colors ${
+                        limitedDissolveVerts
+                          ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                          : 'bg-[#222630] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      Vertex Rata
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={limitedDissolveSeam}
+                      onClick={() => setLimitedDissolveSeam((v) => !v)}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10.5px] font-semibold transition-colors ${
+                        limitedDissolveSeam
+                          ? 'bg-rose-500/20 border-rose-400/60 text-rose-100'
+                          : 'bg-[#222630] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      Jaga Seam
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={limitedDissolveCrease}
+                      onClick={() => setLimitedDissolveCrease((v) => !v)}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10.5px] font-semibold transition-colors ${
+                        limitedDissolveCrease
+                          ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-100'
+                          : 'bg-[#222630] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      Jaga Crease
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!isMeshTarget}
+                    onClick={() => {
+                      onLimitedDissolve({
+                        maxAngleDeg: limitedDissolveAngle,
+                        dissolveVertices: limitedDissolveVerts,
+                        delimitSeam: limitedDissolveSeam,
+                        delimitCrease: limitedDissolveCrease,
+                      });
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-lg border border-amber-500/45 bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-35 text-amber-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                    <span>Terapkan Limited Dissolve</span>
+                  </button>
+                </div>
+              );
+            })()}
+
             {onLoftCurves && (
               <CurveLoftSection
                 objects={objects}
@@ -1764,6 +1884,50 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 Pilih satu <strong className="text-slate-200">Face</strong> di mode Edit lalu ketuk tombol <strong>Pie</strong> untuk membuka irisan 1 sisi langsung di viewport.
               </p>
             )}
+
+            {pieSettings.curveBounds && (
+              <CurveBoundsPicker
+                value={pieSettings.curveBounds}
+                objects={objects}
+                accent="fuchsia"
+                onChange={(nextBounds) =>
+                  onUpdatePieSettings?.({ curveBounds: nextBounds })
+                }
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Extrude Tool Settings Panel (long-press Extrude button) */}
+      {openToolSettings === 'extrude' && !activeDrawer && !paintEnabled && extrudeCurveBounds && onUpdateExtrudeCurveBounds && (
+        <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-amber-500/40">
+          <div className="max-w-3xl mx-auto space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                <ArrowUpFromLine className="w-3.5 h-3.5" />
+                Pengaturan Extrude
+              </span>
+              <button
+                type="button"
+                onClick={() => onOpenToolSettings(null)}
+                aria-label="Tutup panel Extrude"
+                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <CurveBoundsPicker
+              value={extrudeCurveBounds}
+              objects={objects}
+              accent="amber"
+              onChange={onUpdateExtrudeCurveBounds}
+            />
+
+            <p className="text-[10px] text-slate-400 leading-snug">
+              Pilih face atau edge lalu seret gizmo <strong>Extrude</strong> di viewport. Batas curve akan menskalakan face baru secara otomatis saat ditarik.
+            </p>
           </div>
         </div>
       )}
@@ -2400,12 +2564,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               handleToolTap,
               isBasicTool
                 ? () => onOpenToolSettings('transform')
+                : tool.id === 'extrude'
+                ? () => onOpenToolSettings('extrude')
                 : tool.id === 'smear'
                 ? () => onOpenToolSettings('smear')
                 : tool.id === 'select'
                 ? () => onOpenToolSettings('select')
                 : undefined
             );
+            const hasExtrudeBounds =
+              tool.id === 'extrude' &&
+              Boolean(extrudeCurveBounds?.enabled && countAssignedBoundCurves(extrudeCurveBounds) > 0);
             const btn = (
               <button
                 key={tool.id}
@@ -2413,6 +2582,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 title={
                   waitingForSelection
                     ? `${tool.label}: pilih komponen untuk mengaktifkan`
+                    : tool.id === 'extrude'
+                    ? 'Ketuk untuk Extrude · Tahan lama untuk batas curve'
                     : tool.id === 'smear'
                     ? 'Ketuk untuk Smear · Tahan lama untuk pengaturan'
                     : tool.id === 'select'
@@ -2428,11 +2599,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     ? 'border-2 border-amber-300 text-amber-200 motion-safe:animate-pulse'
                     : active
                     ? activeStyle
+                    : tool.id === 'extrude' && openToolSettings === 'extrude'
+                    ? 'bg-amber-500/25 border border-amber-400/60 text-amber-200 font-semibold'
                     : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
                 }`}
               >
                 {comboTransformModes.length >= 2 && inCombo && (
                   <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-slate-950/75" />
+                )}
+                {hasExtrudeBounds && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-300" />
                 )}
                 {tool.icon}
                 <span className="text-[10px] leading-tight whitespace-nowrap">
@@ -2446,15 +2622,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   {btn}
                   <button
                     type="button"
-                    title="Ketuk untuk Pie Tool langsung di viewport · Tahan untuk opsi"
-                    disabled={selectionMode !== 'face' || (!hasSelection && !pieSession)}
-                    {...makeHoldHandlers(onStartPie, () => onOpenToolSettings('pie'))}
-                    className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${
+                    title="Ketuk untuk Pie Tool langsung di viewport · Tahan untuk opsi & batas curve"
+                    {...makeHoldHandlers(
+                      () => {
+                        if (selectionMode !== 'face' || (!hasSelection && !pieSession)) {
+                          onOpenToolSettings('pie');
+                          return;
+                        }
+                        onStartPie();
+                      },
+                      () => onOpenToolSettings('pie')
+                    )}
+                    className={`relative select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
                       pieSession || openToolSettings === 'pie'
                         ? 'bg-fuchsia-400 text-slate-950 font-semibold'
+                        : selectionMode !== 'face' || (!hasSelection && !pieSession)
+                        ? 'bg-[#222630] text-fuchsia-200/55 hover:bg-fuchsia-500/15'
                         : 'bg-[#222630] hover:bg-fuchsia-500/20 text-fuchsia-200'
                     }`}
                   >
+                    {Boolean(pieSettings?.curveBounds?.enabled && countAssignedBoundCurves(pieSettings.curveBounds) > 0) && (
+                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-300" />
+                    )}
                     <PieChart className="w-4 h-4" />
                     <span className="text-[10px] leading-tight whitespace-nowrap">Pie</span>
                   </button>

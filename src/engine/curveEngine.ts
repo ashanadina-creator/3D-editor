@@ -983,7 +983,7 @@ export const DEFAULT_CURVE_LOFT_OPTIONS: CurveLoftOptions = {
   fillCaps: false,
 };
 
-function curveLocalToWorld(pos: Vec3, curveObj: Pick<SceneObject, 'origin' | 'rotation' | 'scale'>): Vec3 {
+export function curveLocalToWorld(pos: Vec3, curveObj: Pick<SceneObject, 'origin' | 'rotation' | 'scale'>): Vec3 {
   const origin: Vec3 = curveObj.origin ? ([...curveObj.origin] as Vec3) : [0, 0, 0];
   const rot = getObjectRotation(curveObj);
   const sc = getObjectScale(curveObj);
