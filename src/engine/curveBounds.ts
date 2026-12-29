@@ -4,6 +4,22 @@ import { curveLocalToWorld, sampleCurve } from './curveEngine';
 
 export type CurveBoundSlot = 'posX' | 'negX' | 'posY' | 'negY' | 'posZ' | 'negZ';
 
+export interface CurveBoundPickTarget {
+  owner: 'extrude' | 'pie';
+  slot: CurveBoundSlot;
+}
+
+export function getCurveBoundSlotLabel(slot: CurveBoundSlot): string {
+  switch (slot) {
+    case 'posX': return '+X';
+    case 'negX': return '-X';
+    case 'posY': return '+Y';
+    case 'negY': return '-Y';
+    case 'posZ': return '+Z';
+    case 'negZ': return '-Z';
+  }
+}
+
 export interface CurveBoundsConfig {
   enabled: boolean;
   /** When true and only one side of an axis has a guide curve, mirror the exact same scale/distance to the opposite side. */

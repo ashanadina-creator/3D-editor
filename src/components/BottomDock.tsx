@@ -80,7 +80,11 @@ import {
 } from '../engine/loopTools';
 import { CurveLoftOptions } from '../engine/curveEngine';
 import { HideVolumeMode } from '../engine/hideVolume';
-import { CurveBoundsConfig, countAssignedBoundCurves } from '../engine/curveBounds';
+import {
+  CurveBoundsConfig,
+  CurveBoundPickTarget,
+  countAssignedBoundCurves,
+} from '../engine/curveBounds';
 import { CurveBoundsPicker } from './CurveBoundsPicker';
 import { CurveLoftSection } from './CurveLoftSection';
 import { EditorAddonsState } from '../addons/types';
@@ -148,6 +152,9 @@ interface BottomDockProps {
   onCancelPie?: () => void;
   extrudeCurveBounds?: CurveBoundsConfig;
   onUpdateExtrudeCurveBounds?: (next: CurveBoundsConfig) => void;
+  curveBoundPickTarget?: CurveBoundPickTarget | null;
+  onStartCurveBoundPick?: (target: CurveBoundPickTarget) => void;
+  onCancelCurveBoundPick?: () => void;
   smearSettings: SmearSettings;
   proportionalEditing: ProportionalEditingSettings;
   onUpdateProportionalEditing: (patch: Partial<ProportionalEditingSettings>) => void;
@@ -336,6 +343,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onCancelPie,
   extrudeCurveBounds,
   onUpdateExtrudeCurveBounds,
+  curveBoundPickTarget,
+  onStartCurveBoundPick,
+  onCancelCurveBoundPick,
   smearSettings,
   proportionalEditing,
   onUpdateProportionalEditing,
@@ -1890,6 +1900,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 value={pieSettings.curveBounds}
                 objects={objects}
                 accent="fuchsia"
+                activePickSlot={
+                  curveBoundPickTarget?.owner === 'pie'
+                    ? curveBoundPickTarget.slot
+                    : null
+                }
+                onStartPickSlot={
+                  onStartCurveBoundPick
+                    ? (slot) => onStartCurveBoundPick({ owner: 'pie', slot })
+                    : undefined
+                }
+                onCancelPick={onCancelCurveBoundPick}
                 onChange={(nextBounds) =>
                   onUpdatePieSettings?.({ curveBounds: nextBounds })
                 }
@@ -1922,6 +1943,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               value={extrudeCurveBounds}
               objects={objects}
               accent="amber"
+              activePickSlot={
+                curveBoundPickTarget?.owner === 'extrude'
+                  ? curveBoundPickTarget.slot
+                  : null
+              }
+              onStartPickSlot={
+                onStartCurveBoundPick
+                  ? (slot) => onStartCurveBoundPick({ owner: 'extrude', slot })
+                  : undefined
+              }
+              onCancelPick={onCancelCurveBoundPick}
               onChange={onUpdateExtrudeCurveBounds}
             />
 

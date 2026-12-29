@@ -1,5 +1,5 @@
 import React from 'react';
-import { FlipHorizontal2, RotateCcw, Spline } from 'lucide-react';
+import { FlipHorizontal2, Pipette, RotateCcw, Spline, X } from 'lucide-react';
 import { SceneObject } from '../engine/types';
 import { isCurveObject } from '../engine/objectCore';
 import {
@@ -13,6 +13,9 @@ interface CurveBoundsPickerProps {
   value: CurveBoundsConfig;
   objects: SceneObject[];
   accent?: 'amber' | 'fuchsia';
+  activePickSlot?: CurveBoundSlot | null;
+  onStartPickSlot?: (slot: CurveBoundSlot) => void;
+  onCancelPick?: () => void;
   onChange: (next: CurveBoundsConfig) => void;
 }
 
@@ -46,6 +49,9 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
   value,
   objects,
   accent = 'amber',
+  activePickSlot = null,
+  onStartPickSlot,
+  onCancelPick,
   onChange,
 }) => {
   const curves = objects.filter(isCurveObject);
@@ -60,6 +66,14 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
     accent === 'fuchsia'
       ? 'bg-fuchsia-500/15 border-fuchsia-400/40 text-fuchsia-200'
       : 'bg-amber-500/15 border-amber-400/40 text-amber-200';
+  const pickBtnActive =
+    accent === 'fuchsia'
+      ? 'bg-fuchsia-400 text-slate-950 ring-2 ring-fuchsia-200/70'
+      : 'bg-amber-400 text-slate-950 ring-2 ring-amber-200/70';
+  const pickBoxActive =
+    accent === 'fuchsia'
+      ? 'border-fuchsia-400 bg-fuchsia-500/10'
+      : 'border-amber-400 bg-amber-500/10';
 
   const handleSlotChange = (slot: CurveBoundSlot, curveId: string) => {
     onChange({
@@ -171,10 +185,15 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
                     const validSelected = curves.some((c) => c.id === selectedId)
                       ? selectedId
                       : '';
+                    const isPicking = activePickSlot === slot.key;
                     return (
-                      <label
+                      <div
                         key={slot.key}
-                        className="flex items-center gap-1.5 min-h-[38px] px-2 rounded-lg bg-[#1c212b] border border-white/10"
+                        className={`flex items-center gap-1 min-h-[38px] pl-2 pr-1 rounded-lg border transition-colors ${
+                          isPicking
+                            ? pickBoxActive
+                            : 'bg-[#1c212b] border-white/10'
+                        }`}
                       >
                         <span
                           className={`text-[11px] font-bold font-mono-num w-5 shrink-0 ${row.colorClass}`}
@@ -185,7 +204,7 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
                           value={validSelected}
                           onChange={(e) => handleSlotChange(slot.key, e.target.value)}
                           aria-label={`Batas curve sisi ${slot.label}`}
-                          className="flex-1 min-w-0 bg-transparent text-[11px] text-slate-100 focus:outline-none truncate"
+                          className="flex-1 min-w-0 bg-transparent text-[11px] text-slate-100 focus:outline-none truncate py-1"
                         >
                           <option value="" className="bg-[#1c212b] text-slate-400">
                             —
@@ -200,7 +219,38 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
                             </option>
                           ))}
                         </select>
-                      </label>
+                        {validSelected && (
+                          <button
+                            type="button"
+                            onClick={() => handleSlotChange(slot.key, '')}
+                            aria-label={`Kosongkan batas ${slot.label}`}
+                            title="Hapus pilihan"
+                            className="w-6 h-6 rounded-md text-slate-400 hover:text-slate-100 hover:bg-white/10 flex items-center justify-center shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                        {onStartPickSlot && (
+                          <button
+                            type="button"
+                            aria-label={`Ambil objek Curve dari viewport untuk ${slot.label}`}
+                            aria-pressed={isPicking}
+                            title={`Pilih Curve di viewport (${slot.label})`}
+                            onClick={() =>
+                              isPicking
+                                ? onCancelPick?.()
+                                : onStartPickSlot(slot.key)
+                            }
+                            className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                              isPicking
+                                ? pickBtnActive
+                                : 'bg-[#262b38] hover:bg-[#32394a] text-slate-200 border border-white/10'
+                            }`}
+                          >
+                            <Pipette className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -209,7 +259,7 @@ export const CurveBoundsPicker: React.FC<CurveBoundsPickerProps> = ({
           )}
 
           <p className="text-[10px] text-slate-400 leading-snug">
-            Contoh: extrude face menghadap <strong className="text-emerald-300">Y</strong> dengan batas curve di <strong className="text-sky-300">+Z</strong> akan menskalakan sisi Z mengikuti bentuk curve. Aktifkan <strong>Mirror</strong> agar sisi <strong className="text-sky-300">-Z</strong> ikut scale simetris.
+            Ketuk ikon <strong className="text-slate-200">pipet</strong> di dalam kotak untuk mengambil objek Curve langsung dari viewport, atau pilih dari daftar.
           </p>
         </div>
       )}

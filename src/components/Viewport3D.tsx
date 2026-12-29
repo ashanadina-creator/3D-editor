@@ -118,6 +118,7 @@ import {
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
 import { isCurveObject, isEmptyObject } from '../engine/objectCore';
 import {
+  curveLocalToWorld,
   sampleCurve,
   simplifyStrokePoints,
   worldToCurveLocal,
@@ -363,6 +364,9 @@ interface Viewport3DProps {
   onCommitCurvePointMove?: () => void;
   hideVolume?: HideVolumeConfig;
   extrudeCurveBounds?: CurveBoundsConfig;
+  curveBoundPickActive?: boolean;
+  onPickCurveBoundObject?: (curveObjectId: string | null) => void;
+  onCameraOrientationChange?: (qx: number, qy: number, qz: number, qw: number) => void;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -370,6 +374,7 @@ const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
 const _vec3D = new THREE.Vector3();
 const _mat4A = new THREE.Matrix4();
+const _lastEmittedCamQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
 const _mat4B = new THREE.Matrix4();
 const _mat4C = new THREE.Matrix4();
 const _quatA = new THREE.Quaternion();
@@ -1268,6 +1273,16 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           runtime.updateSelectionOutline(cam);
           syncFixedGizmoOverlay();
           syncVirtualCursorOverlay();
+          const onCamOrient = propsRef.current.onCameraOrientationChange;
+          if (onCamOrient) {
+            const q = cam.quaternion;
+            const last = _lastEmittedCamQuat;
+            const dot = Math.abs(last.x * q.x + last.y * q.y + last.z * q.z + last.w * q.w);
+            if (!Number.isFinite(dot) || dot < 0.999999) {
+              last.set(q.x, q.y, q.z, q.w);
+              onCamOrient(q.x, q.y, q.z, q.w);
+            }
+          }
           renderer.render(scene, cam);
           if (
             runtime.lockedMirrorOutlineMesh &&
@@ -8094,7 +8109,12 @@ latestObjScale: undefined,
           return;
         }
         if (propsRef.current.paintSettings.enabled) return;
-        if (propsRef.current.transformMode === 'smear' && !propsRef.current.editMirrorPlane && !propsRef.current.loopCutPickMode) {
+        if (
+          propsRef.current.transformMode === 'smear' &&
+          !propsRef.current.editMirrorPlane &&
+          !propsRef.current.loopCutPickMode &&
+          !propsRef.current.curveBoundPickActive
+        ) {
           return;
         }
         if (!e.isPrimary || multiTouchOccurred || runtime.dragState.dragging || transform.dragging) {
@@ -8114,6 +8134,84 @@ latestObjScale: undefined,
         const activeObj = p.objects.find((o) => o.id === p.activeObjectId);
 
         const curCam = runtime.activeCamera;
+
+        // Blender-style eyedropper curve picker: intercept viewport tap to pick any Curve object
+        if (p.curveBoundPickActive && p.onPickCurveBoundObject) {
+          raycaster.setFromCamera(pointerNdc, curCam);
+          const curveMeshes: THREE.Object3D[] = [];
+          const meshToCurveId = new Map<THREE.Object3D, string>();
+          for (const obj of p.objects) {
+            if (!obj.visible || !isCurveObject(obj)) continue;
+            const entry = runtime.activeHitMeshes.get(obj.id);
+            if (entry) {
+              curveMeshes.push(entry.mesh);
+              meshToCurveId.set(entry.mesh, obj.id);
+            }
+          }
+          if (curveMeshes.length > 0) {
+            const hits = raycaster
+              .intersectObjects(curveMeshes, false)
+              .filter((h) => !isPointHiddenByClip([h.point.x, h.point.y, h.point.z], p.hideVolume));
+            if (hits.length > 0) {
+              const hitId = meshToCurveId.get(hits[0].object) ?? null;
+              if (hitId) {
+                p.onPickCurveBoundObject(hitId);
+                return;
+              }
+            }
+          }
+
+          // Fallback: generous 2D screen-space distance to visible curve polylines (works when curve geometry is OFF)
+          const projA = new THREE.Vector3();
+          const projB = new THREE.Vector3();
+          let bestCurveId: string | null = null;
+          let bestDistPx = 30;
+          for (const obj of p.objects) {
+            if (!obj.visible || !isCurveObject(obj) || !obj.curveData) continue;
+            const samples = sampleCurve({
+              ...obj.curveData,
+              resolution: Math.max(obj.curveData.resolution ?? 12, 16),
+            });
+            if (samples.length === 0) continue;
+            const worldPts = samples.map((s) => curveLocalToWorld(s.pos, obj));
+            if (obj.curveData.cyclic && worldPts.length > 2) {
+              worldPts.push(worldPts[0]);
+            }
+            for (let i = 0; i < worldPts.length; i++) {
+              const wa = worldPts[i];
+              if (isPointHiddenByClip(wa, p.hideVolume)) continue;
+              projA.set(wa[0], wa[1], wa[2]).project(curCam);
+              if (projA.z < -1 || projA.z > 1) continue;
+              const ax = (projA.x * 0.5 + 0.5) * rect.width;
+              const ay = (-projA.y * 0.5 + 0.5) * rect.height;
+              if (i === worldPts.length - 1 || worldPts.length === 1) {
+                const d = Math.hypot(px - ax, py - ay);
+                if (d < bestDistPx) {
+                  bestDistPx = d;
+                  bestCurveId = obj.id;
+                }
+              } else {
+                const wb = worldPts[i + 1];
+                if (isPointHiddenByClip(wb, p.hideVolume)) continue;
+                projB.set(wb[0], wb[1], wb[2]).project(curCam);
+                if (projB.z < -1 || projB.z > 1) continue;
+                const bx = (projB.x * 0.5 + 0.5) * rect.width;
+                const by = (-projB.y * 0.5 + 0.5) * rect.height;
+                const dx = bx - ax;
+                const dy = by - ay;
+                const lenSq = dx * dx + dy * dy;
+                const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+                const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+                if (d < bestDistPx) {
+                  bestDistPx = d;
+                  bestCurveId = obj.id;
+                }
+              }
+            }
+          }
+          p.onPickCurveBoundObject(bestCurveId);
+          return;
+        }
 
         // Prioritize picking bones & IK handles when Rig is visible in Object/Group/Bone mode (or when Rig drawer is open)
         if (

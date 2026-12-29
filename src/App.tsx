@@ -5,6 +5,7 @@ import {
   Focus,
   Lock,
   MousePointer2,
+  Pipette,
   Unlock,
 } from 'lucide-react';
 import { BottomDock, ToolSettingsTab } from './components/BottomDock';
@@ -14,6 +15,7 @@ import { HelpPanel } from './components/HelpPanel';
 import { DrawerPanels, DrawerTab } from './components/DrawerPanels';
 import { TopBar } from './components/TopBar';
 import { ViewportIcon } from './components/ViewportIcon';
+import { WorldAxisGizmo, WorldAxisGizmoHandle } from './components/WorldAxisGizmo';
 import { CameraPreset, Viewport3D, Viewport3DHandle } from './components/Viewport3D';
 import { ViewportSnapBar } from './components/ViewportSnapBar';
 import { ViewportAnimSlider } from './components/ViewportAnimSlider';
@@ -250,7 +252,9 @@ import {
 } from './engine/hideVolume';
 import {
   CurveBoundsConfig,
+  CurveBoundPickTarget,
   DEFAULT_CURVE_BOUNDS_CONFIG,
+  getCurveBoundSlotLabel,
 } from './engine/curveBounds';
 import { ViewportHideBar } from './components/ViewportHideBar';
 import {
@@ -793,6 +797,13 @@ export default function App() {
   }, [panelOpacity, persistSuppressed]);
   const [shadingMode, setShadingMode] = useState<ShadingMode>('solid');
   const [cameraProjection, setCameraProjection] = useState<CameraProjection>('perspective');
+  const worldGizmoRef = useRef<WorldAxisGizmoHandle | null>(null);
+  const handleCameraOrientationChange = useCallback(
+    (qx: number, qy: number, qz: number, qw: number) => {
+      worldGizmoRef.current?.setCameraQuaternion(qx, qy, qz, qw);
+    },
+    []
+  );
   const [orbitLocked, setOrbitLocked] = useState(false);
   const [navigationOnly, setNavigationOnly] = useState(false);
   const [deleteBrushMode, setDeleteBrushMode] = useState(false);
@@ -1018,6 +1029,9 @@ export default function App() {
   const [extrudeCurveBounds, setExtrudeCurveBounds] = useState<CurveBoundsConfig>(() => ({
     ...DEFAULT_CURVE_BOUNDS_CONFIG,
   }));
+  const [curveBoundPickTarget, setCurveBoundPickTarget] = useState<CurveBoundPickTarget | null>(null);
+  const curveBoundPickTargetRef = useRef<CurveBoundPickTarget | null>(null);
+  useEffect(() => { curveBoundPickTargetRef.current = curveBoundPickTarget; }, [curveBoundPickTarget]);
   const [pieSettings, setPieSettings] = useState<PieToolSettings>({
     innerEdges: 4,
     sideEdgesOnly: false,
@@ -3515,6 +3529,26 @@ export default function App() {
     );
   }, [objects, pushHistory, showToast]);
 
+  // Blender-style eyedropper curve picker for Extrude / Pie 6-sided bounds
+  const handleStartCurveBoundPick = useCallback(
+    (target: CurveBoundPickTarget) => {
+      curveBoundPickTargetRef.current = target;
+      setCurveBoundPickTarget(target);
+      setOpenToolSettings(null);
+      showToast(`Ketuk objek Curve di viewport untuk batas ${getCurveBoundSlotLabel(target.slot)}`);
+    },
+    [showToast]
+  );
+
+  const handleCancelCurveBoundPick = useCallback(() => {
+    const prev = curveBoundPickTargetRef.current;
+    curveBoundPickTargetRef.current = null;
+    setCurveBoundPickTarget(null);
+    if (prev) {
+      setOpenToolSettings(prev.owner);
+    }
+  }, []);
+
   // Pie Tool (single-side hinged wedge extrude) handlers
   const getPieCurveBoundsOpts = useCallback(
     (sess: ActivePieSession) => {
@@ -3706,6 +3740,45 @@ export default function App() {
       applyPiePreview(updated);
     },
     [applyPiePreview]
+  );
+
+  const handlePickCurveBoundObject = useCallback(
+    (curveObjectId: string | null) => {
+      const target = curveBoundPickTargetRef.current;
+      if (!target) return;
+      if (!curveObjectId) {
+        showToast('Bukan objek Curve — ketuk garis atau mesh Curve di viewport');
+        return;
+      }
+      const pickedObj = objectsRef.current.find((o) => o.id === curveObjectId);
+      if (!pickedObj || !isCurveObject(pickedObj)) {
+        showToast('Objek yang diketuk bukan Curve');
+        return;
+      }
+      if (target.owner === 'extrude') {
+        setExtrudeCurveBounds((prev) => ({
+          ...prev,
+          enabled: true,
+          [target.slot]: pickedObj.id,
+        }));
+      } else {
+        const curBounds = pieSettingsRef.current.curveBounds ?? {
+          ...DEFAULT_CURVE_BOUNDS_CONFIG,
+        };
+        handleUpdatePieSettings({
+          curveBounds: {
+            ...curBounds,
+            enabled: true,
+            [target.slot]: pickedObj.id,
+          },
+        });
+      }
+      curveBoundPickTargetRef.current = null;
+      setCurveBoundPickTarget(null);
+      setOpenToolSettings(target.owner);
+      showToast(`Batas ${getCurveBoundSlotLabel(target.slot)}: ${pickedObj.name}`);
+    },
+    [handleUpdatePieSettings, showToast]
   );
 
   const handleCyclePieHinge = useCallback(() => {
@@ -8601,7 +8674,37 @@ export default function App() {
           onCommitCurvePointMove={handleCommitCurvePointMove}
           hideVolume={hideVolume}
           extrudeCurveBounds={extrudeCurveBounds}
+          curveBoundPickActive={Boolean(curveBoundPickTarget)}
+          onPickCurveBoundObject={handlePickCurveBoundObject}
+          onCameraOrientationChange={handleCameraOrientationChange}
         />
+
+        {curveBoundPickTarget && (
+          <div className="pointer-events-auto absolute top-14 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]">
+            <div
+              className={`flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full bg-[#181c24]/95 border shadow-xl backdrop-blur-md ${
+                curveBoundPickTarget.owner === 'pie'
+                  ? 'border-fuchsia-400/70 text-fuchsia-100'
+                  : 'border-amber-400/70 text-amber-100'
+              }`}
+            >
+              <Pipette className="w-4 h-4 shrink-0" />
+              <span className="text-xs font-semibold whitespace-nowrap">
+                Ketuk Curve · {getCurveBoundSlotLabel(curveBoundPickTarget.slot)}
+                <span className="ml-1.5 text-[10px] font-normal text-slate-300">
+                  ({curveBoundPickTarget.owner === 'pie' ? 'Pie' : 'Extrude'})
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelCurveBoundPick}
+                className="min-h-[30px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white shrink-0"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
 
         {hideVolume.mode !== 'off' && !curveDrawMode && !curveEditMode && (
           <ViewportHideBar
@@ -8737,16 +8840,22 @@ export default function App() {
               { id: 'bottom', label: 'Bawah' },
             ] as { id: CameraPreset; label: string }[]
           ).map((cam) => (
-            <button
-              key={cam.id}
-              type="button"
-              onClick={() => handleCameraPreset(cam.id)}
-              title={cam.label}
-              aria-label={`View ${cam.label}`}
-              className="w-6 h-6 min-h-0 p-0 m-0 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors shrink-0"
-            >
-              <ViewportIcon pos={cam.id === 'persp' ? 'viewport' : cam.id} size={24} />
-            </button>
+              <button
+                key={cam.id}
+                type="button"
+                onClick={() => handleCameraPreset(cam.id)}
+                title={cam.id === 'persp' ? 'World Gizmo / Perspektif' : cam.label}
+                aria-label={cam.id === 'persp' ? 'World Gizmo / View Perspektif' : `View ${cam.label}`}
+                className={`${
+                  cam.id === 'persp' ? 'w-7 h-7' : 'w-6 h-6'
+                } min-h-0 p-0 m-0 rounded-md flex items-center justify-center text-slate-200 hover:bg-white/10 active:bg-amber-500 active:text-slate-950 transition-colors shrink-0`}
+              >
+                {cam.id === 'persp' ? (
+                  <WorldAxisGizmo ref={worldGizmoRef} size={26} />
+                ) : (
+                  <ViewportIcon pos={cam.id} size={24} />
+                )}
+              </button>
           ))}
           <div className="w-px h-4 bg-white/10 mx-0" />
           <button
@@ -8912,6 +9021,9 @@ export default function App() {
         onCancelPie={handleCancelPie}
         extrudeCurveBounds={extrudeCurveBounds}
         onUpdateExtrudeCurveBounds={setExtrudeCurveBounds}
+        curveBoundPickTarget={curveBoundPickTarget}
+        onStartCurveBoundPick={handleStartCurveBoundPick}
+        onCancelCurveBoundPick={handleCancelCurveBoundPick}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
