@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Mountain, Puzzle, TreePine } from 'lucide-react';
-import { BUILTIN_ADDONS, TERRAIN_ADDON_ID, TREE_ADDON_ID } from '../addons/registry';
+import { Heart, Mountain, Puzzle, TreePine } from 'lucide-react';
+import { ANIME_GIRL_ADDON_ID, BUILTIN_ADDONS, TERRAIN_ADDON_ID, TREE_ADDON_ID } from '../addons/registry';
 import {
   AddonGuidedStep,
   AddonObjectPayload,
@@ -10,6 +10,7 @@ import {
 } from '../addons/types';
 import { TerrainEditorPanel } from '../addons/terrain/TerrainEditorPanel';
 import { TreeGeneratorPanel } from '../addons/tree/TreeGeneratorPanel';
+import { AnimeGirlGeneratorPanel } from '../addons/animeGirl/AnimeGirlGeneratorPanel';
 import { SceneObject } from '../engine/types';
 
 interface AddonsPanelProps {
@@ -29,6 +30,9 @@ interface AddonsPanelProps {
 function getAddonIcon(manifest: EditorAddonManifest) {
   if (manifest.id === TERRAIN_ADDON_ID) {
     return <Mountain className="w-4 h-4 text-emerald-300" />;
+  }
+  if (manifest.id === ANIME_GIRL_ADDON_ID) {
+    return <Heart className="w-4 h-4 text-pink-300" />;
   }
   if (manifest.id === TREE_ADDON_ID) {
     return <TreePine className="w-4 h-4 text-emerald-300" />;
@@ -182,6 +186,9 @@ export const AddonsPanel: React.FC<AddonsPanelProps> = ({
         <div className="pt-2.5 border-t border-white/10">
           {activeManifest.id === TERRAIN_ADDON_ID && (
             <TerrainEditorPanel ctx={addonCtx} />
+          )}
+          {activeManifest.id === ANIME_GIRL_ADDON_ID && (
+            <AnimeGirlGeneratorPanel ctx={addonCtx} />
           )}
           {activeManifest.id === TREE_ADDON_ID && (
             <TreeGeneratorPanel ctx={addonCtx} />
