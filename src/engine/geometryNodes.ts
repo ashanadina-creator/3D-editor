@@ -1,4 +1,7 @@
 import {
+  CurveData,
+  CurvePoint,
+  FaceGroup,
   GeometryLink,
   GeometryNode,
   GeometryNodeGraphData,
@@ -9,6 +12,16 @@ import {
   Vec3,
 } from './types';
 import { normalizeAddonId, TREE_ADDON_ID } from '../addons/registry';
+import {
+  createDefaultCurveGeometry,
+  cubicBezier,
+  ensureExplicitBezierCurve,
+  evaluateCurveAtDistance,
+  generateCurveMesh,
+  getCurveTotalLength,
+  makeCurvePointId,
+  sampleCurve,
+} from './curveEngine';
 import {
   add3,
   addBranchTube,
@@ -57,9 +70,13 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   ],
   geoValue: [{ id: 'value', label: 'Value', kind: 'number' }],
   geometryInput: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  selectFaceGroup: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   curveLine: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   curveBend: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   curveDisplace: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  curveSurfacePath: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  curveSpawnFromPoints: [{ id: 'curve', label: 'Curves', kind: 'curve' }],
+  shrinkwrapCurve: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   repeatSplit: [
     { id: 'curve', label: 'Skeleton Curve', kind: 'curve' },
     { id: 'points', label: 'Split Tips', kind: 'points' },
@@ -94,6 +111,7 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
 };
 
 export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySocketDef[]>> = {
+  selectFaceGroup: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   curveLine: [
     { id: 'height', label: 'Height', kind: 'number' },
     { id: 'radius', label: 'Base Radius', kind: 'number' },
@@ -109,6 +127,18 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'curve', label: 'Curve', kind: 'curve' },
     { id: 'radius', label: 'Flare / Scale', kind: 'number' },
     { id: 'bend', label: 'Sag / Noise', kind: 'number' },
+  ],
+  curveSurfacePath: [
+    { id: 'geometry', label: 'Surface', kind: 'geometry' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  curveSpawnFromPoints: [
+    { id: 'points', label: 'Points', kind: 'points' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  shrinkwrapCurve: [
+    { id: 'curve', label: 'Curve', kind: 'curve' },
+    { id: 'geometry', label: 'Target Surface', kind: 'geometry' },
   ],
   repeatSplit: [
     { id: 'curve', label: 'Spine Curve', kind: 'curve' },
@@ -234,6 +264,9 @@ export const GEOMETRY_NODE_GROUPS: {
       { type: 'curveLine', label: 'Curve Line', description: 'Garis tulang punggung / batang meruncing' },
       { type: 'curveBend', label: 'Curve Bend & Twist', description: 'Lengkungan & puntiran organik berbasis seed' },
       { type: 'curveDisplace', label: 'Curve Taper & Displace', description: 'Taper, flare, noise & sag kurva umum' },
+      { type: 'curveSurfacePath', label: 'Bezier Surface Path', description: 'Bezier acak dari start-end di atas permukaan' },
+      { type: 'curveSpawnFromPoints', label: 'Points to Curves', description: 'Buat banyak kurva Bezier dari titik ke arah vektor' },
+      { type: 'shrinkwrapCurve', label: 'Shrinkwrap Curve', description: 'Tempel & alirkan kurva Bezier ke permukaan mesh' },
       { type: 'repeatSplit', label: 'Repeat Split (Branch)', description: 'Pecah & gandakan kurva rekursif umum' },
     ],
   },
@@ -248,7 +281,7 @@ export const GEOMETRY_NODE_GROUPS: {
   {
     title: 'Mesh',
     items: [
-      { type: 'curveToMesh', label: 'Curve to Mesh', description: 'Sweep kurva jadi mesh silinder + UV cabang' },
+      { type: 'curveToMesh', label: 'Curve to Mesh', description: 'Sweep kurva jadi mesh silinder / pita / flat' },
       { type: 'meshPrimitive', label: 'Mesh Primitive', description: 'Icosphere, kartu UV, kerucut, silinder, kubus' },
       { type: 'setPivot', label: 'Set Pivot & Axis', description: 'Pilih titik tempel (X,Y) & arah di gambar UV' },
       { type: 'instanceOnPoints', label: 'Instance on Points', description: 'Tempel & sebar mesh di setiap titik' },
@@ -257,6 +290,7 @@ export const GEOMETRY_NODE_GROUPS: {
   {
     title: 'Geometry & Math',
     items: [
+      { type: 'selectFaceGroup', label: 'Select Face Group', description: 'Isolasi area face berdasarkan Face Group objek' },
       { type: 'joinGeometry', label: 'Join Geometry', description: 'Gabung dua aliran geometry menjadi satu' },
       { type: 'transformGeometry', label: 'Transform', description: 'Geser, putar, dan skala mesh' },
       { type: 'geoMath', label: 'Math', description: 'Tambah, kurang, kali, bagi angka' },
@@ -283,9 +317,13 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   groupInput: 'border-sky-400/55',
   geoValue: 'border-amber-400/50',
   geometryInput: 'border-emerald-400/45',
+  selectFaceGroup: 'border-purple-400/65',
   curveLine: 'border-cyan-400/55',
   curveBend: 'border-cyan-400/65',
   curveDisplace: 'border-sky-400/60',
+  curveSurfacePath: 'border-cyan-300/75',
+  curveSpawnFromPoints: 'border-sky-300/75',
+  shrinkwrapCurve: 'border-teal-300/75',
   repeatSplit: 'border-orange-300/65',
   radialScatter: 'border-amber-300/65',
   distributeOnMesh: 'border-amber-400/75',
@@ -326,6 +364,14 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
       return { id: nid, type, name: 'Value', value: 1 };
     case 'geometryInput':
       return { id: nid, type, name: 'Base Geometry' };
+    case 'selectFaceGroup':
+      return {
+        id: nid,
+        type,
+        name: 'Select Face Group',
+        faceGroupId: '',
+        faceGroupName: '',
+      };
     case 'curveLine':
       return {
         id: nid,
@@ -356,6 +402,35 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         radialSegments: 6,
         joinMode: 'separate',
         noise: 0.15,
+      };
+    case 'curveSurfacePath':
+      return {
+        id: nid,
+        type,
+        name: 'Bezier Surface Path',
+        segments: 5,
+        surfaceOffset: 0.015,
+        reach: 0.85,
+        jitter: 0.3,
+        seed: 1042,
+      };
+    case 'curveSpawnFromPoints':
+      return {
+        id: nid,
+        type,
+        name: 'Points to Curves',
+        direction: [0, -1, 0],
+        height: 0.9,
+        segments: 6,
+        jitter: 0.25,
+        seed: 1042,
+      };
+    case 'shrinkwrapCurve':
+      return {
+        id: nid,
+        type,
+        name: 'Shrinkwrap Curve',
+        surfaceOffset: 0.018,
       };
     case 'repeatSplit':
       return {
@@ -1573,8 +1648,10 @@ export interface ScatterPoint {
   scale: number;
   sun: number;
   droop?: boolean;
-  /** Optional local growth/normal direction (e.g. branch tip tangent). */
+  /** Optional local growth/normal direction (e.g. branch tip tangent or parting curve tangent). */
   dir?: Vec3;
+  /** Optional surface normal at this point. */
+  normal?: Vec3;
 }
 
 interface SpineCurve {
@@ -1621,6 +1698,8 @@ interface CurveBundle {
   spine: SpineCurve;
   roots: RootSpec | null;
   branches: BranchSpec | null;
+  /** Optional list of real Bezier/poly CurveData objects carried by atomic curve nodes. */
+  curves?: CurveData[];
   cachedBuild?: { mesh: MeshData; tips: ScatterPoint[] };
 }
 
@@ -1639,12 +1718,521 @@ function cloneSpine(s: SpineCurve): SpineCurve {
   };
 }
 
+function cloneCurveData(c: CurveData): CurveData {
+  return {
+    ...c,
+    points: c.points.map((pt) => ({
+      ...pt,
+      pos: [pt.pos[0], pt.pos[1], pt.pos[2]] as Vec3,
+      ...(pt.normal ? { normal: [pt.normal[0], pt.normal[1], pt.normal[2]] as Vec3 } : {}),
+      ...(pt.handleIn ? { handleIn: [pt.handleIn[0], pt.handleIn[1], pt.handleIn[2]] as Vec3 } : {}),
+      ...(pt.handleOut ? { handleOut: [pt.handleOut[0], pt.handleOut[1], pt.handleOut[2]] as Vec3 } : {}),
+    })),
+    geometry: { ...c.geometry },
+  };
+}
+
+function makeEmptySpine(): SpineCurve {
+  return {
+    points: [[0, 0, 0]],
+    radii: [0.05],
+    height: 1,
+    baseRadius: 0.05,
+    rootFlare: 0,
+    segments: 1,
+    tipRatio: 1,
+    isPine: false,
+  };
+}
+
 function cloneBundle(b: CurveBundle): CurveBundle {
   return {
     spine: cloneSpine(b.spine),
     roots: b.roots ? { ...b.roots } : null,
     branches: b.branches ? { ...b.branches } : null,
+    ...(b.curves ? { curves: b.curves.map(cloneCurveData) } : {}),
   };
+}
+
+// ---------- Surface / Face Group / Bezier Strand Atomic Helpers ----------
+
+interface SurfaceTri {
+  a: Vec3;
+  b: Vec3;
+  c: Vec3;
+  normal: Vec3;
+  area: number;
+}
+
+const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross3 = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const len3 = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
+const distSq3 = (a: Vec3, b: Vec3): number => {
+  const dx = a[0] - b[0];
+  const dy = a[1] - b[1];
+  const dz = a[2] - b[2];
+  return dx * dx + dy * dy + dz * dz;
+};
+
+function projectToTangent(v: Vec3, normal: Vec3): Vec3 {
+  const d = dot3(v, normal);
+  return [v[0] - normal[0] * d, v[1] - normal[1] * d, v[2] - normal[2] * d];
+}
+
+function buildSurfaceTriangles(mesh: MeshData): SurfaceTri[] {
+  const posById = new Map<number, Vec3>();
+  for (const v of mesh.vertices) {
+    posById.set(v.id, v.pos);
+  }
+  const tris: SurfaceTri[] = [];
+  for (const face of mesh.faces) {
+    const ids = face.vertIds;
+    if (ids.length < 3) continue;
+    const p0 = posById.get(ids[0]);
+    if (!p0) continue;
+    for (let i = 1; i < ids.length - 1; i++) {
+      const p1 = posById.get(ids[i]);
+      const p2 = posById.get(ids[i + 1]);
+      if (!p1 || !p2) continue;
+      const e1 = sub3(p1, p0);
+      const e2 = sub3(p2, p0);
+      const c = cross3(e1, e2);
+      const cLen = len3(c);
+      if (cLen < 1e-8) continue;
+      tris.push({
+        a: p0,
+        b: p1,
+        c: p2,
+        normal: [c[0] / cLen, c[1] / cLen, c[2] / cLen],
+        area: cLen * 0.5,
+      });
+    }
+  }
+  return tris;
+}
+
+/** Exact closest point on triangle (Ericson, Real-Time Collision Detection). */
+function closestPointOnTriangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3): Vec3 {
+  const ab = sub3(b, a);
+  const ac = sub3(c, a);
+  const ap = sub3(p, a);
+  const d1 = dot3(ab, ap);
+  const d2 = dot3(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return [a[0], a[1], a[2]];
+
+  const bp = sub3(p, b);
+  const d3 = dot3(ab, bp);
+  const d4 = dot3(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return [b[0], b[1], b[2]];
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    return add3(a, scale3(ab, v));
+  }
+
+  const cp = sub3(p, c);
+  const d5 = dot3(ab, cp);
+  const d6 = dot3(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return [c[0], c[1], c[2]];
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return add3(a, scale3(ac, w));
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    return add3(b, scale3(sub3(c, b), w));
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  return [
+    a[0] + ab[0] * v + ac[0] * w,
+    a[1] + ab[1] * v + ac[1] * w,
+    a[2] + ab[2] * v + ac[2] * w,
+  ];
+}
+
+function findClosestSurfaceHit(
+  tris: SurfaceTri[],
+  p: Vec3
+): { pos: Vec3; normal: Vec3; distSq: number } {
+  let bestDistSq = Infinity;
+  let bestPos: Vec3 = [p[0], p[1], p[2]];
+  let bestNormal: Vec3 = [0, 1, 0];
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    const cp = closestPointOnTriangle(p, t.a, t.b, t.c);
+    const d2 = distSq3(p, cp);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestPos = cp;
+      bestNormal = t.normal;
+    }
+  }
+  return { pos: bestPos, normal: bestNormal, distSq: bestDistSq };
+}
+
+function pickRandomPointOnTris(
+  tris: SurfaceTri[],
+  cumAreas: number[],
+  totalArea: number,
+  rand: () => number
+): { pos: Vec3; normal: Vec3 } {
+  const target = rand() * totalArea;
+  let lo = 0;
+  let hi = cumAreas.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumAreas[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  const tri = tris[lo];
+  let r1 = Math.sqrt(rand());
+  const r2 = rand();
+  const u = 1 - r1;
+  const v = r1 * (1 - r2);
+  const w = r1 * r2;
+  return {
+    pos: [
+      tri.a[0] * u + tri.b[0] * v + tri.c[0] * w,
+      tri.a[1] * u + tri.b[1] * v + tri.c[1] * w,
+      tri.a[2] * u + tri.b[2] * v + tri.c[2] * w,
+    ],
+    normal: [tri.normal[0], tri.normal[1], tri.normal[2]],
+  };
+}
+
+/** Isolates a sub-mesh containing only faces in the matching FaceGroup (or returns full mesh if unset/unmatched). */
+export function isolateMeshByFaceGroup(
+  mesh: MeshData,
+  faceGroups: FaceGroup[] | undefined,
+  faceGroupId?: string,
+  faceGroupName?: string
+): MeshData {
+  if (!faceGroups?.length || (!faceGroupId && !faceGroupName)) return mesh;
+  const lowerName = faceGroupName?.trim().toLowerCase();
+  const group =
+    (faceGroupId ? faceGroups.find((g) => g.id === faceGroupId) : undefined) ??
+    (lowerName ? faceGroups.find((g) => g.name.trim().toLowerCase() === lowerName) : undefined);
+  if (!group || group.faceIds.length === 0) return mesh;
+
+  const allowed = new Set<number>(group.faceIds);
+  const faces = mesh.faces.filter((f) => allowed.has(f.id));
+  if (faces.length === 0) return mesh;
+
+  const usedVerts = new Set<number>();
+  for (const f of faces) {
+    for (const vid of f.vertIds) usedVerts.add(vid);
+  }
+  const vertices = mesh.vertices.filter((v) => usedVerts.has(v.id));
+  return {
+    vertices,
+    faces,
+    nextVertId: mesh.nextVertId,
+    nextFaceId: mesh.nextFaceId,
+  };
+}
+
+function fitSurfaceTangentHandles(
+  pts: CurvePoint[],
+  tris: SurfaceTri[],
+  surfaceOffset: number
+): CurvePoint[] {
+  const n = pts.length;
+  if (n < 2) return pts;
+  const fitted = pts.map((pt, i) => {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(n - 1, i + 1)];
+    const nrm: Vec3 = pt.normal ? norm3(pt.normal) : [0, 1, 0];
+    const chord = projectToTangent(sub3(next.pos, prev.pos), nrm);
+    const chordLen = len3(chord);
+    const tang: Vec3 = chordLen > 1e-5 ? scale3(chord, 1 / chordLen) : [1, 0, 0];
+    const lenPrev = i > 0 ? len3(sub3(pt.pos, prev.pos)) : len3(sub3(next.pos, pt.pos));
+    const lenNext = i < n - 1 ? len3(sub3(next.pos, pt.pos)) : lenPrev;
+    const hInLen = Math.min(lenPrev, lenNext) * 0.3;
+    const hOutLen = Math.min(lenPrev, lenNext) * 0.3;
+    return {
+      ...pt,
+      normal: nrm,
+      handleIn: i === 0 ? ([0, 0, 0] as Vec3) : scale3(tang, -hInLen),
+      handleOut: i === n - 1 ? ([0, 0, 0] as Vec3) : scale3(tang, hOutLen),
+      handleBroken: false,
+    };
+  });
+
+  // Gently push handles outward if a cubic Bezier segment midpoint dips beneath the surface
+  if (tris.length > 0) {
+    for (let i = 0; i < n - 1; i++) {
+      const a = fitted[i];
+      const b = fitted[i + 1];
+      const c1 = add3(a.pos, a.handleOut ?? [0, 0, 0]);
+      const c2 = add3(b.pos, b.handleIn ?? [0, 0, 0]);
+      const mid = cubicBezier(a.pos, c1, c2, b.pos, 0.5);
+      const hit = findClosestSurfaceHit(tris, mid);
+      const signed = dot3(sub3(mid, hit.pos), hit.normal);
+      if (signed < surfaceOffset * 0.75) {
+        const push = (surfaceOffset - signed) * 1.1;
+        const delta = scale3(hit.normal, push);
+        if (a.handleOut) a.handleOut = add3(a.handleOut, delta);
+        if (b.handleIn) b.handleIn = add3(b.handleIn, delta);
+      }
+    }
+  }
+  return fitted;
+}
+
+/**
+ * Generates a single cubic Bezier parting curve spanning random start and end points
+ * sampled across the input mesh surface (typically an isolated Face Group).
+ */
+export function buildRandomBezierSurfacePath(
+  surfaceMesh: MeshData,
+  seed: number,
+  segments = 5,
+  surfaceOffset = 0.015,
+  reach = 0.85,
+  jitter = 0.3
+): CurveData {
+  const tris = buildSurfaceTriangles(surfaceMesh);
+  if (tris.length === 0) {
+    return ensureExplicitBezierCurve({
+      type: 'bezier',
+      points: [
+        { id: makeCurvePointId(), pos: [-0.4, 0, 0], normal: [0, 1, 0], radius: 1, tilt: 0 },
+        { id: makeCurvePointId(), pos: [0.4, 0, 0], normal: [0, 1, 0], radius: 1, tilt: 0 },
+      ],
+      cyclic: false,
+      resolution: 10,
+      surfaceOffset,
+      geometry: createDefaultCurveGeometry(),
+    });
+  }
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  const cumAreas: number[] = [];
+  let totalArea = 0;
+  for (const t of tris) {
+    totalArea += t.area;
+    cumAreas.push(totalArea);
+    for (const v of [t.a, t.b, t.c]) {
+      if (v[0] < minX) minX = v[0];
+      if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1];
+      if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2];
+      if (v[2] > maxZ) maxZ = v[2];
+    }
+  }
+  const bboxDiag = Math.max(1e-4, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+  const targetMinDist = bboxDiag * Math.max(0.2, Math.min(0.85, reach * 0.55));
+  const rand = mulberry32((Math.floor(seed) || 1042) * 2654435761);
+
+  const startHit = pickRandomPointOnTris(tris, cumAreas, totalArea, rand);
+  let endHit = pickRandomPointOnTris(tris, cumAreas, totalArea, rand);
+  let bestDistSq = distSq3(startHit.pos, endHit.pos);
+  for (let attempt = 0; attempt < 18; attempt++) {
+    const cand = pickRandomPointOnTris(tris, cumAreas, totalArea, rand);
+    const d2 = distSq3(startHit.pos, cand.pos);
+    if (d2 > bestDistSq) {
+      bestDistSq = d2;
+      endHit = cand;
+    }
+    if (Math.sqrt(d2) >= targetMinDist) {
+      endHit = cand;
+      bestDistSq = d2;
+      break;
+    }
+  }
+
+  // Pull end slightly toward target reach if it wandered across the full bbox
+  const segCount = Math.max(2, Math.min(16, Math.round(segments)));
+  const chord = sub3(endHit.pos, startHit.pos);
+  const avgNormal = norm3(add3(startHit.normal, endHit.normal));
+  const sideAxis = norm3(cross3(chord, avgNormal));
+  const bowAmp = len3(chord) * Math.max(0, Math.min(1, jitter)) * 0.45 * (rand() < 0.5 ? -1 : 1);
+
+  const rawPts: CurvePoint[] = [];
+  for (let i = 0; i < segCount; i++) {
+    const t = segCount > 1 ? i / (segCount - 1) : 0;
+    const base: Vec3 = [
+      startHit.pos[0] + chord[0] * t,
+      startHit.pos[1] + chord[1] * t,
+      startHit.pos[2] + chord[2] * t,
+    ];
+    const bow = Math.sin(t * Math.PI) * bowAmp;
+    const bowed = add3(base, scale3(sideAxis, bow));
+    const hit = findClosestSurfaceHit(tris, bowed);
+    rawPts.push({
+      id: makeCurvePointId(),
+      pos: add3(hit.pos, scale3(hit.normal, surfaceOffset)),
+      normal: hit.normal,
+      radius: 1,
+      tilt: 0,
+    });
+  }
+
+  return ensureExplicitBezierCurve({
+    type: 'bezier',
+    points: fitSurfaceTangentHandles(rawPts, tris, surfaceOffset),
+    cyclic: false,
+    resolution: 10,
+    surfaceOffset,
+    geometry: createDefaultCurveGeometry(),
+  });
+}
+
+/**
+ * Spawns one cubic Bezier curve starting at each input ScatterPoint and flowing along `direction`
+ * (default gravity [0, -1, 0]) with optional organic variation.
+ */
+export function spawnBezierCurvesFromPoints(
+  points: ScatterPoint[],
+  direction: Vec3 = [0, -1, 0],
+  length = 0.9,
+  segments = 6,
+  jitter = 0.25,
+  seed = 1042
+): CurveData[] {
+  const dirLen = len3(direction);
+  const baseDir: Vec3 = dirLen > 1e-5 ? scale3(direction, 1 / dirLen) : [0, -1, 0];
+  const segCount = Math.max(2, Math.min(20, Math.round(segments)));
+  const lenBase = Math.max(0.05, length);
+  const jit = Math.max(0, Math.min(1, jitter));
+  const curves: CurveData[] = [];
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const rand = mulberry32((Math.floor(seed) || 1042) + i * 7919 + 31);
+    const strandLen = lenBase * (1 + (rand() - 0.5) * jit * 0.35);
+    const stepLen = strandLen / (segCount - 1);
+
+    // Slight perpendicular fan along parting tangent so strands starting on the crown part naturally
+    let sideHint: Vec3 = [0, 0, 0];
+    if (pt.dir && pt.normal) {
+      const side = norm3(cross3(pt.dir, pt.normal));
+      const sign = i % 2 === 0 ? 1 : -1;
+      sideHint = scale3(side, sign * (0.14 + jit * 0.16));
+    } else if (jit > 0.01) {
+      const fallbackAxis: Vec3 = Math.abs(baseDir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const ortho = norm3(cross3(baseDir, fallbackAxis));
+      sideHint = scale3(ortho, (rand() - 0.5) * jit * 0.2);
+    }
+
+    const pts: CurvePoint[] = [];
+    let cur: Vec3 = [pt.pos[0], pt.pos[1], pt.pos[2]];
+    for (let s = 0; s < segCount; s++) {
+      const t = s / (segCount - 1);
+      if (s === 0) {
+        pts.push({
+          id: makeCurvePointId(),
+          pos: [cur[0], cur[1], cur[2]],
+          ...(pt.normal ? { normal: [pt.normal[0], pt.normal[1], pt.normal[2]] as Vec3 } : {}),
+          radius: 1,
+          tilt: 0,
+        });
+      } else {
+        const sway = scale3(sideHint, 1 - t * 0.85);
+        const stepDir = norm3(add3(baseDir, sway));
+        cur = add3(cur, scale3(stepDir, stepLen));
+        pts.push({
+          id: makeCurvePointId(),
+          pos: [cur[0], cur[1], cur[2]],
+          ...(pt.normal ? { normal: [pt.normal[0], pt.normal[1], pt.normal[2]] as Vec3 } : {}),
+          radius: 1,
+          tilt: 0,
+        });
+      }
+    }
+
+    curves.push(
+      ensureExplicitBezierCurve({
+        type: 'bezier',
+        points: pts,
+        cyclic: false,
+        resolution: 8,
+        surfaceOffset: 0.015,
+        geometry: createDefaultCurveGeometry(),
+      })
+    );
+  }
+
+  return curves;
+}
+
+/**
+ * Projects and drapes cubic Bezier curves along the closest surface triangles of `targetMesh`.
+ * Uses tangent-plane marching per step so gravity curves starting near the top of a sphere
+ * cascade smoothly over the head instead of collapsing at the crown pole.
+ */
+export function shrinkwrapBezierCurvesToMesh(
+  curves: CurveData[],
+  targetMesh: MeshData,
+  surfaceOffset = 0.018
+): CurveData[] {
+  const tris = buildSurfaceTriangles(targetMesh);
+  if (tris.length === 0 || curves.length === 0) return curves.map(cloneCurveData);
+
+  return curves.map((curve) => {
+    const srcPts = curve.points;
+    if (srcPts.length === 0) return cloneCurveData(curve);
+
+    const snapped: CurvePoint[] = [];
+    const hit0 = findClosestSurfaceHit(tris, srcPts[0].pos);
+    let prevPos = add3(hit0.pos, scale3(hit0.normal, surfaceOffset));
+    let prevNormal = hit0.normal;
+    snapped.push({
+      ...srcPts[0],
+      pos: prevPos,
+      normal: prevNormal,
+    });
+
+    let lastTangent: Vec3 = [0, -1, 0];
+    for (let i = 1; i < srcPts.length; i++) {
+      const origStep = sub3(srcPts[i].pos, srcPts[i - 1].pos);
+      const stepLen = Math.max(0.01, len3(origStep));
+      let tangent = projectToTangent(origStep, prevNormal);
+      if (len3(tangent) < stepLen * 0.12) {
+        // Near a pole where origStep aligns with surface normal: keep outward/previous flow
+        const fallback = srcPts[i].normal
+          ? projectToTangent(srcPts[i].normal!, prevNormal)
+          : lastTangent;
+        tangent = len3(fallback) > 1e-4 ? fallback : projectToTangent([0, 0, 1], prevNormal);
+        if (len3(tangent) < 1e-4) tangent = projectToTangent([1, 0, 0], prevNormal);
+      }
+      const tangDir = norm3(tangent);
+      lastTangent = tangDir;
+      const candidate = add3(prevPos, scale3(tangDir, stepLen));
+      const hit = findClosestSurfaceHit(tris, candidate);
+      const nextPos = add3(hit.pos, scale3(hit.normal, surfaceOffset));
+      snapped.push({
+        ...srcPts[i],
+        pos: nextPos,
+        normal: hit.normal,
+      });
+      prevPos = nextPos;
+      prevNormal = hit.normal;
+    }
+
+    return ensureExplicitBezierCurve({
+      ...curve,
+      type: 'bezier',
+      surfaceOffset,
+      points: fitSurfaceTangentHandles(snapped, tris, surfaceOffset),
+    });
+  });
 }
 
 /**
@@ -1862,6 +2450,10 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
 
 // ---------- Graph Evaluator ----------
 
+export interface GeometryEvalContext {
+  faceGroups?: FaceGroup[];
+}
+
 export interface GeometryEvalResult {
   primary: MeshData;
   secondary: MeshData;
@@ -1878,7 +2470,8 @@ export interface GeometryEvalResult {
 export function evaluateGeometryNodeGraph(
   nodes: GeometryNode[],
   links: GeometryLink[],
-  baseMesh?: MeshData
+  baseMesh?: MeshData,
+  context?: GeometryEvalContext
 ): GeometryEvalResult {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const nodeMap = new Map<string, GeometryNode>();
@@ -1962,6 +2555,81 @@ export function evaluateGeometryNodeGraph(
       case 'geometryInput':
         result = { kind: 'geometry', value: baseMesh ?? createEmptyMesh() };
         break;
+      case 'selectFaceGroup': {
+        const srcGeo = getGeo('geometry');
+        result = {
+          kind: 'geometry',
+          value: isolateMeshByFaceGroup(
+            srcGeo,
+            context?.faceGroups,
+            node.faceGroupId,
+            node.faceGroupName
+          ),
+        };
+        break;
+      }
+      case 'curveSurfacePath': {
+        const surface = getGeo('geometry');
+        const seed = getNum('seed', node.seed ?? 1042);
+        const pathCurve = buildRandomBezierSurfacePath(
+          surface,
+          seed,
+          node.segments ?? 5,
+          node.surfaceOffset ?? 0.015,
+          node.reach ?? 0.85,
+          node.jitter ?? 0.3
+        );
+        result = {
+          kind: 'curve',
+          value: {
+            spine: makeEmptySpine(),
+            roots: null,
+            branches: null,
+            curves: [pathCurve],
+          },
+        };
+        break;
+      }
+      case 'curveSpawnFromPoints': {
+        const pts = getPts('points');
+        const seed = getNum('seed', node.seed ?? 1042);
+        const curves = spawnBezierCurvesFromPoints(
+          pts,
+          node.direction ?? [0, -1, 0],
+          node.height ?? 0.9,
+          node.segments ?? 6,
+          node.jitter ?? 0.25,
+          seed
+        );
+        result = {
+          kind: 'curve',
+          value: {
+            spine: makeEmptySpine(),
+            roots: null,
+            branches: null,
+            curves,
+          },
+        };
+        break;
+      }
+      case 'shrinkwrapCurve': {
+        const src = getCurve('curve');
+        const target = getGeo('geometry');
+        if (!src) {
+          result = undefined;
+          break;
+        }
+        const next = cloneBundle(src);
+        if (next.curves?.length) {
+          next.curves = shrinkwrapBezierCurvesToMesh(
+            next.curves,
+            target,
+            node.surfaceOffset ?? 0.018
+          );
+        }
+        result = { kind: 'curve', value: next };
+        break;
+      }
       case 'geoMath': {
         const a = getNum('valueA', node.value ?? 0);
         const b = getNum('valueB', node.valueB ?? 1);
@@ -2254,6 +2922,37 @@ export function evaluateGeometryNodeGraph(
           result = { kind: 'geometry', value: createEmptyMesh() };
           break;
         }
+        if (src.curves?.length) {
+          let merged = createEmptyMesh();
+          const profile = node.curveProfile ?? 'flat';
+          const depth = Math.max(0.004, node.curveDepth ?? 0.025);
+          const extrude = Math.max(0, node.curveExtrude ?? 0.075);
+          const bevelRes = Math.max(3, Math.min(16, Math.round(node.radialSegments ?? 6)));
+          const taperStart = Math.max(0.02, Math.min(1, node.curveTaperStart ?? 0.72));
+          const taperEnd = Math.max(0.02, Math.min(1, node.curveTaper ?? 0.08));
+          const resolution = Math.max(2, Math.min(32, Math.round(node.curveResolution ?? 8)));
+          const fillCaps = node.capBottom !== false;
+          for (const rawCurve of src.curves) {
+            if (rawCurve.points.length < 2) continue;
+            const prepared: CurveData = {
+              ...rawCurve,
+              resolution,
+              geometry: {
+                enabled: true,
+                profile,
+                depth,
+                extrude,
+                bevelResolution: bevelRes,
+                fillCaps,
+                taperStart,
+                taperEnd,
+              },
+            };
+            merged = mergeMeshData(merged, generateCurveMesh(prepared));
+          }
+          result = { kind: 'geometry', value: merged };
+          break;
+        }
         const radOverride =
           src.branches && node.radialSegments === src.branches.radialSegments
             ? undefined
@@ -2343,6 +3042,31 @@ export function evaluateGeometryNodeGraph(
         const src = getCurve('curve');
         if (!src) {
           result = { kind: 'points', value: [] };
+          break;
+        }
+        if (src.curves?.length) {
+          const curve = src.curves[0];
+          const samples = sampleCurve(curve);
+          const totalLen = getCurveTotalLength(samples);
+          const count = Math.max(1, Math.min(24, Math.round(getNum('count', node.count ?? 9))));
+          const startT = clamp01(node.startT ?? 0);
+          const endT = clamp01(node.endT ?? 1);
+          const loT = Math.min(startT, endT);
+          const hiT = Math.max(startT, endT);
+          const pts: ScatterPoint[] = [];
+          for (let i = 0; i < count; i++) {
+            const frac = count > 1 ? i / (count - 1) : 0.5;
+            const t = loT + frac * (hiT - loT);
+            const s = evaluateCurveAtDistance(samples, t * totalLen, Boolean(curve.cyclic));
+            pts.push({
+              pos: [s.pos[0], s.pos[1], s.pos[2]],
+              scale: 1,
+              sun: 0.75,
+              dir: [s.tangent[0], s.tangent[1], s.tangent[2]],
+              normal: [s.normal[0], s.normal[1], s.normal[2]],
+            });
+          }
+          result = { kind: 'points', value: pts };
           break;
         }
         const count = Math.max(1, Math.min(24, Math.round(getNum('count', node.count ?? 7))));
@@ -2815,6 +3539,113 @@ export function createTreeGeometryNodeGraph(p: TreeGraphParams): GeometryNodeGra
     links,
     sourceAddonId: TREE_ADDON_ID,
     label: `Tree · ${p.species}`,
+  };
+}
+
+export function createAnimeHairGeometryNodeGraph(options?: {
+  seed?: number;
+  faceGroupId?: string;
+  faceGroupName?: string;
+  strandCount?: number;
+  strandLength?: number;
+}): GeometryNodeGraphData {
+  const seed = options?.seed ?? 1042;
+  const strandCount = Math.max(8, Math.min(10, Math.round(options?.strandCount ?? 9)));
+  const strandLength = options?.strandLength ?? 0.95;
+
+  const nodes: GeometryNode[] = [
+    {
+      id: 'hair-base',
+      type: 'geometryInput',
+      name: 'Base Geometry (Kepala)',
+    },
+    {
+      id: 'hair-face-group',
+      type: 'selectFaceGroup',
+      name: 'Select Face Group (Area Rambut)',
+      faceGroupId: options?.faceGroupId ?? '',
+      faceGroupName: options?.faceGroupName ?? '',
+    },
+    {
+      id: 'hair-parting',
+      type: 'curveSurfacePath',
+      name: 'Belahan Rambut (Bezier)',
+      seed,
+      segments: 5,
+      surfaceOffset: 0.015,
+      reach: 0.85,
+      jitter: 0.3,
+    },
+    {
+      id: 'hair-starts',
+      type: 'curveToPoints',
+      name: 'Curve to Points (Start Helai)',
+      count: strandCount,
+      startT: 0,
+      endT: 1,
+      radialOffset: 0,
+      radialCount: 1,
+      includeTip: false,
+    },
+    {
+      id: 'hair-strands',
+      type: 'curveSpawnFromPoints',
+      name: 'Points to Curves (Gravity -Y)',
+      direction: [0, -1, 0],
+      height: strandLength,
+      segments: 6,
+      jitter: 0.25,
+      seed,
+    },
+    {
+      id: 'hair-shrinkwrap',
+      type: 'shrinkwrapCurve',
+      name: 'Shrinkwrap Curve (Surface)',
+      surfaceOffset: 0.02,
+    },
+    {
+      id: 'hair-mesh',
+      type: 'curveToMesh',
+      name: 'Curve to Mesh (Helai Anime)',
+      curveProfile: 'flat',
+      curveDepth: 0.025,
+      curveExtrude: 0.07,
+      curveTaperStart: 0.72,
+      curveTaper: 0.08,
+      curveResolution: 8,
+      radialSegments: 6,
+      capBottom: true,
+    },
+    {
+      id: 'hair-join',
+      type: 'joinGeometry',
+      name: 'Join Geometry (Kepala + Rambut)',
+    },
+    {
+      id: 'hair-output',
+      type: 'groupOutput',
+      name: 'Group Output',
+    },
+  ];
+
+  const links: GeometryLink[] = [
+    { id: 'hl-fg', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-face-group', toSocket: 'geometry' },
+    { id: 'hl-pt', fromNodeId: 'hair-face-group', fromSocket: 'geometry', toNodeId: 'hair-parting', toSocket: 'geometry' },
+    { id: 'hl-st', fromNodeId: 'hair-parting', fromSocket: 'curve', toNodeId: 'hair-starts', toSocket: 'curve' },
+    { id: 'hl-sp', fromNodeId: 'hair-starts', fromSocket: 'points', toNodeId: 'hair-strands', toSocket: 'points' },
+    { id: 'hl-sw-c', fromNodeId: 'hair-strands', fromSocket: 'curve', toNodeId: 'hair-shrinkwrap', toSocket: 'curve' },
+    { id: 'hl-sw-g', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-shrinkwrap', toSocket: 'geometry' },
+    { id: 'hl-cm', fromNodeId: 'hair-shrinkwrap', fromSocket: 'curve', toNodeId: 'hair-mesh', toSocket: 'curve' },
+    { id: 'hl-jn-a', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryA' },
+    { id: 'hl-jn-b', fromNodeId: 'hair-mesh', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryB' },
+    { id: 'hl-out-p', fromNodeId: 'hair-join', fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'geometry' },
+    { id: 'hl-out-s', fromNodeId: 'hair-mesh', fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'secondary' },
+  ];
+
+  return {
+    nodes,
+    links,
+    label: 'Prosedural Anime Hair',
   };
 }
 

@@ -140,10 +140,11 @@ export function applyGeometryNodesModifier(
   links: GeometryLink[] | undefined,
   role: 'primary' | 'secondary' = 'primary',
   currentOrigin?: Vec3,
-  baseOrigin?: Vec3
+  baseOrigin?: Vec3,
+  faceGroups?: SceneObject['faceGroups']
 ): MeshData | null {
   if (!nodes || nodes.length === 0) return null;
-  const evaluated = evaluateGeometryNodeGraph(nodes, links ?? [], baseMesh);
+  const evaluated = evaluateGeometryNodeGraph(nodes, links ?? [], baseMesh, { faceGroups });
   const out = role === 'secondary' ? evaluated.secondary : evaluated.primary;
   if (out.vertices.length === 0) return null;
   if (!graphUsesBaseGeometry(nodes) && currentOrigin && baseOrigin) {
@@ -1469,7 +1470,8 @@ export function evaluateObjectModifiers(
       obj.geometryLinks,
       obj.geometryOutputRole ?? 'primary',
       objOrigin,
-      geoModCfg.baseOrigin
+      geoModCfg.baseOrigin,
+      obj.faceGroups
     );
     if (geoOut) {
       currentMesh = geoOut;

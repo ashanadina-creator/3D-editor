@@ -174,6 +174,7 @@ import {
   VertexGroup,
   VertexGroupCollection,
   EdgeGroup,
+  FaceGroup,
 } from './engine/types';
 import {
   DEFAULT_AUTO_MERGE_SETTINGS,
@@ -214,8 +215,11 @@ import { evaluateShapeKeys } from './engine/shapeKeys';
 import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
 import {
   autoHealTreeParentLinks,
+  getArmatureCollectionIds,
   getObjectCollectionIds,
+  setArmatureCollections,
   setObjectCollections,
+  toggleArmatureCollection,
   toggleObjectCollection,
   wouldCreateObjectCycle,
 } from './engine/sceneTree';
@@ -236,13 +240,20 @@ import {
   applyCurveModifier,
   createCurvePreset,
   createDefaultCurveData,
+  BezierPenTool,
+  convertCurvePoint,
+  convertCurvePointWithHandles,
   createDefaultCurveGeometry,
   CurveLoftOptions,
   CurvePresetKind,
   curveLocalToWorld,
+  deleteCurvePointById,
+  ensureExplicitBezierCurve,
   generateCurveMesh,
   getCurveModifierConfig,
+  insertCurvePointAtSegment,
   loftCurvesToMesh,
+  moveBezierHandle,
   worldToCurveLocal,
 } from './engine/curveEngine';
 import { CurveToolSettings, ViewportCurveBar } from './components/ViewportCurveBar';
@@ -273,6 +284,10 @@ import {
   getSeamEdgeKeys,
   pruneDeletedEdgesFromGroups,
 } from './engine/edgeGroups';
+import {
+  FACE_GROUP_PALETTE,
+  pruneDeletedFacesFromGroups,
+} from './engine/faceGroups';
 import { clearAndDeleteDataBlockDatabase, getDataBlocksSnapshot, isDataBlockStoreReady, replaceDataBlocks, useDataBlocks } from './engine/dataBlocks';
 import { countEnabledAddons, createDefaultAddonsState, mergeAddonsState } from './addons/registry';
 import { AddonGuidedStep, AddonObjectPayload, EditorAddonsState } from './addons/types';
@@ -828,6 +843,7 @@ export default function App() {
   const [drawSequenceStep, setDrawSequenceStep] = useState(1);
   const [curveDrawMode, setCurveDrawMode] = useState(false);
   const [curveEditMode, setCurveEditMode] = useState(false);
+  const [bezierPenTool, setBezierPenTool] = useState<BezierPenTool>('edit');
   const [curveToolSettings, setCurveToolSettings] = useState<CurveToolSettings>({
     surfaceSnap: true,
     surfaceOffset: 0.015,
@@ -835,6 +851,7 @@ export default function App() {
     profile: 'round',
     depth: 0.06,
     extrude: 0.12,
+    resolution: 10,
     cyclic: false,
   });
   const [hideVolume, setHideVolume] = useState<HideVolumeConfig>(DEFAULT_HIDE_VOLUME_CONFIG);
@@ -1051,12 +1068,18 @@ export default function App() {
         return {
           size: typeof parsed.size === 'number' ? parsed.size : 1,
           constantScreenSize: Boolean(parsed.constantScreenSize),
+          curveConstantScreenSize:
+            parsed.curveConstantScreenSize !== undefined
+              ? Boolean(parsed.curveConstantScreenSize)
+              : true,
+          curvePointSize:
+            typeof parsed.curvePointSize === 'number' ? parsed.curvePointSize : 1,
         };
       }
     } catch {
       // Ignore invalid saved display settings
     }
-    return { size: 1, constantScreenSize: false };
+    return { size: 1, constantScreenSize: false, curveConstantScreenSize: true, curvePointSize: 1 };
   });
   const [openToolSettings, setOpenToolSettings] = useState<ToolSettingsTab | null>(null);
 
@@ -4061,6 +4084,7 @@ export default function App() {
             mesh: nextMesh,
             vertexGroups: pruneDeletedVertexIdsFromGroups(nextMesh, o.vertexGroups),
             edgeGroups: pruneDeletedEdgesFromGroups(nextMesh, o.edgeGroups),
+            faceGroups: pruneDeletedFacesFromGroups(nextMesh, o.faceGroups),
           }
         : o
     );
@@ -5466,6 +5490,16 @@ export default function App() {
           currentIds.filter((id) => id !== collectionId)
         );
       });
+      const nextArms = armaturesRef.current.map((a) => {
+        const currentIds = getArmatureCollectionIds(a);
+        if (!currentIds.includes(collectionId)) return a;
+        return setArmatureCollections(
+          a,
+          currentIds.filter((id) => id !== collectionId)
+        );
+      });
+      setArmatures(nextArms);
+      armaturesRef.current = nextArms;
       pushHistory(nextObjs, undefined, nextCols);
       if (target) showToast(`Collection "${target.name}" dihapus`);
     },
@@ -5549,6 +5583,49 @@ export default function App() {
     );
   }, []);
 
+  const handleMoveArmatureToCollection = useCallback(
+    (armatureId: string, collectionId: string | undefined) => {
+      const nextArms = armaturesRef.current.map((a) =>
+        a.id === armatureId ? setArmatureCollections(a, collectionId ? [collectionId] : []) : a
+      );
+      pushArmatureHistory(nextArms);
+    },
+    [pushArmatureHistory]
+  );
+
+  const handleToggleArmatureCollection = useCallback(
+    (armatureId: string, collectionId: string) => {
+      const nextArms = armaturesRef.current.map((a) =>
+        a.id === armatureId ? toggleArmatureCollection(a, collectionId) : a
+      );
+      pushArmatureHistory(nextArms);
+    },
+    [pushArmatureHistory]
+  );
+
+  const handleToggleArmatureMultiCollection = useCallback(
+    (armatureId: string) => {
+      const nextArms = armaturesRef.current.map((a) =>
+        a.id === armatureId ? { ...a, allowMultiCollection: !a.allowMultiCollection } : a
+      );
+      pushArmatureHistory(nextArms);
+    },
+    [pushArmatureHistory]
+  );
+
+  const handleSelectBoneFromTree = useCallback(
+    (armatureId: string, boneId: string) => {
+      setSceneAnimPlaying(false);
+      setSelectedGroupId(null);
+      setActiveObjectId('');
+      setSelectedObjectIds([]);
+      setActiveArmatureId(armatureId);
+      setSelectionMode('bone');
+      setRigSelection({ kind: 'bone', armatureId, boneId });
+    },
+    []
+  );
+
   const handleAddEmpty = useCallback(() => {
     const emptyCount = objects.filter((o) => isEmptyObject(o)).length;
     const emptyObj = createEmptyObject({
@@ -5598,6 +5675,7 @@ export default function App() {
       profile: curveData.geometry.profile,
       depth: curveData.geometry.depth,
       extrude: curveData.geometry.extrude,
+      resolution: curveData.resolution ?? 10,
       cyclic: curveData.cyclic,
     }));
     setActiveDrawer(null);
@@ -5633,7 +5711,7 @@ export default function App() {
       type: 'catmull',
       points: localPoints,
       cyclic: curveToolSettings.cyclic,
-      resolution: 10,
+      resolution: curveToolSettings.resolution ?? 10,
       surfaceOffset: curveToolSettings.surfaceOffset,
       geometry: {
         ...createDefaultCurveGeometry(),
@@ -5712,6 +5790,131 @@ export default function App() {
     }
   }, [objects, pushHistory]);
 
+  const handleLiveMoveCurveHandle = useCallback(
+    (objectId: string, pointId: string, which: 'in' | 'out', localHandlePos: Vec3, breakTangent = false) => {
+      setObjects((prev) => {
+        if (!curveDragBeforeRef.current) {
+          curveDragBeforeRef.current = cloneSceneObjects(prev);
+        }
+        return prev.map((o) => {
+          if (o.id !== objectId || !isCurveObject(o) || !o.curveData) return o;
+          const nextData = moveBezierHandle(o.curveData, pointId, which, localHandlePos, breakTangent);
+          const origin = getObjectOrigin(o);
+          return {
+            ...o,
+            curveData: nextData,
+            mesh: translateMesh(generateCurveMesh(nextData), origin),
+          };
+        });
+      });
+    },
+    []
+  );
+
+  const handleLiveConvertCurvePointDrag = useCallback(
+    (objectId: string, pointId: string, localHandleOutWorldPos: Vec3) => {
+      setObjects((prev) => {
+        if (!curveDragBeforeRef.current) {
+          curveDragBeforeRef.current = cloneSceneObjects(prev);
+        }
+        return prev.map((o) => {
+          if (o.id !== objectId || !isCurveObject(o) || !o.curveData) return o;
+          const pt = o.curveData.points.find((p) => p.id === pointId);
+          if (!pt) return o;
+          const offset: Vec3 = [
+            localHandleOutWorldPos[0] - pt.pos[0],
+            localHandleOutWorldPos[1] - pt.pos[1],
+            localHandleOutWorldPos[2] - pt.pos[2],
+          ];
+          const nextData = convertCurvePointWithHandles(o.curveData, pointId, offset);
+          const origin = getObjectOrigin(o);
+          return {
+            ...o,
+            curveData: nextData,
+            mesh: translateMesh(generateCurveMesh(nextData), origin),
+          };
+        });
+      });
+    },
+    []
+  );
+
+  const handleConvertCurvePoint = useCallback(
+    (objectId: string, pointId: string) => {
+      const target = objectsRef.current.find((o) => o.id === objectId);
+      if (!target || !isCurveObject(target) || !target.curveData) return;
+      const nextData = convertCurvePoint(target.curveData, pointId);
+      const origin = getObjectOrigin(target);
+      const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+      const nextObjects = objectsRef.current.map((o) =>
+        o.id === objectId ? { ...o, curveData: nextData, mesh: nextMesh } : o
+      );
+      pushHistory(nextObjects);
+      const pt = nextData.points.find((p) => p.id === pointId);
+      const isSharp = pt?.handleIn && pt.handleOut
+        ? Math.hypot(pt.handleIn[0], pt.handleIn[1], pt.handleIn[2]) < 1e-4 &&
+          Math.hypot(pt.handleOut[0], pt.handleOut[1], pt.handleOut[2]) < 1e-4
+        : false;
+      showToast(isSharp ? 'Titik diubah ke Sudut Tajam (Corner)' : 'Titik diubah ke Halus (Smooth)');
+    },
+    [pushHistory, showToast]
+  );
+
+  const handleAddCurvePoint = useCallback(
+    (objectId: string, segmentIndex: number, t: number) => {
+      const target = objectsRef.current.find((o) => o.id === objectId);
+      if (!target || !isCurveObject(target) || !target.curveData) return;
+      const { curve: nextData, newPointId } = insertCurvePointAtSegment(
+        target.curveData,
+        segmentIndex,
+        t
+      );
+      if (!newPointId) return;
+      const origin = getObjectOrigin(target);
+      const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+      const nextObjects = objectsRef.current.map((o) =>
+        o.id === objectId ? { ...o, curveData: nextData, mesh: nextMesh } : o
+      );
+      pushHistory(nextObjects);
+      showToast('Titik Bezier ditambahkan');
+    },
+    [pushHistory, showToast]
+  );
+
+  const handleDeleteCurvePoint = useCallback(
+    (objectId: string, pointId: string) => {
+      const target = objectsRef.current.find((o) => o.id === objectId);
+      if (!target || !isCurveObject(target) || !target.curveData) return;
+      const nextData = deleteCurvePointById(target.curveData, pointId);
+      if (!nextData) {
+        showToast('Curve minimal harus memiliki 2 titik');
+        return;
+      }
+      const origin = getObjectOrigin(target);
+      const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+      const nextObjects = objectsRef.current.map((o) =>
+        o.id === objectId ? { ...o, curveData: nextData, mesh: nextMesh } : o
+      );
+      pushHistory(nextObjects);
+      showToast('Titik Bezier dihapus');
+    },
+    [pushHistory, showToast]
+  );
+
+  const handleConvertActiveCurveToBezier = useCallback(() => {
+    if (!activeObject || !isCurveObject(activeObject) || !activeObject.curveData) return;
+    const nextData = ensureExplicitBezierCurve(activeObject.curveData);
+    const origin = getObjectOrigin(activeObject);
+    const nextMesh = translateMesh(generateCurveMesh(nextData), origin);
+    pushHistory(
+      objects.map((o) =>
+        o.id === activeObject.id ? { ...o, curveData: nextData, mesh: nextMesh } : o
+      )
+    );
+    setBezierPenTool('edit');
+    showToast(`"${activeObject.name}" diubah ke Bezier (handle aktif)`);
+  }, [activeObject, objects, pushHistory, showToast]);
+
   const handleConvertCurveToMesh = useCallback(() => {
     if (!activeObject || !isCurveObject(activeObject)) return;
     pushHistory(objects.map((o) => o.id === activeObject.id
@@ -5769,6 +5972,7 @@ export default function App() {
         const nextCd: CurveData = {
           ...cd,
           cyclic: next.cyclic,
+          resolution: next.resolution ?? cd.resolution,
           surfaceOffset: next.surfaceOffset,
           geometry: {
             ...cd.geometry,
@@ -8147,7 +8351,7 @@ export default function App() {
     const syncAll = Boolean(options?.applyToSharedBlock && sharedBlockId);
     const usesBase = graphUsesBaseGeometry(nodes);
     const evaluated = !usesBase
-      ? evaluateGeometryNodeGraph(nodes, links, targetObj.mesh)
+      ? evaluateGeometryNodeGraph(nodes, links, targetObj.mesh, { faceGroups: targetObj.faceGroups })
       : null;
 
     // Non-destructive modifier update: store graph & enable modifier without overwriting base mesh.
@@ -8259,7 +8463,8 @@ export default function App() {
         targetObj.geometryLinks,
         targetObj.geometryOutputRole ?? 'primary',
         origin,
-        currCfg.baseOrigin
+        currCfg.baseOrigin,
+        targetObj.faceGroups
       );
       if (!baked || baked.vertices.length === 0) {
         showToast('Output Geometry Nodes kosong — sambungkan ke Group Output');
@@ -8566,6 +8771,8 @@ export default function App() {
                 geometryEnabled: selectedObject.curveData!.geometry.enabled,
                 profile: selectedObject.curveData!.geometry.profile,
                 depth: selectedObject.curveData!.geometry.depth,
+                extrude: selectedObject.curveData!.geometry.extrude,
+                resolution: selectedObject.curveData!.resolution ?? 10,
                 cyclic: selectedObject.curveData!.cyclic,
               }));
             }
@@ -8668,9 +8875,15 @@ export default function App() {
           onCommitArmatureChange={handleCommitArmatureChange}
           curveDrawMode={curveDrawMode}
           curveEditMode={curveEditMode && isCurveObject(selectedObject)}
+          bezierPenTool={bezierPenTool}
           curveToolSettings={curveToolSettings}
           onCommitCurveStroke={handleCommitCurveStroke}
           onLiveMoveCurvePoint={handleLiveMoveCurvePoint}
+          onLiveMoveCurveHandle={handleLiveMoveCurveHandle}
+          onLiveConvertCurvePointDrag={handleLiveConvertCurvePointDrag}
+          onConvertCurvePoint={handleConvertCurvePoint}
+          onAddCurvePoint={handleAddCurvePoint}
+          onDeleteCurvePoint={handleDeleteCurvePoint}
           onCommitCurvePointMove={handleCommitCurvePointMove}
           hideVolume={hideVolume}
           extrudeCurveBounds={extrudeCurveBounds}
@@ -9024,6 +9237,20 @@ export default function App() {
         curveBoundPickTarget={curveBoundPickTarget}
         onStartCurveBoundPick={handleStartCurveBoundPick}
         onCancelCurveBoundPick={handleCancelCurveBoundPick}
+        curveEditActive={Boolean(curveEditMode && selectedObject && isCurveObject(selectedObject))}
+        activeCurveType={
+          selectedObject && isCurveObject(selectedObject)
+            ? selectedObject.curveData?.type
+            : undefined
+        }
+        bezierPenTool={bezierPenTool}
+        onChangeBezierPenTool={setBezierPenTool}
+        onConvertActiveCurveToBezier={handleConvertActiveCurveToBezier}
+        onExitCurveEdit={() => {
+          setCurveEditMode(false);
+          setCurveDrawMode(false);
+          setBezierPenTool('edit');
+        }}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
@@ -9388,6 +9615,116 @@ export default function App() {
           setSelectedEdges([...target.edgeKeys]);
           showToast(`${target.edgeKeys.length} edge dipilih dari "${target.name}"`);
         }}
+        faceGroups={activeObject?.faceGroups ?? []}
+        onCreateFaceGroup={(name, color) => {
+          if (!activeObject) return;
+          const existing = activeObject.faceGroups ?? [];
+          const newGroup: FaceGroup = {
+            id: createUniqueId('fg'),
+            name,
+            faceIds: Array.from(new Set(selectedFaces)),
+            highlight: true,
+            color: color ?? FACE_GROUP_PALETTE[existing.length % FACE_GROUP_PALETTE.length],
+          };
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, faceGroups: [...existing, newGroup] }
+                : obj
+            )
+          );
+          showToast(
+            selectedFaces.length > 0
+              ? `Face Group "${name}" dibuat (${selectedFaces.length} face)`
+              : `Face Group "${name}" dibuat`
+          );
+        }}
+        onUpdateFaceGroup={(groupId, patch) => {
+          if (!activeObject) return;
+          const existing = activeObject.faceGroups ?? [];
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    faceGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, ...patch } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+        }}
+        onDeleteFaceGroup={(groupId) => {
+          if (!activeObject) return;
+          const existing = activeObject.faceGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? { ...obj, faceGroups: existing.filter((g) => g.id !== groupId) }
+                : obj
+            )
+          );
+          if (target) showToast(`Face Group "${target.name}" dihapus`);
+        }}
+        onAssignSelectedFacesToGroup={(groupId) => {
+          if (!activeObject || selectedFaces.length === 0) return;
+          const existing = activeObject.faceGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          if (!target || target.locked) {
+            showToast('Face group terkunci');
+            return;
+          }
+          const merged = Array.from(new Set([...target.faceIds, ...selectedFaces]));
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    faceGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, faceIds: merged } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+          showToast(`${selectedFaces.length} face ditambahkan ke "${target.name}"`);
+        }}
+        onRemoveSelectedFacesFromGroup={(groupId) => {
+          if (!activeObject || selectedFaces.length === 0) return;
+          const existing = activeObject.faceGroups ?? [];
+          const target = existing.find((g) => g.id === groupId);
+          if (!target || target.locked) {
+            showToast('Face group terkunci');
+            return;
+          }
+          const rem = new Set(selectedFaces);
+          const filtered = target.faceIds.filter((id) => !rem.has(id));
+          pushHistory(
+            objects.map((obj) =>
+              obj.id === activeObject.id
+                ? {
+                    ...obj,
+                    faceGroups: existing.map((g) =>
+                      g.id === groupId ? { ...g, faceIds: filtered } : g
+                    ),
+                  }
+                : obj
+            )
+          );
+          showToast(`Face terpilih dihapus dari "${target.name}"`);
+        }}
+        onSelectFaceGroupFaces={(groupId) => {
+          if (!activeObject) return;
+          const target = (activeObject.faceGroups ?? []).find((g) => g.id === groupId);
+          if (!target) return;
+          setSelectionMode('face');
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([...target.faceIds]);
+          showToast(`${target.faceIds.length} face dipilih dari "${target.name}"`);
+        }}
         onRunUvUnwrap={handleAutoUnwrap}
         objects={objects}
         collections={collections}
@@ -9424,8 +9761,13 @@ export default function App() {
             setRigSelection({ kind: 'armature', armatureId: id });
           }
         }}
+        rigSelection={rigSelection}
+        onSelectBone={handleSelectBoneFromTree}
         onToggleArmatureVisibility={handleToggleArmatureVisibility}
         onDeleteArmature={handleDeleteArmature}
+        onMoveArmatureToCollection={handleMoveArmatureToCollection}
+        onToggleArmatureCollection={handleToggleArmatureCollection}
+        onToggleArmatureMultiCollection={handleToggleArmatureMultiCollection}
         onSetObjectParent={handleSetObjectParent}
         onMoveObjectToCollection={handleMoveObjectToCollection}
         onToggleObjectCollection={handleToggleObjectCollection}
@@ -9533,6 +9875,8 @@ export default function App() {
                   geometryEnabled: selectedObject.curveData!.geometry.enabled,
                   profile: selectedObject.curveData!.geometry.profile,
                   depth: selectedObject.curveData!.geometry.depth,
+                  extrude: selectedObject.curveData!.geometry.extrude,
+                  resolution: selectedObject.curveData!.resolution ?? 10,
                   cyclic: selectedObject.curveData!.cyclic,
                 }));
               }
@@ -9621,6 +9965,10 @@ export default function App() {
             onAssignObjectToGroup={handleAssignObjectToGroup}
             onAssignArmatureToGroup={handleAssignArmatureToGroup}
             onToggleArmatureVisibility={handleToggleArmatureVisibility}
+            onMoveArmatureToCollection={handleMoveArmatureToCollection}
+            onToggleArmatureCollection={handleToggleArmatureCollection}
+            onToggleArmatureMultiCollection={handleToggleArmatureMultiCollection}
+            onSelectBone={handleSelectBoneFromTree}
             vertexDisplay={vertexDisplay}
             onUpdateVertexDisplay={(patch) =>
               setVertexDisplay((prev) => ({ ...prev, ...patch }))

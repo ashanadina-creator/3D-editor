@@ -16,12 +16,15 @@ import {
   Puzzle,
   Trash2,
 } from 'lucide-react';
-import { ArmatureData, ObjectGroup, SceneCollection, SceneObject } from '../engine/types';
+import { ArmatureData, ObjectGroup, RigSelection, SceneCollection, SceneObject } from '../engine/types';
 import {
+  buildBoneTreeRows,
   buildCollectionTreeRows,
   buildObjectTreeRows,
+  getArmatureCollectionIds,
   getDescendantObjectIds,
   getObjectCollectionIds,
+  isArmatureInCollection,
   isObjectInCollection,
   wouldCreateCollectionCycle,
 } from '../engine/sceneTree';
@@ -39,6 +42,7 @@ interface CollectionTreeViewProps {
   selectedObjectIds?: string[];
   selectedGroupId?: string | null;
   activeArmatureId?: string | null;
+  rigSelection?: RigSelection;
   addonsState: EditorAddonsState;
   compact?: boolean;
   onSelectObject: (id: string, options?: { multi?: boolean }) => void;
@@ -46,8 +50,12 @@ interface CollectionTreeViewProps {
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
   onSelectArmature?: (id: string) => void;
+  onSelectBone?: (armatureId: string, boneId: string) => void;
   onToggleArmatureVisibility?: (id: string) => void;
   onDeleteArmature?: (id: string) => void;
+  onMoveArmatureToCollection?: (armatureId: string, collectionId: string | undefined) => void;
+  onToggleArmatureCollection?: (armatureId: string, collectionId: string) => void;
+  onToggleArmatureMultiCollection?: (armatureId: string) => void;
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMoveObjectToCollection: (objectId: string, collectionId: string | undefined) => void;
   onToggleObjectCollection: (objectId: string, collectionId: string) => void;
@@ -73,6 +81,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   selectedObjectIds,
   selectedGroupId = null,
   activeArmatureId,
+  rigSelection = null,
   addonsState,
   compact = false,
   onSelectObject,
@@ -80,8 +89,12 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   onUpdateObject,
   onDeleteObject,
   onSelectArmature,
+  onSelectBone,
   onToggleArmatureVisibility,
   onDeleteArmature,
+  onMoveArmatureToCollection,
+  onToggleArmatureCollection,
+  onToggleArmatureMultiCollection,
   onSetObjectParent,
   onMoveObjectToCollection,
   onToggleObjectCollection,
@@ -102,6 +115,16 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   const [newGroupName, setNewGroupName] = useState('');
   const [expandedObjControlsId, setExpandedObjControlsId] = useState<string | null>(null);
   const [expandedArmControlsId, setExpandedArmControlsId] = useState<string | null>(null);
+  const [collapsedArmIds, setCollapsedArmIds] = useState<Set<string>>(() => new Set());
+
+  const toggleArmCollapsed = (armId: string) => {
+    setCollapsedArmIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(armId)) next.delete(armId);
+      else next.add(armId);
+      return next;
+    });
+  };
 
   const collectionById = useMemo(
     () => new Map(collections.map((c) => [c.id, c])),
@@ -129,8 +152,13 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   );
 
   const ungroupedArmatures = useMemo(
-    () => armatures.filter((a) => !(a.groupId && groupById.has(a.groupId))),
-    [armatures, groupById]
+    () =>
+      armatures.filter(
+        (a) =>
+          !getArmatureCollectionIds(a).some((cid) => collectionById.has(cid)) &&
+          !(a.groupId && groupById.has(a.groupId))
+      ),
+    [armatures, collectionById, groupById]
   );
 
   const renderObjectRow = (
@@ -468,22 +496,61 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
     );
   };
 
-  const renderArmatureRow = (containerKey: string, arm: ArmatureData, depth: number, isChildOfHidden = false) => {
+  const renderArmatureRow = (
+    containerKey: string,
+    arm: ArmatureData,
+    depth: number,
+    isChildOfHidden = false,
+    candidateChildObjects: SceneObject[] = []
+  ) => {
     const isSel = activeArmatureId === arm.id;
     const showControls = expandedArmControlsId === arm.id;
+    const isMarkedMulti = Boolean(arm.allowMultiCollection);
+    const armColIds = getArmatureCollectionIds(arm).filter((cid) => collectionById.has(cid));
+    const isLinkedMultiple = armColIds.length > 1;
+    const isCollapsed = collapsedArmIds.has(arm.id);
+    const boneRows = buildBoneTreeRows(arm.bones);
+    const boneIdSet = new Set(arm.bones.map((b) => b.id));
+    const orphanArmObjects = candidateChildObjects.filter(
+      (o) => !o.parentBoneId || !boneIdSet.has(o.parentBoneId)
+    );
+    const hasExpandable = boneRows.length > 0 || orphanArmObjects.length > 0;
     const indentPx = Math.min(4, depth) * 14;
+
+    const rowSurfaceClass = isMarkedMulti
+      ? isSel
+        ? 'bg-cyan-500/20 border-cyan-300/75 ring-1 ring-sky-400/50'
+        : 'bg-cyan-950/65 border-cyan-400/45 hover:border-cyan-300/70'
+      : isSel
+        ? 'bg-sky-500/15 border-sky-400/50'
+        : 'bg-[#1e2532] border-white/10 hover:border-white/20';
+
     return (
       <div key={`${containerKey}:arm:${arm.id}`} className="space-y-1">
         <div
           className={`rounded-xl border flex items-center justify-between gap-1.5 transition-colors ${
             compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
-          } ${
-            isSel
-              ? 'bg-sky-500/15 border-sky-400/50'
-              : 'bg-[#1e2532] border-white/10 hover:border-white/20'
-          } ${isChildOfHidden ? 'opacity-60' : ''}`}
+          } ${rowSurfaceClass} ${isChildOfHidden ? 'opacity-60' : ''}`}
           style={{ marginLeft: indentPx }}
         >
+          {hasExpandable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleArmCollapsed(arm.id);
+              }}
+              aria-label={isCollapsed ? `Tampilkan child bone ${arm.name}` : `Sembunyikan child bone ${arm.name}`}
+              aria-expanded={!isCollapsed}
+              className="w-5 h-6 -ml-0.5 rounded flex items-center justify-center text-sky-300/80 hover:text-sky-100 hover:bg-white/5 shrink-0"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onSelectArmature?.(arm.id)}
@@ -501,75 +568,244 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
             <span className="inline-flex items-center rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-sky-400/35 bg-sky-500/15 text-sky-200">
               Bone ({arm.bones.length})
             </span>
+            {isLinkedMultiple && (
+              <span
+                title={`Tertaut di ${armColIds.length} folder collection`}
+                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-cyan-400/45 bg-cyan-500/20 text-cyan-200 font-mono-num"
+              >
+                {armColIds.length}F
+              </span>
+            )}
           </button>
+
+          {/* Identical 4-button action bar as regular SceneObject rows */}
           <div className="flex items-center gap-1 shrink-0">
-            {onAssignArmatureToGroup && (
-              <button
-                type="button"
-                onClick={() =>
-                  setExpandedArmControlsId((prev) => (prev === arm.id ? null : arm.id))
-                }
-                title="Atur Objek Group Armature"
-                aria-label={`Atur group ${arm.name}`}
-                aria-expanded={showControls}
-                className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
-                  showControls
-                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
-                    : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Boxes className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {onToggleArmatureVisibility && (
-              <button
-                type="button"
-                onClick={() => onToggleArmatureVisibility(arm.id)}
-                aria-label={arm.visible ? `Sembunyikan ${arm.name}` : `Tampilkan ${arm.name}`}
-                className="min-w-[28px] min-h-[28px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center"
-              >
-                {arm.visible ? (
-                  <Eye className="w-3.5 h-3.5" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-                )}
-              </button>
-            )}
-            {onDeleteArmature && (
-              <button
-                type="button"
-                onClick={() => onDeleteArmature(arm.id)}
-                aria-label={`Hapus ${arm.name}`}
-                title={`Hapus ${arm.name}`}
-                className="min-w-[28px] min-h-[28px] rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 flex items-center justify-center"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedArmControlsId((prev) => (prev === arm.id ? null : arm.id))
+              }
+              title="Atur Collection & Group"
+              aria-label={`Atur hierarki ${arm.name}`}
+              aria-expanded={showControls}
+              className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
+                showControls
+                  ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                  : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!onToggleArmatureMultiCollection}
+              onClick={() => onToggleArmatureMultiCollection?.(arm.id)}
+              aria-label={
+                isMarkedMulti
+                  ? `Matikan multi-collection untuk ${arm.name}`
+                  : `Mark ${arm.name} agar bisa dikoleksi ke banyak folder`
+              }
+              aria-pressed={isMarkedMulti}
+              title={
+                isMarkedMulti
+                  ? 'Opt-In aktif: armature bisa ditautkan ke banyak folder (checkbox)'
+                  : 'Mark Opt-In: izinkan armature ditautkan ke banyak folder'
+              }
+              className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors disabled:opacity-35 ${
+                isMarkedMulti
+                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                  : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!onToggleArmatureVisibility}
+              onClick={() => onToggleArmatureVisibility?.(arm.id)}
+              aria-label={arm.visible ? `Sembunyikan ${arm.name}` : `Tampilkan ${arm.name}`}
+              className="min-w-[28px] min-h-[28px] rounded-lg bg-[#181c24] text-slate-300 flex items-center justify-center disabled:opacity-35"
+            >
+              {arm.visible ? (
+                <Eye className="w-3.5 h-3.5" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!onDeleteArmature}
+              onClick={() => onDeleteArmature?.(arm.id)}
+              aria-label={`Hapus ${arm.name}`}
+              title={`Hapus ${arm.name}`}
+              className="min-w-[28px] min-h-[28px] rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 flex items-center justify-center disabled:opacity-35"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
-        {showControls && onAssignArmatureToGroup && (
+
+        {showControls && (
           <div
-            className="rounded-lg bg-[#141820] border border-white/10 p-2"
+            className="rounded-lg bg-[#141820] border border-white/10 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
             style={{ marginLeft: indentPx }}
           >
-            <label className="flex items-center gap-1.5 text-[10px] text-slate-400 min-w-0">
-              <span className="shrink-0 w-14 text-emerald-300">Group</span>
-              <select
-                value={arm.groupId && groupById.has(arm.groupId) ? arm.groupId : ''}
-                onChange={(e) =>
-                  onAssignArmatureToGroup(arm.id, e.target.value || undefined)
-                }
-                className="min-w-0 flex-1 h-7 px-1.5 rounded bg-[#0f131a] border border-emerald-500/30 text-[10px] text-slate-100"
-              >
-                <option value="">Tanpa Group</option>
-                {objectGroups.map((grp) => (
-                  <option key={grp.id} value={grp.id}>
-                    {grp.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 min-w-0">
+              <span className="shrink-0 w-12">Parent</span>
+              <span className="flex-1 truncate px-1.5 py-1 rounded bg-[#0f131a]/60 border border-white/5 text-slate-400">
+                Armature Root ({arm.bones.length} bone)
+              </span>
+            </div>
+            {onMoveArmatureToCollection && (
+              isMarkedMulti && onToggleArmatureCollection ? (
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-cyan-300 font-semibold">Collection (Multi-link)</span>
+                    <span className="text-slate-400 font-mono-num">
+                      {armColIds.length === 0 ? 'Scene Root' : `${armColIds.length} folder`}
+                    </span>
+                  </div>
+                  {collections.length === 0 ? (
+                    <div className="text-[10px] text-slate-500 italic">
+                      Belum ada folder collection.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {collections.map((col) => {
+                        const checked = armColIds.includes(col.id);
+                        return (
+                          <label
+                            key={col.id}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] cursor-pointer select-none transition-colors ${
+                              checked
+                                ? 'bg-cyan-500/20 border-cyan-400/55 text-cyan-100'
+                                : 'bg-[#0f131a] border-white/10 text-slate-300 hover:border-white/25'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => onToggleArmatureCollection(arm.id, col.id)}
+                              className="w-3 h-3 accent-cyan-400 rounded"
+                            />
+                            <span className="truncate max-w-[120px]">{col.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <label className="flex items-center gap-1.5 text-[10px] text-slate-400 min-w-0">
+                  <span className="shrink-0 w-14">Collection</span>
+                  <select
+                    value={armColIds[0] ?? ''}
+                    onChange={(e) =>
+                      onMoveArmatureToCollection(arm.id, e.target.value || undefined)
+                    }
+                    className="min-w-0 flex-1 h-7 px-1.5 rounded bg-[#0f131a] border border-white/10 text-[10px] text-slate-100"
+                  >
+                    <option value="">Scene Root</option>
+                    {collections.map((col) => (
+                      <option key={col.id} value={col.id}>
+                        {col.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )
+            )}
+            {onAssignArmatureToGroup && (
+              <label className="flex items-center gap-1.5 text-[10px] text-slate-400 min-w-0 sm:col-span-2">
+                <span className="shrink-0 w-14 text-emerald-300">Group</span>
+                <select
+                  value={arm.groupId && groupById.has(arm.groupId) ? arm.groupId : ''}
+                  onChange={(e) =>
+                    onAssignArmatureToGroup(arm.id, e.target.value || undefined)
+                  }
+                  className="min-w-0 flex-1 h-7 px-1.5 rounded bg-[#0f131a] border border-emerald-500/30 text-[10px] text-slate-100"
+                >
+                  <option value="">Tanpa Group</option>
+                  {objectGroups.map((grp) => (
+                    <option key={grp.id} value={grp.id}>
+                      {grp.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        {/* Child Bone Hierarchy inside the Armature */}
+        {!isCollapsed && (boneRows.length > 0 || orphanArmObjects.length > 0) && (
+          <div className="space-y-1">
+            {boneRows.map(({ bone, depth: bDepth }) => {
+              const isBoneActive =
+                rigSelection?.kind === 'bone' &&
+                rigSelection.armatureId === arm.id &&
+                rigSelection.boneId === bone.id;
+              const boneIndent = Math.min(5, depth + 1 + bDepth) * 14;
+              const boneAttachedObjs = candidateChildObjects.filter(
+                (o) => o.parentBoneId === bone.id
+              );
+              const boneAttachedRows = buildObjectTreeRows(boneAttachedObjs);
+
+              return (
+                <React.Fragment key={`${containerKey}:arm:${arm.id}:bone:${bone.id}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectBone) onSelectBone(arm.id, bone.id);
+                      else onSelectArmature?.(arm.id);
+                    }}
+                    className={`w-full text-left rounded-lg border flex items-center gap-1.5 transition-colors ${
+                      compact ? 'px-2 py-1' : 'px-2.5 py-1.5'
+                    } ${
+                      isBoneActive
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                        : 'bg-[#171c26] border-white/8 text-slate-200 hover:border-sky-400/40'
+                    } ${isChildOfHidden || !arm.visible ? 'opacity-55' : ''}`}
+                    style={{ marginLeft: boneIndent, width: `calc(100% - ${boneIndent}px)` }}
+                  >
+                    <span className="text-[11px] text-slate-500 shrink-0 leading-none select-none">
+                      └
+                    </span>
+                    <Bone
+                      className={`w-3 h-3 shrink-0 ${
+                        isBoneActive
+                          ? 'text-amber-300'
+                          : bone.side === 'left'
+                            ? 'text-sky-300'
+                            : bone.side === 'right'
+                              ? 'text-rose-300'
+                              : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="text-[11px] font-medium truncate flex-1">
+                      {bone.name}
+                    </span>
+                    {bone.parentId && (
+                      <span className="text-[9px] text-slate-500 shrink-0">
+                        child
+                      </span>
+                    )}
+                  </button>
+                  {boneAttachedRows.map(({ object, depth: oDepth, hasChildren }) =>
+                    renderObjectRow(
+                      containerKey,
+                      object,
+                      depth + 2 + bDepth + oDepth,
+                      hasChildren,
+                      isChildOfHidden || !arm.visible
+                    )
+                  )}
+                </React.Fragment>
+              );
+            })}
+            {buildObjectTreeRows(orphanArmObjects).map(({ object, depth: oDepth, hasChildren }) =>
+              renderObjectRow(containerKey, object, depth + 1 + oDepth, hasChildren, isChildOfHidden || !arm.visible)
+            )}
           </div>
         )}
       </div>
@@ -773,15 +1009,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                             const boneKids = memberObjs.filter(
                               (o) => o.parentArmatureId === arm.id && !o.parentId
                             );
-                            const boneKidRows = buildObjectTreeRows(boneKids);
-                            return (
-                              <React.Fragment key={`grp-arm:${group.id}:${arm.id}`}>
-                                {renderArmatureRow(group.id, arm, 1, grpHidden)}
-                                {boneKidRows.map(({ object, depth: kDepth, hasChildren }) =>
-                                  renderObjectRow(group.id, object, kDepth + 2, hasChildren, grpHidden || !arm.visible)
-                                )}
-                              </React.Fragment>
-                            );
+                            return renderArmatureRow(group.id, arm, 1, grpHidden, boneKids);
                           })}
                           {remainingRows.map(({ object, depth: objDepth, hasChildren }) =>
                             renderObjectRow(group.id, object, objDepth + 1, hasChildren, grpHidden)
@@ -798,7 +1026,13 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
 
         {collectionRows.map(({ collection, depth }) => {
           const members = objects.filter((o) => isObjectInCollection(o, collection.id));
-          const rows = buildObjectTreeRows(members);
+          const colArms = armatures.filter((a) => isArmatureInCollection(a, collection.id));
+          const colArmIds = new Set(colArms.map((a) => a.id));
+          const remainingColObjs = members.filter(
+            (o) => !o.parentArmatureId || !colArmIds.has(o.parentArmatureId) || Boolean(o.parentId)
+          );
+          const rows = buildObjectTreeRows(remainingColObjs);
+          const totalCount = members.length + colArms.length;
           const colHidden = !collection.visible;
           const validColParent = !wouldCreateCollectionCycle(
             collections,
@@ -835,7 +1069,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                   {collection.name}
                 </span>
                 <span className="text-[10px] text-slate-400 font-mono-num shrink-0">
-                  {members.length}
+                  {totalCount}
                 </span>
                 <button
                   type="button"
@@ -863,14 +1097,22 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
               </div>
               {!collection.collapsed && (
                 <div className="p-1.5 space-y-1">
-                  {rows.length === 0 ? (
+                  {totalCount === 0 ? (
                     <div className="text-[10px] text-slate-500 italic px-2 py-1">
-                      Folder kosong — tekan ikon cabang pada objek untuk memindahkan ke sini.
+                      Folder kosong — tekan ikon cabang pada objek atau bone untuk memindahkan ke sini.
                     </div>
                   ) : (
-                    rows.map(({ object, depth: objDepth, hasChildren }) =>
-                      renderObjectRow(collection.id, object, objDepth, hasChildren, colHidden)
-                    )
+                    <>
+                      {colArms.map((arm) => {
+                        const boneKids = members.filter(
+                          (o) => o.parentArmatureId === arm.id && !o.parentId
+                        );
+                        return renderArmatureRow(collection.id, arm, 0, colHidden, boneKids);
+                      })}
+                      {rows.map(({ object, depth: objDepth, hasChildren }) =>
+                        renderObjectRow(collection.id, object, objDepth, hasChildren, colHidden)
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -897,15 +1139,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                     const boneKids = ungroupedObjects.filter(
                       (o) => o.parentArmatureId === arm.id && !o.parentId
                     );
-                    const boneKidRows = buildObjectTreeRows(boneKids);
-                    return (
-                      <React.Fragment key={`root-arm:${arm.id}`}>
-                        {renderArmatureRow('root', arm, 0, false)}
-                        {boneKidRows.map(({ object, depth: kDepth, hasChildren }) =>
-                          renderObjectRow('root', object, kDepth + 1, hasChildren, !arm.visible)
-                        )}
-                      </React.Fragment>
-                    );
+                    return renderArmatureRow('root', arm, 0, false, boneKids);
                   })}
                   {buildObjectTreeRows(remainingRootObjs).map(({ object, depth, hasChildren }) =>
                     renderObjectRow('root', object, depth, hasChildren, false)

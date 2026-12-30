@@ -4,6 +4,7 @@ import {
   Bone,
   Box,
   Brush,
+  Check,
   ChevronDown,
   ChevronUp,
   Circle,
@@ -23,11 +24,13 @@ import {
   MoreHorizontal,
   Palette,
   Maximize2,
+  MinusCircle,
   MousePointer,
   Move,
   MoveHorizontal,
   PieChart,
   Plus,
+  PlusCircle,
   Puzzle,
   RotateCw,
   Route,
@@ -55,9 +58,11 @@ import {
   CursorSelectionSettings,
   CursorTrackingMode,
   EdgeGroup,
+  FaceGroup,
   LoopCutSettings,
   ObjectGroup,
   PieToolSettings,
+  RigSelection,
   SceneCollection,
   SceneObject,
   SelectionMode,
@@ -78,7 +83,7 @@ import {
   LoopToolsAction,
   LoopToolsSettings,
 } from '../engine/loopTools';
-import { CurveLoftOptions } from '../engine/curveEngine';
+import { BezierPenTool, CurveLoftOptions } from '../engine/curveEngine';
 import { HideVolumeMode } from '../engine/hideVolume';
 import {
   CurveBoundsConfig,
@@ -93,6 +98,7 @@ import { SequenceStepEdit } from './SequenceStepEdit';
 import { CollectionTreeView } from './CollectionTreeView';
 import { VertexGroupsPanel } from './VertexGroupsPanel';
 import { EdgeGroupsPanel } from './EdgeGroupsPanel';
+import { FaceGroupsPanel } from './FaceGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
@@ -187,6 +193,13 @@ interface BottomDockProps {
   onAssignSelectedEdgesToGroup?: (groupId: string) => void;
   onRemoveSelectedEdgesFromGroup?: (groupId: string) => void;
   onSelectEdgeGroupEdges?: (groupId: string) => void;
+  faceGroups?: FaceGroup[];
+  onCreateFaceGroup?: (name: string, color?: string) => void;
+  onUpdateFaceGroup?: (groupId: string, patch: Partial<FaceGroup>) => void;
+  onDeleteFaceGroup?: (groupId: string) => void;
+  onAssignSelectedFacesToGroup?: (groupId: string) => void;
+  onRemoveSelectedFacesFromGroup?: (groupId: string) => void;
+  onSelectFaceGroupFaces?: (groupId: string) => void;
   onRunUvUnwrap?: () => void;
   objects: SceneObject[];
   collections: SceneCollection[];
@@ -195,13 +208,18 @@ interface BottomDockProps {
   activeObjectId: string | undefined;
   selectedObjectIds?: string[];
   activeArmatureId?: string | null;
+  rigSelection?: RigSelection;
   addonsState: EditorAddonsState;
   onSelectObject: (id: string, options?: { multi?: boolean }) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObjectById: (id: string) => void;
   onSelectArmature?: (id: string) => void;
+  onSelectBone?: (armatureId: string, boneId: string) => void;
   onToggleArmatureVisibility?: (id: string) => void;
   onDeleteArmature?: (id: string) => void;
+  onMoveArmatureToCollection?: (armatureId: string, collectionId: string | undefined) => void;
+  onToggleArmatureCollection?: (armatureId: string, collectionId: string) => void;
+  onToggleArmatureMultiCollection?: (armatureId: string) => void;
   onSetObjectParent: (childId: string, parentId: string | undefined) => void;
   onMakeSelectedChildren?: () => void;
   onClearSelectedParent?: () => void;
@@ -280,6 +298,12 @@ interface BottomDockProps {
   onStartDrawCurve?: () => void;
   hideVolumeMode?: HideVolumeMode;
   onSetHideVolumeMode?: (mode: HideVolumeMode) => void;
+  curveEditActive?: boolean;
+  activeCurveType?: 'catmull' | 'bezier' | 'poly';
+  bezierPenTool?: BezierPenTool;
+  onChangeBezierPenTool?: (tool: BezierPenTool) => void;
+  onConvertActiveCurveToBezier?: () => void;
+  onExitCurveEdit?: () => void;
   children?: React.ReactNode;
 }
 
@@ -378,6 +402,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onAssignSelectedEdgesToGroup,
   onRemoveSelectedEdgesFromGroup,
   onSelectEdgeGroupEdges,
+  faceGroups = [],
+  onCreateFaceGroup,
+  onUpdateFaceGroup,
+  onDeleteFaceGroup,
+  onAssignSelectedFacesToGroup,
+  onRemoveSelectedFacesFromGroup,
+  onSelectFaceGroupFaces,
   onRunUvUnwrap,
   objects,
   collections,
@@ -386,13 +417,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   activeObjectId,
   selectedObjectIds = [],
   activeArmatureId,
+  rigSelection = null,
   addonsState,
   onSelectObject,
   onUpdateObject,
   onDeleteObjectById,
   onSelectArmature,
+  onSelectBone,
   onToggleArmatureVisibility,
   onDeleteArmature,
+  onMoveArmatureToCollection,
+  onToggleArmatureCollection,
+  onToggleArmatureMultiCollection,
   onSetObjectParent,
   onMakeSelectedChildren,
   onClearSelectedParent,
@@ -456,20 +492,29 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onStartDrawCurve,
   hideVolumeMode = 'off',
   onSetHideVolumeMode,
+  curveEditActive = false,
+  activeCurveType,
+  bezierPenTool = 'edit',
+  onChangeBezierPenTool,
+  onConvertActiveCurveToBezier,
+  onExitCurveEdit,
   children,
 }) => {
   const [limitedDissolveAngle, setLimitedDissolveAngle] = useState(5);
   const [limitedDissolveVerts, setLimitedDissolveVerts] = useState(true);
   const [limitedDissolveSeam, setLimitedDissolveSeam] = useState(false);
   const [limitedDissolveCrease, setLimitedDissolveCrease] = useState(false);
-  const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups'>('collections');
+  const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups' | 'faceGroups'>('collections');
   const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
   const canShowEdgeGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
+  const canShowFaceGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
   const effectiveCollectionSubTab =
     canShowVertexGroupSubTab && collectionSubTab === 'vertexGroups'
       ? 'vertexGroups'
       : canShowEdgeGroupSubTab && collectionSubTab === 'edgeGroups'
       ? 'edgeGroups'
+      : canShowFaceGroupSubTab && collectionSubTab === 'faceGroups'
+      ? 'faceGroups'
       : 'collections';
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef<boolean>(false);
@@ -2355,8 +2400,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {openToolSettings === 'vertex' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2 bg-[#1c212b] border-t border-amber-500/40">
           <div className="max-w-3xl mx-auto">
-            <Tabs<'collections' | 'vertexGroups' | 'edgeGroups'>
-              ariaLabel="Collection, Vertex Groups, dan Edge Groups"
+            <Tabs<'collections' | 'vertexGroups' | 'edgeGroups' | 'faceGroups'>
+              ariaLabel="Collection, Vertex Groups, Edge Groups, dan Face Groups"
               value={effectiveCollectionSubTab}
               onChange={(next) => setCollectionSubTab(next)}
               accent="amber"
@@ -2369,6 +2414,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   : []),
                 ...(canShowEdgeGroupSubTab
                   ? [{ id: 'edgeGroups' as const, label: 'Edge Groups', badge: edgeGroups.length > 0 ? edgeGroups.length : `${selectedEdgeCount}e`, icon: <Scissors className="w-3.5 h-3.5" /> }]
+                  : []),
+                ...(canShowFaceGroupSubTab
+                  ? [{ id: 'faceGroups' as const, label: 'Face Groups', badge: faceGroups.length > 0 ? faceGroups.length : `${selectedFaceCount}f`, icon: <Layers className="w-3.5 h-3.5" /> }]
                   : []),
               ]}
               rightSlot={
@@ -2394,6 +2442,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   selectedObjectIds={selectedObjectIds}
                   selectedGroupId={selectedGroupId}
                   activeArmatureId={activeArmatureId}
+                  rigSelection={rigSelection}
                   addonsState={addonsState}
                   compact
                   onSelectObject={onSelectObject}
@@ -2401,8 +2450,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onUpdateObject={onUpdateObject}
                   onDeleteObject={onDeleteObjectById}
                   onSelectArmature={onSelectArmature}
+                  onSelectBone={onSelectBone}
                   onToggleArmatureVisibility={onToggleArmatureVisibility}
                   onDeleteArmature={onDeleteArmature}
+                  onMoveArmatureToCollection={onMoveArmatureToCollection}
+                  onToggleArmatureCollection={onToggleArmatureCollection}
+                  onToggleArmatureMultiCollection={onToggleArmatureMultiCollection}
                   onSetObjectParent={onSetObjectParent}
                   onMoveObjectToCollection={onMoveObjectToCollection}
                   onToggleObjectCollection={onToggleObjectCollection}
@@ -2487,9 +2540,45 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         {Math.round(vertexDisplay.size * 100)}%
                       </span>
                     </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="w-24 shrink-0">Ukuran Curve</span>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2.0}
+                        step={0.05}
+                        value={vertexDisplay.curvePointSize ?? 1}
+                        onChange={(e) =>
+                          onUpdateVertexDisplay({ curvePointSize: parseFloat(e.target.value) })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-12 text-right font-mono-num">
+                        {Math.round((vertexDisplay.curvePointSize ?? 1) * 100)}%
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateVertexDisplay({
+                          curveConstantScreenSize:
+                            vertexDisplay.curveConstantScreenSize === false,
+                        })
+                      }
+                      className={`w-full min-h-[30px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors flex items-center justify-between ${
+                        vertexDisplay.curveConstantScreenSize !== false
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                          : 'bg-[#262b38] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <span>Handle &amp; Point Curve Tetap Zoom</span>
+                      <span>
+                        {vertexDisplay.curveConstantScreenSize !== false ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
                   </div>
                 </div>
-              ) : (
+              ) : effectiveCollectionSubTab === 'edgeGroups' ? (
                 <EdgeGroupsPanel
                   edgeGroups={edgeGroups}
                   selectedEdgeCount={selectedEdgeCount}
@@ -2500,6 +2589,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onRemoveSelectedEdges={(groupId) => onRemoveSelectedEdgesFromGroup?.(groupId)}
                   onSelectGroupEdges={(groupId) => onSelectEdgeGroupEdges?.(groupId)}
                   onRunUvUnwrap={() => onRunUvUnwrap?.()}
+                />
+              ) : (
+                <FaceGroupsPanel
+                  faceGroups={faceGroups}
+                  selectedFaceCount={selectedFaceCount}
+                  onCreateFaceGroup={(name, color) => onCreateFaceGroup?.(name, color)}
+                  onUpdateFaceGroup={(groupId, patch) => onUpdateFaceGroup?.(groupId, patch)}
+                  onDeleteFaceGroup={(groupId) => onDeleteFaceGroup?.(groupId)}
+                  onAssignSelectedFaces={(groupId) => onAssignSelectedFacesToGroup?.(groupId)}
+                  onRemoveSelectedFaces={(groupId) => onRemoveSelectedFacesFromGroup?.(groupId)}
+                  onSelectGroupFaces={(groupId) => onSelectFaceGroupFaces?.(groupId)}
                 />
               )}
             </Tabs>
@@ -2515,6 +2615,98 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Primary Thumb-Friendly Tool Bar */}
       <div className="w-full bg-[#161920] px-2 pb-0.5 pt-0.5 border-t border-white/10">
         <div className="flex items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
+          {curveEditActive ? (
+            <>
+              {activeCurveType === 'bezier' ? (
+                (
+                  [
+                    {
+                      id: 'edit' as BezierPenTool,
+                      label: 'Edit',
+                      hint: 'Geser titik & handle Bezier',
+                      icon: <MousePointer className="w-4 h-4" />,
+                      activeCls: 'bg-sky-400 text-slate-950 font-semibold',
+                    },
+                    {
+                      id: 'add' as BezierPenTool,
+                      label: 'Add Point',
+                      hint: 'Ketuk garis curve untuk tambah titik',
+                      icon: <PlusCircle className="w-4 h-4" />,
+                      activeCls: 'bg-emerald-400 text-slate-950 font-semibold',
+                    },
+                    {
+                      id: 'delete' as BezierPenTool,
+                      label: 'Delete Point',
+                      hint: 'Ketuk titik untuk hapus',
+                      icon: <MinusCircle className="w-4 h-4" />,
+                      activeCls: 'bg-rose-400 text-slate-950 font-semibold',
+                    },
+                    {
+                      id: 'convert' as BezierPenTool,
+                      label: 'Convert',
+                      hint: 'Ketuk titik: sudut ↔ halus · Seret titik/handle: bentuk lengkung / patahkan',
+                      icon: <Spline className="w-4 h-4" />,
+                      activeCls: 'bg-amber-400 text-slate-950 font-semibold',
+                    },
+                  ]
+                ).map((tool) => {
+                  const isActive = bezierPenTool === tool.id;
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      title={tool.hint}
+                      aria-pressed={isActive}
+                      onClick={() => onChangeBezierPenTool?.(tool.id)}
+                      className={`select-none min-w-[58px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                        isActive
+                          ? tool.activeCls
+                          : 'bg-[#222630] text-slate-200 hover:bg-[#2a2f3b]'
+                      }`}
+                    >
+                      {tool.icon}
+                      <span className="text-[10px] leading-tight whitespace-nowrap">
+                        {tool.label}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <>
+                  {onConvertActiveCurveToBezier && (
+                    <button
+                      type="button"
+                      onClick={onConvertActiveCurveToBezier}
+                      title="Ubah tipe curve ke Bezier untuk menampilkan handle & Pen Tool"
+                      className="select-none min-h-[48px] px-3.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                    >
+                      <Spline className="w-4 h-4" />
+                      <span>Ubah ke Bezier</span>
+                    </button>
+                  )}
+                  <span className="text-[11px] text-slate-400 px-1.5 whitespace-nowrap">
+                    Ubah ke Bezier untuk Pen Tool
+                  </span>
+                </>
+              )}
+
+              {onExitCurveEdit && (
+                <>
+                  <div className="w-px h-8 bg-white/15 shrink-0 mx-0.5" />
+                  <button
+                    type="button"
+                    onClick={onExitCurveEdit}
+                    className="select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-[#2a2f3b] text-emerald-300 flex flex-col items-center justify-center gap-0.5 shrink-0"
+                    title="Selesai edit curve"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span className="text-[10px] leading-tight">Selesai</span>
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+          <>
           {/* Transform Tools (including edit-mode-only Extrude gizmo & Smear brush) */}
           {(
             [
@@ -2839,8 +3031,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             </>
           )}
+          </>
+          )}
 
-          <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
+          <div className="w-px h-8 bg-white/15 shrink-0 mx-0.5" />
           <button
             type="button"
             title="Lainnya: Flip / Mirror & Duplicate"

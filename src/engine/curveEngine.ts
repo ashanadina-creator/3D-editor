@@ -369,7 +369,7 @@ function catmullRom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 {
   ];
 }
 
-function cubicBezier(p0: Vec3, c1: Vec3, c2: Vec3, p3: Vec3, t: number): Vec3 {
+export function cubicBezier(p0: Vec3, c1: Vec3, c2: Vec3, p3: Vec3, t: number): Vec3 {
   const u = 1 - t;
   const u2 = u * u;
   const u3 = u2 * u;
@@ -381,6 +381,8 @@ function cubicBezier(p0: Vec3, c1: Vec3, c2: Vec3, p3: Vec3, t: number): Vec3 {
     u3 * p0[2] + 3 * u2 * t * c1[2] + 3 * u * t2 * c2[2] + t3 * p3[2],
   ];
 }
+
+export type BezierPenTool = 'edit' | 'add' | 'delete' | 'convert';
 
 export function getAutoBezierHandles(
   points: CurvePoint[],
@@ -399,6 +401,271 @@ export function getAutoBezierHandles(
     handleIn: curr.handleIn ? ([...curr.handleIn] as Vec3) : autoIn,
     handleOut: curr.handleOut ? ([...curr.handleOut] as Vec3) : autoOut,
   };
+}
+
+function computeFreshAutoHandles(
+  points: CurvePoint[],
+  index: number,
+  cyclic: boolean
+): { handleIn: Vec3; handleOut: Vec3 } {
+  const n = points.length;
+  const prev = cyclic ? points[(index - 1 + n) % n] : points[Math.max(0, index - 1)];
+  const next = cyclic ? points[(index + 1) % n] : points[Math.min(n - 1, index + 1)];
+  const dir = vSub(next.pos, prev.pos);
+  const len = vLen(dir);
+  if (len < 1e-5) {
+    return { handleIn: [-0.2, 0, 0], handleOut: [0.2, 0, 0] };
+  }
+  const scale = 0.25;
+  return {
+    handleIn: vScale(dir, -scale),
+    handleOut: vScale(dir, scale),
+  };
+}
+
+/** Ensures a curve is of type 'bezier' with explicit handleIn/handleOut offsets on every anchor point. */
+export function ensureExplicitBezierCurve(curve: CurveData): CurveData {
+  const n = curve.points.length;
+  const cyclic = Boolean(curve.cyclic && n >= 3);
+  const nextPoints: CurvePoint[] = curve.points.map((pt, idx) => {
+    const h = getAutoBezierHandles(curve.points, idx, cyclic);
+    return {
+      ...pt,
+      handleIn: pt.handleIn ? ([...pt.handleIn] as Vec3) : h.handleIn,
+      handleOut: pt.handleOut ? ([...pt.handleOut] as Vec3) : h.handleOut,
+    };
+  });
+  return {
+    ...curve,
+    type: 'bezier',
+    points: nextPoints,
+  };
+}
+
+/** Exact de Casteljau subdivision of a cubic Bezier segment at parameter t in (0, 1). */
+export function splitCubicBezier(
+  p0: Vec3,
+  c1: Vec3,
+  c2: Vec3,
+  p3: Vec3,
+  t: number
+): {
+  leftC1: Vec3;
+  leftC2: Vec3;
+  mid: Vec3;
+  rightC1: Vec3;
+  rightC2: Vec3;
+} {
+  const u = Math.max(0.01, Math.min(0.99, t));
+  const p01 = vLerp(p0, c1, u);
+  const p12 = vLerp(c1, c2, u);
+  const p23 = vLerp(c2, p3, u);
+  const p012 = vLerp(p01, p12, u);
+  const p123 = vLerp(p12, p23, u);
+  const mid = vLerp(p012, p123, u);
+  return {
+    leftC1: p01,
+    leftC2: p012,
+    mid,
+    rightC1: p123,
+    rightC2: p23,
+  };
+}
+
+/**
+ * Inserts a new anchor point on segment `segmentIndex` at parameter `t` in (0, 1).
+ * For Bezier curves, uses exact de Casteljau splitting so the curve shape stays identical.
+ */
+export function insertCurvePointAtSegment(
+  curve: CurveData,
+  segmentIndex: number,
+  t: number
+): { curve: CurveData; newPointId: string } {
+  const pts = curve.points;
+  const n = pts.length;
+  if (n < 2) {
+    return { curve, newPointId: '' };
+  }
+  const cyclic = Boolean(curve.cyclic && n >= 3);
+  const maxSeg = cyclic ? n - 1 : n - 2;
+  const seg = Math.max(0, Math.min(maxSeg, segmentIndex));
+  const i1 = seg;
+  const i2 = (seg + 1) % n;
+  const u = Math.max(0.02, Math.min(0.98, t));
+  const newPointId = makeCurvePointId();
+
+  if (curve.type === 'bezier') {
+    const explicit = ensureExplicitBezierCurve(curve);
+    const p1 = explicit.points[i1];
+    const p2 = explicit.points[i2];
+    const c1 = vAdd(p1.pos, p1.handleOut!);
+    const c2 = vAdd(p2.pos, p2.handleIn!);
+    const split = splitCubicBezier(p1.pos, c1, c2, p2.pos, u);
+
+    const updatedP1: CurvePoint = {
+      ...p1,
+      handleOut: vSub(split.leftC1, p1.pos),
+    };
+    const updatedP2: CurvePoint = {
+      ...p2,
+      handleIn: vSub(split.rightC2, p2.pos),
+    };
+    const newPt: CurvePoint = {
+      id: newPointId,
+      pos: split.mid,
+      handleIn: vSub(split.leftC2, split.mid),
+      handleOut: vSub(split.rightC1, split.mid),
+      handleBroken: false,
+      radius: (p1.radius ?? 1) + ((p2.radius ?? 1) - (p1.radius ?? 1)) * u,
+      tilt: (p1.tilt ?? 0) + ((p2.tilt ?? 0) - (p1.tilt ?? 0)) * u,
+      normal:
+        p1.normal && p2.normal
+          ? vNorm(vLerp(p1.normal, p2.normal, u))
+          : p1.normal ?? p2.normal,
+    };
+
+    const nextPoints = explicit.points.map((pt, idx) =>
+      idx === i1 ? updatedP1 : idx === i2 ? updatedP2 : pt
+    );
+    nextPoints.splice(seg + 1, 0, newPt);
+    return {
+      curve: { ...explicit, points: nextPoints },
+      newPointId,
+    };
+  }
+
+  const p1 = pts[i1];
+  const p2 = pts[i2];
+  const midPos = vLerp(p1.pos, p2.pos, u);
+  const newPt: CurvePoint = {
+    id: newPointId,
+    pos: midPos,
+    radius: (p1.radius ?? 1) + ((p2.radius ?? 1) - (p1.radius ?? 1)) * u,
+    tilt: (p1.tilt ?? 0) + ((p2.tilt ?? 0) - (p1.tilt ?? 0)) * u,
+    normal:
+      p1.normal && p2.normal
+        ? vNorm(vLerp(p1.normal, p2.normal, u))
+        : p1.normal ?? p2.normal,
+  };
+  const nextPoints = [...pts];
+  nextPoints.splice(seg + 1, 0, newPt);
+  return {
+    curve: { ...curve, points: nextPoints },
+    newPointId,
+  };
+}
+
+/** Deletes an anchor point by ID while ensuring at least 2 points remain. */
+export function deleteCurvePointById(
+  curve: CurveData,
+  pointId: string
+): CurveData | null {
+  if (curve.points.length <= 2) return null;
+  const idx = curve.points.findIndex((p) => p.id === pointId);
+  if (idx < 0) return null;
+  const nextPoints = curve.points.filter((p) => p.id !== pointId);
+  return {
+    ...curve,
+    points: nextPoints,
+    cyclic: curve.cyclic && nextPoints.length >= 3,
+  };
+}
+
+/**
+ * Photoshop Convert Point toggle:
+ * - If the anchor point currently has Bezier handles, collapses them into a sharp corner.
+ * - If the anchor point is a sharp corner (zero handles), pulls out smooth auto handles.
+ */
+export function convertCurvePoint(curve: CurveData, pointId: string): CurveData {
+  const base = curve.type === 'bezier' ? ensureExplicitBezierCurve(curve) : curve;
+  const idx = base.points.findIndex((p) => p.id === pointId);
+  if (idx < 0) return base;
+  const pt = base.points[idx];
+  const cyclic = Boolean(base.cyclic && base.points.length >= 3);
+  const hIn = pt.handleIn ?? [0, 0, 0];
+  const hOut = pt.handleOut ?? [0, 0, 0];
+  const hasHandles = vLen(hIn) > 1e-4 || vLen(hOut) > 1e-4;
+
+  const nextPt: CurvePoint = hasHandles
+    ? {
+        ...pt,
+        handleIn: [0, 0, 0],
+        handleOut: [0, 0, 0],
+        handleBroken: true,
+      }
+    : {
+        ...pt,
+        ...computeFreshAutoHandles(base.points, idx, cyclic),
+        handleBroken: false,
+      };
+
+  const nextPoints = base.points.map((p, i) => (i === idx ? nextPt : p));
+  return { ...base, points: nextPoints };
+}
+
+/** Pulls out symmetrical smooth Bezier handles when dragging directly on a point with Convert Point tool. */
+export function convertCurvePointWithHandles(
+  curve: CurveData,
+  pointId: string,
+  handleOutOffset: Vec3
+): CurveData {
+  const base = curve.type === 'bezier' ? ensureExplicitBezierCurve(curve) : curve;
+  const idx = base.points.findIndex((p) => p.id === pointId);
+  if (idx < 0) return base;
+  const nextPoints = base.points.map((p, i) =>
+    i === idx
+      ? {
+          ...p,
+          handleOut: [...handleOutOffset] as Vec3,
+          handleIn: [-handleOutOffset[0], -handleOutOffset[1], -handleOutOffset[2]] as Vec3,
+          handleBroken: false,
+        }
+      : p
+  );
+  return { ...base, points: nextPoints };
+}
+
+/**
+ * Moves either `handleIn` or `handleOut` of a Bezier anchor point.
+ * When `breakTangent` is false and the anchor is smooth (`!handleBroken`), keeps the
+ * opposite handle aligned in the opposite direction while preserving its length.
+ */
+export function moveBezierHandle(
+  curve: CurveData,
+  pointId: string,
+  which: 'in' | 'out',
+  localHandleWorldPos: Vec3,
+  breakTangent = false
+): CurveData {
+  const base = curve.type === 'bezier' ? ensureExplicitBezierCurve(curve) : curve;
+  const idx = base.points.findIndex((p) => p.id === pointId);
+  if (idx < 0) return base;
+  const pt = base.points[idx];
+  const offset = vSub(localHandleWorldPos, pt.pos);
+  const offsetLen = vLen(offset);
+
+  const oppKey: 'in' | 'out' = which === 'in' ? 'out' : 'in';
+  const curOpp: Vec3 =
+    oppKey === 'in' ? ([...(pt.handleIn ?? [0, 0, 0])] as Vec3) : ([...(pt.handleOut ?? [0, 0, 0])] as Vec3);
+  const shouldMirror = !breakTangent && !pt.handleBroken;
+
+  let nextOpp: Vec3 = curOpp;
+  if (shouldMirror && offsetLen > 1e-5) {
+    const oppLen = vLen(curOpp);
+    const dir = vScale(offset, -1 / offsetLen);
+    nextOpp = vScale(dir, oppLen > 1e-5 ? oppLen : offsetLen);
+  }
+
+  const nextPt: CurvePoint = {
+    ...pt,
+    ...(which === 'in'
+      ? { handleIn: offset, handleOut: nextOpp }
+      : { handleOut: offset, handleIn: nextOpp }),
+    ...(breakTangent ? { handleBroken: true } : {}),
+  };
+
+  const nextPoints = base.points.map((p, i) => (i === idx ? nextPt : p));
+  return { ...base, points: nextPoints };
 }
 
 export function sampleCurve(curve: CurveData): CurveSample[] {

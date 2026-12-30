@@ -18,6 +18,7 @@ export interface CurveToolSettings {
   profile: CurveProfileType;
   depth: number;
   extrude?: number;
+  resolution?: number;
   cyclic: boolean;
 }
 
@@ -227,6 +228,23 @@ export const ViewportCurveBar: React.FC<ViewportCurveBarProps> = ({
               </span>
             </label>
           )}
+          <div className="h-4 w-px bg-white/15 shrink-0" />
+          <label className="flex items-center gap-1.5 flex-1 min-w-[108px] text-[10px] font-semibold text-slate-300">
+            <span className="text-slate-400 shrink-0">Res</span>
+            <input
+              type="range"
+              min={2}
+              max={32}
+              step={1}
+              value={settings.resolution ?? 10}
+              onChange={(e) => onUpdateSettings({ resolution: Math.round(Number(e.target.value)) })}
+              aria-label="Resolusi curve"
+              className="touch-slider flex-1 min-w-[46px]"
+            />
+            <span className="w-5 text-right font-mono text-[10px] text-sky-200 shrink-0">
+              {settings.resolution ?? 10}
+            </span>
+          </label>
         </div>
       )}
     </div>

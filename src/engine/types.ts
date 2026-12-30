@@ -80,6 +80,10 @@ export interface SmearSettings {
 export interface VertexDisplaySettings {
   size: number;
   constantScreenSize: boolean;
+  /** Keep curve control points & Bezier handles the same screen size when zooming. */
+  curveConstantScreenSize?: boolean;
+  /** Size multiplier for curve control points & Bezier handles (default 1). */
+  curvePointSize?: number;
 }
 
 export type ProportionalFalloff =
@@ -242,6 +246,8 @@ export interface CurvePoint {
   handleIn?: Vec3;
   /** Optional Bezier outgoing handle offset relative to pos. */
   handleOut?: Vec3;
+  /** When true, handleIn and handleOut move independently (cusp/corner anchor like Photoshop). */
+  handleBroken?: boolean;
   /** Per-point cross-section radius multiplier (default 1). */
   radius?: number;
   /** Per-point twist/tilt angle in radians (default 0). */
@@ -415,6 +421,12 @@ export interface ArmatureData {
   activeAnimationId: string | null;
   /** Optional single ObjectGroup ID (an armature can belong to at most one group). */
   groupId?: string;
+  /** Optional primary SceneCollection folder ID organizing this armature (kept in sync with collectionIds[0]). */
+  collectionId?: string;
+  /** Optional list of SceneCollection folder IDs when linked to multiple collections. */
+  collectionIds?: string[];
+  /** Opt-in mark: allows this armature to be linked into multiple collections via checkboxes. */
+  allowMultiCollection?: boolean;
 }
 
 export type RigSelection =
@@ -674,6 +686,17 @@ export interface EdgeGroup {
   locked?: boolean;
 }
 
+export interface FaceGroup {
+  id: string;
+  name: string;
+  faceIds: number[];
+  /** Highlight member faces in the 3D viewport even when not selected. */
+  highlight: boolean;
+  /** Optional custom highlight hex color. */
+  color?: string;
+  locked?: boolean;
+}
+
 export type TextureProjection = 'uv' | 'generated' | 'object' | 'normal' | 'spherical' | 'planar' | 'cubic';
 export type MappingVectorType = 'point' | 'texture' | 'vector';
 export type MixBlendMode = 'mix' | 'multiply' | 'add' | 'overlay' | 'subtract' | 'screen';
@@ -839,9 +862,13 @@ export type GeometryNodeType =
   | 'groupInput'
   | 'geoValue'
   | 'geometryInput'
+  | 'selectFaceGroup'
   | 'curveLine'
   | 'curveBend'
   | 'curveDisplace'
+  | 'curveSurfacePath'
+  | 'curveSpawnFromPoints'
+  | 'shrinkwrapCurve'
   | 'repeatSplit'
   | 'radialScatter'
   | 'distributeOnMesh'
@@ -959,6 +986,26 @@ export interface GeometryNode {
   lockPivotOrigin?: boolean;
   /** Optional Image Data-Block ID used as interactive preview inside setPivot node UI. */
   imageBlockId?: string;
+  /** Target Face Group ID for selectFaceGroup node. */
+  faceGroupId?: string;
+  /** Optional Face Group name fallback for selectFaceGroup node. */
+  faceGroupName?: string;
+  /** Direction vector (e.g. gravity [0, -1, 0]) for curveSpawnFromPoints. */
+  direction?: [number, number, number];
+  /** Offset distance above surface for curveSurfacePath / shrinkwrapCurve. */
+  surfaceOffset?: number;
+  /** Curve cross-section profile for curveToMesh when sweeping CurveData[]. */
+  curveProfile?: CurveProfileType;
+  /** Profile thickness/radius for curveToMesh when sweeping CurveData[]. */
+  curveDepth?: number;
+  /** Profile width/extrude for curveToMesh when sweeping CurveData[]. */
+  curveExtrude?: number;
+  /** Tip taper ratio (0.02..1) for curveToMesh when sweeping CurveData[]. */
+  curveTaper?: number;
+  /** Root taper ratio (0.02..1) for curveToMesh when sweeping CurveData[]. */
+  curveTaperStart?: number;
+  /** Resolution per Bezier span for curveToMesh when sweeping CurveData[]. */
+  curveResolution?: number;
   /** Shared UI cascade stack identifier (matches MaterialNode.stackId). */
   stackId?: string;
   /** Shared UI linked-duplicate group identifier (matches MaterialNode.linkGroupId). */
@@ -1064,6 +1111,7 @@ export interface SceneObject {
   textureDataUrl?: string;
   vertexGroups?: VertexGroup[];
   edgeGroups?: EdgeGroup[];
+  faceGroups?: FaceGroup[];
   /** Optional folders organizing this object's Vertex Groups (separate cases such as Modeling vs Rigging). */
   vertexGroupCollections?: VertexGroupCollection[];
   /** Active VertexGroupCollection ID used as the sole basis for editing, locking, and visibility (undefined = Root). */

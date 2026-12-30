@@ -9,6 +9,7 @@ import {
   SceneObject,
 } from '../engine/types';
 import {
+  createAnimeHairGeometryNodeGraph,
   createBlankGeometryNodeGraph,
   createChildGraphForParentedNode,
   createDefaultGeometryNode,
@@ -147,11 +148,13 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   const stats = useMemo(() => {
     if (!nodes.length) return null;
     try {
-      return evaluateGeometryNodeGraph(nodes, links, object?.mesh).stats;
+      return evaluateGeometryNodeGraph(nodes, links, object?.mesh, {
+        faceGroups: object?.faceGroups,
+      }).stats;
     } catch {
       return null;
     }
-  }, [nodes, links, object?.mesh]);
+  }, [nodes, links, object?.mesh, object?.faceGroups]);
 
   const commit = (
     nextNodes: GeometryNode[],
@@ -199,6 +202,20 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     });
     commit(graph.nodes, graph.links, {
       toastMessage: `Geometry Nodes "${preset.label}" dimuat`,
+    });
+  };
+
+  const applyAnimeHairPreset = () => {
+    const defaultGroup = object?.faceGroups?.find((g) => g.faceIds.length > 0);
+    const graph = createAnimeHairGeometryNodeGraph({
+      seed: Math.floor(Math.random() * 9000) + 100,
+      faceGroupId: defaultGroup?.id ?? '',
+      faceGroupName: defaultGroup?.name ?? '',
+      strandCount: 9,
+      strandLength: 0.95,
+    });
+    commit(graph.nodes, graph.links, {
+      toastMessage: 'Preset "Prosedural Anime Hair" dimuat',
     });
   };
 
@@ -496,6 +513,191 @@ export const GeometryNodeEditor: React.FC<Props> = ({
           </div>
         );
 
+      case 'selectFaceGroup': {
+        const fgs = object?.faceGroups ?? [];
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={node.faceGroupId ?? ''}
+              onChange={(e) => {
+                const picked = fgs.find((g) => g.id === e.target.value);
+                setNode(node, {
+                  faceGroupId: picked?.id ?? '',
+                  faceGroupName: picked?.name ?? '',
+                });
+              }}
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="">Semua Face (Auto)</option>
+              {fgs.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.faceIds.length} face)
+                </option>
+              ))}
+            </select>
+            {fgs.length === 0 && (
+              <div className="text-[9px] leading-tight text-slate-400">
+                Belum ada Face Group di objek ini. Sementara memakai seluruh permukaan.
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case 'curveSurfacePath':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={9999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.round(v) })}
+              formatValue={(v) => `#${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.segments`}
+              label="Points"
+              value={readNodeField(node, 'segments', 5)}
+              min={2}
+              max={12}
+              step={1}
+              onChangeLive={(v) => setNode(node, { segments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.reach`}
+              label="Span"
+              value={readNodeField(node, 'reach', 0.85)}
+              min={0.2}
+              max={1.0}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { reach: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.jitter`}
+              label="Curve Bow"
+              value={readNodeField(node, 'jitter', 0.3)}
+              min={0}
+              max={1.0}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { jitter: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.surfaceOffset`}
+              label="Offset"
+              value={readNodeField(node, 'surfaceOffset', 0.015)}
+              min={0}
+              max={0.2}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { surfaceOffset: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'curveSpawnFromPoints': {
+        const dir = node.direction ?? [0, -1, 0];
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.height`}
+              label="Length"
+              value={readNodeField(node, 'height', 0.95)}
+              min={0.1}
+              max={4.0}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { height: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.segments`}
+              label="Points"
+              value={readNodeField(node, 'segments', 6)}
+              min={2}
+              max={16}
+              step={1}
+              onChangeLive={(v) => setNode(node, { segments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+              <AnimatableSlider
+                key={`dir-${axis}`}
+                id={`${anim}.dir${axis}`}
+                label={`Dir ${axis}`}
+                value={dir[idx]}
+                min={-1}
+                max={1}
+                step={0.05}
+                onChangeLive={(v) => {
+                  const next: [number, number, number] = [...dir];
+                  next[idx] = v;
+                  setNode(node, { direction: next });
+                }}
+                labelWidthClass="w-16"
+                valueWidthClass="w-10"
+              />
+            ))}
+            <AnimatableSlider
+              id={`${anim}.jitter`}
+              label="Random"
+              value={readNodeField(node, 'jitter', 0.25)}
+              min={0}
+              max={1.0}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { jitter: v })}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={9999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.round(v) })}
+              formatValue={(v) => `#${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+      }
+
+      case 'shrinkwrapCurve':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.surfaceOffset`}
+              label="Offset"
+              value={readNodeField(node, 'surfaceOffset', 0.02)}
+              min={0}
+              max={0.25}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { surfaceOffset: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
       case 'rootButtress':
         return (
           <div className="space-y-1.5">
@@ -679,12 +881,74 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       case 'curveToMesh':
         return (
           <div className="space-y-1.5">
+            <select
+              value={node.curveProfile ?? 'flat'}
+              onChange={(e) =>
+                setNode(node, {
+                  curveProfile: e.target.value as GeometryNode['curveProfile'],
+                })
+              }
+              className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-2 text-[9px] text-slate-100"
+            >
+              <option value="flat">Profil: Flat (Hair Lock)</option>
+              <option value="ribbon">Profil: Ribbon</option>
+              <option value="plane">Profil: Plane</option>
+              <option value="round">Profil: Round (Tube)</option>
+              <option value="square">Profil: Square</option>
+            </select>
+            <AnimatableSlider
+              id={`${anim}.curveExtrude`}
+              label="Width"
+              value={readNodeField(node, 'curveExtrude', 0.07)}
+              min={0}
+              max={0.4}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { curveExtrude: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.curveDepth`}
+              label="Depth"
+              value={readNodeField(node, 'curveDepth', 0.025)}
+              min={0.005}
+              max={0.2}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { curveDepth: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.curveTaper`}
+              label="Tip Taper"
+              value={readNodeField(node, 'curveTaper', 0.08)}
+              min={0.02}
+              max={1}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { curveTaper: v })}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.curveResolution`}
+              label="Resolusi"
+              value={readNodeField(node, 'curveResolution', 8)}
+              min={2}
+              max={24}
+              step={1}
+              onChangeLive={(v) => setNode(node, { curveResolution: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
             <AnimatableSlider
               id={`${anim}.radialSegments`}
               label="Sides"
               value={readNodeField(node, 'radialSegments', 7)}
-              min={5}
-              max={10}
+              min={4}
+              max={12}
               step={1}
               onChangeLive={(v) => setNode(node, { radialSegments: Math.round(v) })}
               formatValue={(v) => `${Math.round(v)}`}
@@ -1681,6 +1945,15 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             <button
               type="button"
               disabled={!object}
+              onClick={applyAnimeHairPreset}
+              className="min-h-[34px] rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-100 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
+            >
+              <span className="w-2 h-2 rounded-full bg-cyan-300 shrink-0" />
+              <span className="truncate flex-1 text-left">Anime Hair</span>
+            </button>
+            <button
+              type="button"
+              disabled={!object}
               onClick={applyBlankGraph}
               className="min-h-[34px] rounded-md bg-[#181f28] hover:bg-[#252f40] border border-white/10 text-slate-400 text-[10px] font-semibold disabled:opacity-40"
             >
@@ -1729,6 +2002,13 @@ export const GeometryNodeEditor: React.FC<Props> = ({
                 Muat Tree Oak (Nodes)
               </button>
             )}
+            <button
+              type="button"
+              onClick={applyAnimeHairPreset}
+              className="min-h-[38px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+            >
+              Anime Hair (Nodes)
+            </button>
             <button
               type="button"
               onClick={applyBlankGraph}

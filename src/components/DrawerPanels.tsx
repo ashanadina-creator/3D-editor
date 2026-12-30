@@ -165,6 +165,10 @@ interface DrawerPanelsProps {
   onAssignObjectToGroup?: (objectId: string, groupId: string | undefined) => void;
   onAssignArmatureToGroup?: (armatureId: string, groupId: string | undefined) => void;
   onToggleArmatureVisibility?: (armatureId: string) => void;
+  onMoveArmatureToCollection?: (armatureId: string, collectionId: string | undefined) => void;
+  onToggleArmatureCollection?: (armatureId: string, collectionId: string) => void;
+  onToggleArmatureMultiCollection?: (armatureId: string) => void;
+  onSelectBone?: (armatureId: string, boneId: string) => void;
   vertexDisplay: VertexDisplaySettings;
   onUpdateVertexDisplay: (patch: Partial<VertexDisplaySettings>) => void;
   armatures: ArmatureData[];
@@ -342,6 +346,10 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onAssignObjectToGroup,
   onAssignArmatureToGroup,
   onToggleArmatureVisibility,
+  onMoveArmatureToCollection,
+  onToggleArmatureCollection,
+  onToggleArmatureMultiCollection,
+  onSelectBone,
   vertexDisplay,
   onUpdateVertexDisplay,
   armatures,
@@ -2129,14 +2137,19 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             selectedObjectIds={selectedObjectIds}
             selectedGroupId={selectedGroupId}
             activeArmatureId={activeArmatureId}
+            rigSelection={rigSelection}
             addonsState={addonsState}
             onSelectObject={onSelectObject}
             onSelectGroup={onSelectGroup}
             onUpdateObject={onUpdateObject}
             onDeleteObject={onDeleteObject}
             onSelectArmature={onSelectArmature}
+            onSelectBone={onSelectBone}
             onToggleArmatureVisibility={onToggleArmatureVisibility}
             onDeleteArmature={onDeleteArmature}
+            onMoveArmatureToCollection={onMoveArmatureToCollection}
+            onToggleArmatureCollection={onToggleArmatureCollection}
+            onToggleArmatureMultiCollection={onToggleArmatureMultiCollection}
             onSetObjectParent={onSetObjectParent}
             onMoveObjectToCollection={onMoveObjectToCollection}
             onToggleObjectCollection={onToggleObjectCollection}
@@ -2325,10 +2338,10 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-100">
-                  Tampilan Vertex
+                  Tampilan Vertex &amp; Curve
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  Atur ukuran titik vertex saat mengedit mesh di viewport
+                  Atur ukuran titik vertex saat edit mesh &amp; titik/handle curve
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
@@ -2350,7 +2363,12 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    onUpdateVertexDisplay({ size: 1, constantScreenSize: false })
+                    onUpdateVertexDisplay({
+                      size: 1,
+                      constantScreenSize: false,
+                      curveConstantScreenSize: true,
+                      curvePointSize: 1,
+                    })
                   }
                   className="min-h-[34px] px-2.5 rounded-lg bg-[#181c24] border border-white/10 text-[11px] font-medium text-slate-300"
                 >
@@ -2370,6 +2388,48 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               labelWidthClass="w-24"
               valueWidthClass="w-11"
             />
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-200">
+                    Handle &amp; Point Curve Tetap Zoom
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 leading-snug">
+                    Ukuran handle &amp; titik kontrol curve selalu sama saat di-zoom
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={vertexDisplay.curveConstantScreenSize !== false}
+                  onClick={() =>
+                    onUpdateVertexDisplay({
+                      curveConstantScreenSize:
+                        vertexDisplay.curveConstantScreenSize === false,
+                    })
+                  }
+                  className={`shrink-0 min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    vertexDisplay.curveConstantScreenSize !== false
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#181c24] border-white/10 text-slate-300'
+                  }`}
+                >
+                  {vertexDisplay.curveConstantScreenSize !== false ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <AnimatableSlider
+                id="ui:curve.pointSize"
+                label="Ukuran Curve"
+                min={0.25}
+                max={2.0}
+                step={0.05}
+                value={vertexDisplay.curvePointSize ?? 1}
+                onChangeLive={(v) => onUpdateVertexDisplay({ curvePointSize: v })}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                labelWidthClass="w-24"
+                valueWidthClass="w-11"
+              />
+            </div>
           </div>
         </div>
       )}

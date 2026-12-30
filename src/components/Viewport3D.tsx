@@ -55,6 +55,7 @@ import {
 import { cloneMeshData, makeEdgeKey, parseEdgeKey } from '../engine/primitives';
 import { filterVisibleFacesMesh, getHiddenVertexIds } from '../engine/vertexGroups';
 import { collectHighlightedEdgesByColor } from '../engine/edgeGroups';
+import { collectHighlightedFacesByColor } from '../engine/faceGroups';
 import {
   buildRestArmatureSnapshot,
   cloneArmatureData,
@@ -118,7 +119,10 @@ import {
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
 import { isCurveObject, isEmptyObject } from '../engine/objectCore';
 import {
+  BezierPenTool,
+  cubicBezier,
   curveLocalToWorld,
+  getAutoBezierHandles,
   sampleCurve,
   simplifyStrokePoints,
   worldToCurveLocal,
@@ -351,6 +355,7 @@ interface Viewport3DProps {
   onCommitArmatureChange: (beforeArmature: ArmatureData, afterArmature: ArmatureData) => void;
   curveDrawMode?: boolean;
   curveEditMode?: boolean;
+  bezierPenTool?: BezierPenTool;
   curveToolSettings?: {
     surfaceSnap: boolean;
     surfaceOffset: number;
@@ -361,6 +366,11 @@ interface Viewport3DProps {
   };
   onCommitCurveStroke?: (points: CurvePoint[]) => void;
   onLiveMoveCurvePoint?: (objectId: string, pointId: string, localPos: Vec3, localNormal?: Vec3) => void;
+  onLiveMoveCurveHandle?: (objectId: string, pointId: string, which: 'in' | 'out', localHandlePos: Vec3, breakTangent?: boolean) => void;
+  onLiveConvertCurvePointDrag?: (objectId: string, pointId: string, localHandleOutPos: Vec3) => void;
+  onConvertCurvePoint?: (objectId: string, pointId: string) => void;
+  onAddCurvePoint?: (objectId: string, segmentIndex: number, t: number) => void;
+  onDeleteCurvePoint?: (objectId: string, pointId: string) => void;
   onCommitCurvePointMove?: () => void;
   hideVolume?: HideVolumeConfig;
   extrudeCurveBounds?: CurveBoundsConfig;
@@ -749,6 +759,12 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       >;
       curveGroupsByObjId: Map<string, THREE.Group>;
       curvePointHits: { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[];
+      curveHandleHits: { mesh: THREE.Mesh; objectId: string; pointId: string; which: 'in' | 'out' }[];
+      curveScaledMarkers: { mesh: THREE.Mesh; parentGroup: THREE.Group; invScale: Vec3 }[];
+      lastCurveMarkerKey: string;
+      updateCurveMarkerSizes: (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => void;
       lockedMirrorOutlineMesh: THREE.Mesh | null;
       isSoftwareGl: boolean;
       cameraAnim: { active: boolean; pos: THREE.Vector3; target: THREE.Vector3 };
@@ -1270,6 +1286,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
           runtimeRef.current?.syncReferenceVisibility();
           runtime.updateVertexInstances(cam);
+          runtime.updateCurveMarkerSizes(cam);
           runtime.updateSelectionOutline(cam);
           syncFixedGizmoOverlay();
           syncVirtualCursorOverlay();
@@ -3994,6 +4011,77 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         inst.instanceMatrix.needsUpdate = true;
       };
 
+      const updateCurveMarkerSizes = (
+        cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
+      ) => {
+        const rt = runtimeRef.current;
+        if (!rt || rt.curveScaledMarkers.length === 0) return;
+
+        const vd = propsRef.current.vertexDisplay;
+        const constant = vd.curveConstantScreenSize !== false;
+        const sizeMul = THREE.MathUtils.clamp(vd.curvePointSize ?? 1, 0.2, 2.5);
+        const cp = cam.position;
+        const cq = cam.quaternion;
+        const isOrtho = (cam as THREE.OrthographicCamera).isOrthographicCamera;
+        const camScale = isOrtho
+          ? ((cam as THREE.OrthographicCamera).top - (cam as THREE.OrthographicCamera).bottom) /
+            Math.max(0.05, (cam as THREE.OrthographicCamera).zoom)
+          : (cam as THREE.PerspectiveCamera).zoom;
+        const key = constant
+          ? `1|${sizeMul.toFixed(2)}|${isOrtho ? 'O' : 'P'}|${cp.x.toFixed(3)},${cp.y.toFixed(3)},${cp.z.toFixed(3)}|${cq.x.toFixed(3)},${cq.y.toFixed(3)},${cq.z.toFixed(3)},${cq.w.toFixed(3)}|${camScale.toFixed(3)}`
+          : `0|${sizeMul.toFixed(2)}`;
+        if (rt.lastCurveMarkerKey === key) return;
+        rt.lastCurveMarkerKey = key;
+
+        if (!constant) {
+          for (let i = 0; i < rt.curveScaledMarkers.length; i++) {
+            const entry = rt.curveScaledMarkers[i];
+            entry.mesh.scale.set(
+              sizeMul * entry.invScale[0],
+              sizeMul * entry.invScale[1],
+              sizeMul * entry.invScale[2]
+            );
+          }
+          return;
+        }
+
+        let orthoWorldH = 3.65;
+        let tanHalf = 0;
+        let perspZoom = 1;
+        if (isOrtho) {
+          orthoWorldH = camScale;
+        } else {
+          const persp = cam as THREE.PerspectiveCamera;
+          tanHalf = Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+          perspZoom = Math.max(0.05, persp.zoom);
+          cam.getWorldDirection(_vec3B);
+        }
+
+        let lastParent: THREE.Group | null = null;
+        for (let i = 0; i < rt.curveScaledMarkers.length; i++) {
+          const entry = rt.curveScaledMarkers[i];
+          if (entry.parentGroup !== lastParent) {
+            entry.parentGroup.updateMatrixWorld(true);
+            lastParent = entry.parentGroup;
+          }
+          let s = 1;
+          if (isOrtho) {
+            s = orthoWorldH / 3.65;
+          } else {
+            entry.mesh.getWorldPosition(_vec3A);
+            const depth = Math.max(0.15, _vec3A.sub(cam.position).dot(_vec3B));
+            const worldH = (2 * depth * tanHalf) / perspZoom;
+            s = worldH / 3.65;
+          }
+          s = THREE.MathUtils.clamp(s * sizeMul, 0.02, 50);
+          entry.mesh.scale.set(
+            s * entry.invScale[0],
+            s * entry.invScale[1],
+            s * entry.invScale[2]
+          );
+        }
+      };
+
       const updateSelectionOutline = (
         cam: THREE.PerspectiveCamera | THREE.OrthographicCamera
       ) => {
@@ -4609,6 +4697,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         },
         updateVertexInstances,
+        updateCurveMarkerSizes,
         isSoftwareGl,
         cameraAnim,
         activeHitMeshes: new Map(),
@@ -4642,6 +4731,9 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         >(),
         curveGroupsByObjId: new Map<string, THREE.Group>(),
         curvePointHits: [] as { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[],
+        curveHandleHits: [] as { mesh: THREE.Mesh; objectId: string; pointId: string; which: 'in' | 'out' }[],
+        curveScaledMarkers: [] as { mesh: THREE.Mesh; parentGroup: THREE.Group; invScale: Vec3 }[],
+        lastCurveMarkerKey: '',
         lockedMirrorOutlineMesh: null as THREE.Mesh | null,
         texCache: new Map(),
         paintCanvases: new Map(),
@@ -6761,7 +6853,12 @@ latestObjScale: undefined,
         pointerId: number;
         objectId: string;
         pointId: string;
+        kind: 'anchor' | 'handle-in' | 'handle-out' | 'convert-drag';
+        breakTangent: boolean;
         dragPlane: THREE.Plane;
+        startX: number;
+        startY: number;
+        didMove: boolean;
       } | null = null;
       const clearCurveDrawPreview = () => {
         if (curveDrawPreviewLine) {
@@ -7316,28 +7413,161 @@ latestObjScale: undefined,
               return;
             }
           }
-          if (p.curveEditMode && !p.curveDrawMode && e.button === 0 && runtime.curvePointHits.length > 0) {
+          if (p.curveEditMode && !p.curveDrawMode && e.button === 0) {
             const rect = renderer.domElement.getBoundingClientRect();
-            pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-            pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            const px = e.clientX - rect.left;
+            const py = e.clientY - rect.top;
+            pointerNdc.x = (px / rect.width) * 2 - 1;
+            pointerNdc.y = -(py / rect.height) * 2 + 1;
             raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
-            const hitObjs = runtime.curvePointHits.map((h) => h.mesh);
-            const cpHit = raycaster.intersectObjects(hitObjs, false)[0];
-            if (cpHit) {
-              const info = runtime.curvePointHits.find((h) => h.mesh === cpHit.object);
-              if (info) {
-                const worldPt = cpHit.object.getWorldPosition(new THREE.Vector3());
-                const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
-                curveDragPoint = {
-                  pointerId: e.pointerId,
-                  objectId: info.objectId,
-                  pointId: info.pointId,
-                  dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
-                };
-                orbit.enabled = false;
-                renderer.domElement.setPointerCapture(e.pointerId);
-                e.preventDefault();
-                return;
+            const activeCurveObj = p.objects.find(
+              (o) => o.id === p.activeObjectId && isCurveObject(o) && o.curveData
+            );
+            const penTool: BezierPenTool =
+              activeCurveObj?.curveData?.type === 'bezier'
+                ? p.bezierPenTool ?? 'edit'
+                : 'edit';
+
+            // 1. Delete Point tool: tap anchor point to delete
+            if (penTool === 'delete' && runtime.curvePointHits.length > 0) {
+              const cpHit = raycaster.intersectObjects(
+                runtime.curvePointHits.map((h) => h.mesh),
+                false
+              )[0];
+              if (cpHit) {
+                const info = runtime.curvePointHits.find((h) => h.mesh === cpHit.object);
+                if (info) {
+                  p.onDeleteCurvePoint?.(info.objectId, info.pointId);
+                  e.preventDefault();
+                  return;
+                }
+              }
+            }
+
+            // 2. Add Point tool: tap near any curve segment to insert point at exact (segmentIndex, t)
+            if (penTool === 'add' && activeCurveObj?.curveData) {
+              const cd = activeCurveObj.curveData;
+              const pts = cd.points;
+              const n = pts.length;
+              const cyclic = Boolean(cd.cyclic && n >= 3);
+              const spanCount = cyclic ? n : n - 1;
+              if (spanCount >= 1) {
+                const steps = 20;
+                const projA = new THREE.Vector3();
+                const projB = new THREE.Vector3();
+                let bestDist = 30;
+                let bestSeg = -1;
+                let bestT = 0.5;
+                for (let seg = 0; seg < spanCount; seg++) {
+                  const p1 = pts[seg];
+                  const p2 = pts[(seg + 1) % n];
+                  const h1 = cd.type === 'bezier' ? getAutoBezierHandles(pts, seg, cyclic) : null;
+                  const h2 = cd.type === 'bezier' ? getAutoBezierHandles(pts, (seg + 1) % n, cyclic) : null;
+                  const c1: Vec3 = h1 ? [p1.pos[0] + h1.handleOut[0], p1.pos[1] + h1.handleOut[1], p1.pos[2] + h1.handleOut[2]] : p1.pos;
+                  const c2: Vec3 = h2 ? [p2.pos[0] + h2.handleIn[0], p2.pos[1] + h2.handleIn[1], p2.pos[2] + h2.handleIn[2]] : p2.pos;
+                  for (let s = 0; s < steps; s++) {
+                    const t0 = s / steps;
+                    const t1 = (s + 1) / steps;
+                    const localA = cd.type === 'bezier'
+                      ? cubicBezier(p1.pos, c1, c2, p2.pos, t0)
+                      : ([
+                          p1.pos[0] + (p2.pos[0] - p1.pos[0]) * t0,
+                          p1.pos[1] + (p2.pos[1] - p1.pos[1]) * t0,
+                          p1.pos[2] + (p2.pos[2] - p1.pos[2]) * t0,
+                        ] as Vec3);
+                    const localB = cd.type === 'bezier'
+                      ? cubicBezier(p1.pos, c1, c2, p2.pos, t1)
+                      : ([
+                          p1.pos[0] + (p2.pos[0] - p1.pos[0]) * t1,
+                          p1.pos[1] + (p2.pos[1] - p1.pos[1]) * t1,
+                          p1.pos[2] + (p2.pos[2] - p1.pos[2]) * t1,
+                        ] as Vec3);
+                    const wa = curveLocalToWorld(localA, activeCurveObj);
+                    const wb = curveLocalToWorld(localB, activeCurveObj);
+                    projA.set(wa[0], wa[1], wa[2]).project(runtime.activeCamera);
+                    projB.set(wb[0], wb[1], wb[2]).project(runtime.activeCamera);
+                    if (projA.z < -1 || projA.z > 1 || projB.z < -1 || projB.z > 1) continue;
+                    const ax = (projA.x * 0.5 + 0.5) * rect.width;
+                    const ay = (-projA.y * 0.5 + 0.5) * rect.height;
+                    const bx = (projB.x * 0.5 + 0.5) * rect.width;
+                    const by = (-projB.y * 0.5 + 0.5) * rect.height;
+                    const dx = bx - ax;
+                    const dy = by - ay;
+                    const lenSq = dx * dx + dy * dy;
+                    const u = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+                    const d = Math.hypot(px - (ax + u * dx), py - (ay + u * dy));
+                    if (d < bestDist) {
+                      bestDist = d;
+                      bestSeg = seg;
+                      bestT = t0 + (t1 - t0) * u;
+                    }
+                  }
+                }
+                if (bestSeg >= 0) {
+                  p.onAddCurvePoint?.(activeCurveObj.id, bestSeg, bestT);
+                  e.preventDefault();
+                  return;
+                }
+              }
+            }
+
+            // 3. Bezier handle knob hit (prioritized over anchor points so small knobs are easy to grab on touch!)
+            if ((penTool === 'edit' || penTool === 'convert') && runtime.curveHandleHits.length > 0) {
+              const handleHit = raycaster.intersectObjects(
+                runtime.curveHandleHits.map((h) => h.mesh),
+                false
+              )[0];
+              if (handleHit) {
+                const info = runtime.curveHandleHits.find((h) => h.mesh === handleHit.object);
+                if (info) {
+                  const worldPt = handleHit.object.getWorldPosition(new THREE.Vector3());
+                  const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+                  curveDragPoint = {
+                    pointerId: e.pointerId,
+                    objectId: info.objectId,
+                    pointId: info.pointId,
+                    kind: info.which === 'in' ? 'handle-in' : 'handle-out',
+                    breakTangent: penTool === 'convert',
+                    dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    didMove: false,
+                  };
+                  orbit.enabled = false;
+                  renderer.domElement.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  return;
+                }
+              }
+            }
+
+            // 4. Anchor point hit (Edit moves anchor; Convert toggles smooth/corner on tap or pulls handles on drag)
+            if ((penTool === 'edit' || penTool === 'convert') && runtime.curvePointHits.length > 0) {
+              const cpHit = raycaster.intersectObjects(
+                runtime.curvePointHits.map((h) => h.mesh),
+                false
+              )[0];
+              if (cpHit) {
+                const info = runtime.curvePointHits.find((h) => h.mesh === cpHit.object);
+                if (info) {
+                  const worldPt = cpHit.object.getWorldPosition(new THREE.Vector3());
+                  const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+                  curveDragPoint = {
+                    pointerId: e.pointerId,
+                    objectId: info.objectId,
+                    pointId: info.pointId,
+                    kind: penTool === 'convert' ? 'convert-drag' : 'anchor',
+                    breakTangent: false,
+                    dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    didMove: false,
+                  };
+                  orbit.enabled = false;
+                  renderer.domElement.setPointerCapture(e.pointerId);
+                  e.preventDefault();
+                  return;
+                }
               }
             }
           }
@@ -7693,6 +7923,12 @@ latestObjScale: undefined,
           return;
         }
         if (curveDragPoint && curveDragPoint.pointerId === e.pointerId) {
+          const movedDist = Math.hypot(
+            e.clientX - curveDragPoint.startX,
+            e.clientY - curveDragPoint.startY
+          );
+          if (movedDist > 4) curveDragPoint.didMove = true;
+
           const settings = p.curveToolSettings ?? {
             surfaceSnap: true,
             surfaceOffset: 0.015,
@@ -7700,17 +7936,30 @@ latestObjScale: undefined,
             depth: 0.06,
             cyclic: false,
           };
+          const useSurfaceSnap = curveDragPoint.kind === 'anchor' ? settings.surfaceSnap : false;
           const hit = raycastCurveSurface(
             e.clientX,
             e.clientY,
-            settings.surfaceSnap,
+            useSurfaceSnap,
             settings.surfaceOffset,
             curveDragPoint.dragPlane
           );
           const curveObj = p.objects.find((o) => o.id === curveDragPoint!.objectId);
           if (hit && curveObj) {
             const localPos = worldToCurveLocal(hit.pos, curveObj);
-            p.onLiveMoveCurvePoint?.(curveDragPoint.objectId, curveDragPoint.pointId, localPos, hit.normal);
+            if (curveDragPoint.kind === 'anchor') {
+              p.onLiveMoveCurvePoint?.(curveDragPoint.objectId, curveDragPoint.pointId, localPos, hit.normal);
+            } else if (curveDragPoint.kind === 'handle-in' || curveDragPoint.kind === 'handle-out') {
+              p.onLiveMoveCurveHandle?.(
+                curveDragPoint.objectId,
+                curveDragPoint.pointId,
+                curveDragPoint.kind === 'handle-in' ? 'in' : 'out',
+                localPos,
+                curveDragPoint.breakTangent
+              );
+            } else if (curveDragPoint.kind === 'convert-drag' && curveDragPoint.didMove) {
+              p.onLiveConvertCurvePointDrag?.(curveDragPoint.objectId, curveDragPoint.pointId, localPos);
+            }
           }
           e.preventDefault();
           return;
@@ -8002,12 +8251,17 @@ latestObjScale: undefined,
           return;
         }
         if (curveDragPoint && curveDragPoint.pointerId === e.pointerId) {
+          const finished = curveDragPoint;
           curveDragPoint = null;
           orbit.enabled = true;
           if (renderer.domElement.hasPointerCapture(e.pointerId)) {
             renderer.domElement.releasePointerCapture(e.pointerId);
           }
-          propsRef.current.onCommitCurvePointMove?.();
+          if (finished.kind === 'convert-drag' && !finished.didMove) {
+            propsRef.current.onConvertCurvePoint?.(finished.objectId, finished.pointId);
+          } else {
+            propsRef.current.onCommitCurvePointMove?.();
+          }
           requestRender();
           return;
         }
@@ -8683,6 +8937,9 @@ latestObjScale: undefined,
       rt.emptyGroupsByObjId.clear();
       rt.curveGroupsByObjId.clear();
       rt.curvePointHits = [];
+      rt.curveHandleHits = [];
+      rt.curveScaledMarkers = [];
+      rt.lastCurveMarkerKey = '';
       if (rt.lockedMirrorOutlineMesh) {
         rt.lockedMirrorOutlineMesh.geometry.dispose();
         rt.lockedMirrorOutlineMesh = null;
@@ -8939,29 +9196,114 @@ latestObjScale: undefined,
           }
 
           if (showControls) {
-            const ptGeo = new THREE.SphereGeometry(0.055, 10, 8);
-            const hitGeo = new THREE.SphereGeometry(0.115, 8, 6);
-            obj.curveData.points.forEach((pt, idx) => {
+            const isBezier = obj.curveData.type === 'bezier';
+            const pts = obj.curveData.points;
+            const cyclic = Boolean(obj.curveData.cyclic && pts.length >= 3);
+            const ptGeo = new THREE.SphereGeometry(0.03, 10, 8);
+            const cornerGeo = new THREE.BoxGeometry(0.052, 0.052, 0.052);
+            const hitGeo = new THREE.SphereGeometry(0.085, 8, 6);
+            const handleKnobGeo = new THREE.SphereGeometry(0.022, 10, 8);
+            const handleHitGeo = new THREE.SphereGeometry(0.075, 8, 6);
+
+            const invCurveScale: Vec3 = [
+              1 / Math.max(1e-4, Math.abs(cScale[0])),
+              1 / Math.max(1e-4, Math.abs(cScale[1])),
+              1 / Math.max(1e-4, Math.abs(cScale[2])),
+            ];
+            const registerCurveMarker = (mesh: THREE.Mesh) => {
+              rt.curveScaledMarkers.push({
+                mesh,
+                parentGroup: curveGroup,
+                invScale: invCurveScale,
+              });
+            };
+
+            pts.forEach((pt, idx) => {
               const isFirst = idx === 0;
-              const isLast = idx === obj.curveData!.points.length - 1;
+              const isLast = idx === pts.length - 1;
+              const h = isBezier ? getAutoBezierHandles(pts, idx, cyclic) : null;
+              const hasIn = Boolean(h && Math.hypot(h.handleIn[0], h.handleIn[1], h.handleIn[2]) > 1e-3);
+              const hasOut = Boolean(h && Math.hypot(h.handleOut[0], h.handleOut[1], h.handleOut[2]) > 1e-3);
+              const isCorner = isBezier && !hasIn && !hasOut;
+
+              // Photoshop-style Bezier handle bars & round tangent knobs
+              if (isBezier && h && props.curveEditMode) {
+                const stemColor = pt.handleBroken ? 0xfb7185 : 0x38bdf8;
+                const knobColor = pt.handleBroken ? 0xfda4af : 0x7dd3fc;
+                const addHandle = (which: 'in' | 'out', offset: Vec3) => {
+                  const hx = pt.pos[0] + offset[0];
+                  const hy = pt.pos[1] + offset[1];
+                  const hz = pt.pos[2] + offset[2];
+                  const stemGeo = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(pt.pos[0], pt.pos[1], pt.pos[2]),
+                    new THREE.Vector3(hx, hy, hz),
+                  ]);
+                  const stemLine = new THREE.Line(
+                    stemGeo,
+                    new THREE.LineBasicMaterial({
+                      color: stemColor,
+                      transparent: true,
+                      opacity: 0.9,
+                      depthTest: false,
+                    })
+                  );
+                  stemLine.renderOrder = 27;
+                  curveGroup.add(stemLine);
+
+                  const knob = new THREE.Mesh(
+                    handleKnobGeo,
+                    new THREE.MeshBasicMaterial({
+                      color: knobColor,
+                      depthTest: false,
+                    })
+                  );
+                  knob.position.set(hx, hy, hz);
+                  knob.renderOrder = 29;
+                  curveGroup.add(knob);
+                  registerCurveMarker(knob);
+
+                  const hHit = new THREE.Mesh(
+                    handleHitGeo,
+                    new THREE.MeshBasicMaterial({ visible: false })
+                  );
+                  hHit.position.set(hx, hy, hz);
+                  curveGroup.add(hHit);
+                  registerCurveMarker(hHit);
+                  rt.curveHandleHits.push({
+                    mesh: hHit,
+                    objectId: obj.id,
+                    pointId: pt.id,
+                    which,
+                  });
+                };
+                if (hasIn) addHandle('in', h.handleIn);
+                if (hasOut) addHandle('out', h.handleOut);
+              }
+
               const ptMat = new THREE.MeshBasicMaterial({
                 color: isFirst ? 0x34d399 : isLast ? 0xf472b6 : 0xfbbf24,
                 depthTest: false,
               });
-              const sphere = new THREE.Mesh(ptGeo, ptMat);
-              sphere.position.set(pt.pos[0], pt.pos[1], pt.pos[2]);
-              sphere.renderOrder = 28;
-              curveGroup.add(sphere);
+              const anchorMesh = new THREE.Mesh(isCorner ? cornerGeo : ptGeo, ptMat);
+              anchorMesh.position.set(pt.pos[0], pt.pos[1], pt.pos[2]);
+              anchorMesh.renderOrder = 28;
+              curveGroup.add(anchorMesh);
+              registerCurveMarker(anchorMesh);
 
               const hitMesh = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));
               hitMesh.position.set(pt.pos[0], pt.pos[1], pt.pos[2]);
               curveGroup.add(hitMesh);
+              registerCurveMarker(hitMesh);
               rt.curvePointHits.push({ mesh: hitMesh, objectId: obj.id, pointId: pt.id, pointIndex: idx });
             });
           }
 
           rt.objectsGroup.add(curveGroup);
           rt.curveGroupsByObjId.set(obj.id, curveGroup);
+          if (rt.curveScaledMarkers.length > 0) {
+            rt.lastCurveMarkerKey = '';
+            rt.updateCurveMarkerSizes(rt.activeCamera);
+          }
 
           if (!hasSolidMesh) {
             if (samples.length >= 2) {
@@ -9487,6 +9829,52 @@ latestObjScale: undefined,
                 egLines.renderOrder = 4;
                 if (hasObjTransform) applyObjPivot(egLines);
                 rt.overlayGroup.add(egLines);
+              }
+            }
+          }
+        }
+
+        // Face Group highlights (translucent polygon overlay)
+        if (obj.faceGroups && obj.faceGroups.length > 0 && obj.visible) {
+          const highlightedFacesByColor = collectHighlightedFacesByColor(obj.faceGroups);
+          if (highlightedFacesByColor.size > 0) {
+            const fgVertMap = getVertMap(cageMeshData);
+            for (const [colorHex, fidSet] of highlightedFacesByColor.entries()) {
+              const triPos: number[] = [];
+              for (const face of cageMeshData.faces) {
+                if (!fidSet.has(face.id) || face.vertIds.length < 3) continue;
+                const v0 = fgVertMap.get(face.vertIds[0]);
+                if (!v0) continue;
+                for (let i = 1; i < face.vertIds.length - 1; i++) {
+                  const v1 = fgVertMap.get(face.vertIds[i]);
+                  const v2 = fgVertMap.get(face.vertIds[i + 1]);
+                  if (!v1 || !v2) continue;
+                  triPos.push(
+                    v0.pos[0], v0.pos[1], v0.pos[2],
+                    v1.pos[0], v1.pos[1], v1.pos[2],
+                    v2.pos[0], v2.pos[1], v2.pos[2]
+                  );
+                }
+              }
+              if (triPos.length > 0) {
+                const fgGeo = new THREE.BufferGeometry();
+                fgGeo.setAttribute('position', new THREE.Float32BufferAttribute(triPos, 3));
+                fgGeo.computeVertexNormals();
+                const fgMat = new THREE.MeshBasicMaterial({
+                  color: new THREE.Color(colorHex).getHex(),
+                  transparent: true,
+                  opacity: isActive ? 0.34 : 0.22,
+                  side: THREE.DoubleSide,
+                  depthWrite: false,
+                  depthTest: props.shadingMode !== 'xray',
+                  polygonOffset: true,
+                  polygonOffsetFactor: -1,
+                  polygonOffsetUnits: -1,
+                });
+                const fgMesh = new THREE.Mesh(fgGeo, fgMat);
+                fgMesh.renderOrder = 3;
+                if (hasObjTransform) applyObjPivot(fgMesh);
+                rt.overlayGroup.add(fgMesh);
               }
             }
           }
