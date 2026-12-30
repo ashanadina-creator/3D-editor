@@ -275,6 +275,10 @@ const comps=new Set(Array.from({length:nv},(_,i)=>find(i))).size;
 let bad=0; for (const n of edges.values()) if (n!==2) bad++;
 console.log(`vertex ${nv}, segitiga ${tris.length/3}, komponen ${comps}, tepi terbuka/non-manifold ${bad}`);
 
+// Normalize the model so the lowest point rests on the scene ground.
+let floor = Infinity;
+for (let v = 1; v < nv * 3; v += 3) floor = Math.min(floor, P[v]);
+
 // Convert the generated, smoothed surface into editor-native material-part meshes.
 const palette: Record<Name, string> = {
   skin: "#ffdccb", top: "#f4ead8", skirt: "#2f3d66", belt: "#3a2a22",
