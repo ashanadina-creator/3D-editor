@@ -2,6 +2,7 @@ import { EditorAddonManifest, EditorAddonsState } from './types';
 
 export const TERRAIN_ADDON_ID = 'terrain-editor';
 export const TREE_ADDON_ID = 'tree-generator';
+export const ANIME_GIRL_ADDON_ID = 'anime-girl-generator';
 
 export const BUILTIN_ADDONS: EditorAddonManifest[] = [
   {
@@ -13,6 +14,15 @@ export const BUILTIN_ADDONS: EditorAddonManifest[] = [
     description:
       'Generator & sculpt heightmap untuk membuat tebing batu berlapis, plateau rumput, jalan tanah, dan jurang sungai bergaya fantasi.',
     accent: 'emerald',
+  },
+  {
+    id: ANIME_GIRL_ADDON_ID,
+    name: 'Anime Girl Generator',
+    version: '1.0.0',
+    author: 'Zeliya3D',
+    category: 'modeling',
+    description: 'Generator karakter anime 3D berbasis SDF dengan mesh hasil marching tetrahedra.',
+    accent: 'violet',
   },
   {
     id: TREE_ADDON_ID,
