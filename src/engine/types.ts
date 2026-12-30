@@ -869,6 +869,7 @@ export type GeometryNodeType =
   | 'curveSurfacePath'
   | 'curveSpawnFromPoints'
   | 'shrinkwrapCurve'
+  | 'curvePreview'
   | 'repeatSplit'
   | 'radialScatter'
   | 'distributeOnMesh'
@@ -1006,6 +1007,16 @@ export interface GeometryNode {
   curveTaperStart?: number;
   /** Resolution per Bezier span for curveToMesh when sweeping CurveData[]. */
   curveResolution?: number;
+  /** Hex color for curvePreview debug viewport overlay. */
+  previewColor?: string;
+  /** Show anchor points for curvePreview debug overlay. */
+  showPreviewPoints?: boolean;
+  /** Show Bezier tangent handles for curvePreview debug overlay. */
+  showPreviewHandles?: boolean;
+  /** Toggle visibility of curvePreview debug overlay without disconnecting wires. */
+  previewEnabled?: boolean;
+  /** Render curvePreview overlay on top of geometry (X-Ray debug). */
+  previewOnTop?: boolean;
   /** Shared UI cascade stack identifier (matches MaterialNode.stackId). */
   stackId?: string;
   /** Shared UI linked-duplicate group identifier (matches MaterialNode.linkGroupId). */

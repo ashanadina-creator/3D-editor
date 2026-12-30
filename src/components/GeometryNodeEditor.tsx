@@ -698,6 +698,77 @@ export const GeometryNodeEditor: React.FC<Props> = ({
           </div>
         );
 
+      case 'curvePreview': {
+        const swatches = [
+          { hex: '#22d3ee', label: 'Cyan' },
+          { hex: '#facc15', label: 'Kuning' },
+          { hex: '#f472b6', label: 'Magenta' },
+          { hex: '#4ade80', label: 'Hijau' },
+          { hex: '#fb923c', label: 'Oranye' },
+        ];
+        const activeColor = node.previewColor ?? '#22d3ee';
+        const enabled = node.previewEnabled !== false;
+        return (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setNode(node, { previewEnabled: !enabled })}
+              className={`w-full min-h-[28px] rounded border text-[9px] font-semibold flex items-center justify-center gap-1 ${
+                enabled
+                  ? 'bg-yellow-500/20 border-yellow-300/60 text-yellow-100'
+                  : 'bg-[#111720] border-white/10 text-slate-400'
+              }`}
+            >
+              {enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              <span>{enabled ? 'Tampil di Viewport' : 'Tersembunyi'}</span>
+            </button>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {swatches.map((s) => (
+                <button
+                  key={s.hex}
+                  type="button"
+                  title={s.label}
+                  onClick={() => setNode(node, { previewColor: s.hex })}
+                  className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                    activeColor.toLowerCase() === s.hex
+                      ? 'border-white scale-110'
+                      : 'border-white/20 opacity-80'
+                  }`}
+                  style={{ backgroundColor: s.hex }}
+                />
+              ))}
+            </div>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={node.showPreviewPoints !== false}
+                onChange={(e) => setNode(node, { showPreviewPoints: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Titik anchor
+            </label>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={Boolean(node.showPreviewHandles)}
+                onChange={(e) => setNode(node, { showPreviewHandles: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Handle Bezier
+            </label>
+            <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={node.previewOnTop !== false}
+                onChange={(e) => setNode(node, { previewOnTop: e.target.checked })}
+                className="rounded border-white/20 bg-[#141922]"
+              />
+              Selalu di atas mesh (X-Ray)
+            </label>
+          </div>
+        );
+      }
+
       case 'rootButtress':
         return (
           <div className="space-y-1.5">

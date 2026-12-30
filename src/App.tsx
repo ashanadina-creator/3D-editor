@@ -305,14 +305,39 @@ const AUTOSAVE_RECORD_KEY = 'current-project';
 
 function openAutoSaveDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Autosave IndexedDB open timed out'));
+    }, 3000);
     const request = indexedDB.open(AUTOSAVE_DB_NAME, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(AUTOSAVE_STORE_NAME)) {
         request.result.createObjectStore(AUTOSAVE_STORE_NAME);
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(new Error('Autosave IndexedDB open blocked'));
+    };
   });
 }
 
@@ -348,6 +373,12 @@ const REFERENCE_IMAGES_STORE = 'references';
 
 function openReferenceImagesDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Reference images IndexedDB open timed out'));
+    }, 3000);
     const request = indexedDB.open(REFERENCE_IMAGES_DB, 1);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -355,8 +386,27 @@ function openReferenceImagesDb(): Promise<IDBDatabase> {
         db.createObjectStore(REFERENCE_IMAGES_STORE);
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(new Error('Reference images IndexedDB open blocked'));
+    };
   });
 }
 
@@ -1185,6 +1235,9 @@ export default function App() {
   useEffect(() => {
     if (!dataBlocksReady || !referenceImagesLoaded) return;
     let cancelled = false;
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setAutoSaveReady(true);
+    }, 4500);
     readAutoSavedProject().then(async (project) => {
       if (cancelled || !project || project.format !== 'zeliya' || !project.state) return;
       const state = project.state;
@@ -1343,9 +1396,13 @@ export default function App() {
     }).catch((error) => {
       console.warn('Could not restore Zeliya browser autosave:', error);
     }).finally(() => {
+      window.clearTimeout(fallbackTimer);
       if (!cancelled) setAutoSaveReady(true);
     });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+    };
   }, [dataBlocksReady, referenceImagesLoaded]);
 
   // Debounced Zeliya snapshots: never serialize the whole scene on a fixed timer.
@@ -8663,6 +8720,12 @@ export default function App() {
     setStartupEntered(true);
   };
 
+  const handleForceResetFromLoading = async () => {
+    suppressPersistAfterResetRef.current = true;
+    await clearAllBrowserStorage();
+    window.location.reload();
+  };
+
   if (!startupReady) {
     return (
       <div
@@ -8688,6 +8751,13 @@ export default function App() {
             />
           </div>
           <p className="mt-3 text-center text-xs text-slate-400">{startupLabel}</p>
+          <button
+            type="button"
+            onClick={() => void handleForceResetFromLoading()}
+            className="mt-6 flex min-h-[42px] w-full items-center justify-center rounded-xl border border-white/10 bg-[#1b2029] px-4 text-xs font-semibold text-slate-300 transition hover:bg-[#252c38] hover:text-white active:scale-[0.98]"
+          >
+            Reset Scene
+          </button>
         </div>
       </div>
     );

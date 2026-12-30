@@ -66,11 +66,24 @@ function queuePersist(snapshot: DataBlock[], immediate = false) {
 function openDatabase(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      dbPromise = null;
+      reject(new Error('Data-block IndexedDB open timed out'));
+    }, 3000);
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
     };
     request.onsuccess = () => {
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
       const db = request.result;
       db.onversionchange = () => {
         db.close();
@@ -79,8 +92,18 @@ function openDatabase(): Promise<IDBDatabase> {
       resolve(db);
     };
     request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       dbPromise = null;
       reject(request.error);
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      dbPromise = null;
+      reject(new Error('Data-block IndexedDB open blocked'));
     };
   });
   return dbPromise;

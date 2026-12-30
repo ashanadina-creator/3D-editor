@@ -15,3 +15,7 @@ Ketuk atau arahkan kursor ke badge status untuk melihat keterangan singkat:
 5. [Tab Anim: Transport & Timeline](./rigging-dan-animasi/05-tab-anim-transport-dan-timeline.md)
 6. [Tab Anim: Skeletal, Preset & Kurva](./rigging-dan-animasi/06-tab-anim-skeletal-preset-kurva.md)
 7. [Alur Kerja Praktis](./rigging-dan-animasi/07-alur-kerja-praktis.md)
+
+### Geometry Nodes: Anime Hair
+1. [Alur Kerja Preset Anime Hair](./geometry-nodes-anime-hair/01-alur-node-anime-hair.md)
+2. [Referensi Node Anime Hair](./geometry-nodes-anime-hair/02-referensi-node-anime-hair.md)

@@ -1,4 +1,4 @@
-import { evaluateGeometryNodeGraph } from './geometryNodes';
+import { evaluateGeometryNodeGraph, PreviewCurveEntry } from './geometryNodes';
 import { computeFaceCentroid, getEdgeMap, getVertMap } from './meshOps';
 import { applyMirrorModifierWithOrigins, MirrorEvalResult } from './mirrorModifier';
 import { cloneMeshData, makeEdgeKey } from './primitives';
@@ -134,6 +134,33 @@ function shiftMeshByDelta(mesh: MeshData, dx: number, dy: number, dz: number): M
   };
 }
 
+export function applyGeometryNodesModifierDetailed(
+  baseMesh: MeshData,
+  nodes: GeometryNode[] | undefined,
+  links: GeometryLink[] | undefined,
+  role: 'primary' | 'secondary' = 'primary',
+  currentOrigin?: Vec3,
+  baseOrigin?: Vec3,
+  faceGroups?: SceneObject['faceGroups']
+): { mesh: MeshData | null; previewCurves: PreviewCurveEntry[] } {
+  if (!nodes || nodes.length === 0) return { mesh: null, previewCurves: [] };
+  const evaluated = evaluateGeometryNodeGraph(nodes, links ?? [], baseMesh, { faceGroups });
+  const out = role === 'secondary' ? evaluated.secondary : evaluated.primary;
+  if (out.vertices.length === 0) {
+    return { mesh: null, previewCurves: evaluated.previewCurves };
+  }
+  const finalMesh =
+    !graphUsesBaseGeometry(nodes) && currentOrigin && baseOrigin
+      ? shiftMeshByDelta(
+          out,
+          currentOrigin[0] - baseOrigin[0],
+          currentOrigin[1] - baseOrigin[1],
+          currentOrigin[2] - baseOrigin[2]
+        )
+      : out;
+  return { mesh: finalMesh, previewCurves: evaluated.previewCurves };
+}
+
 export function applyGeometryNodesModifier(
   baseMesh: MeshData,
   nodes: GeometryNode[] | undefined,
@@ -143,19 +170,15 @@ export function applyGeometryNodesModifier(
   baseOrigin?: Vec3,
   faceGroups?: SceneObject['faceGroups']
 ): MeshData | null {
-  if (!nodes || nodes.length === 0) return null;
-  const evaluated = evaluateGeometryNodeGraph(nodes, links ?? [], baseMesh, { faceGroups });
-  const out = role === 'secondary' ? evaluated.secondary : evaluated.primary;
-  if (out.vertices.length === 0) return null;
-  if (!graphUsesBaseGeometry(nodes) && currentOrigin && baseOrigin) {
-    return shiftMeshByDelta(
-      out,
-      currentOrigin[0] - baseOrigin[0],
-      currentOrigin[1] - baseOrigin[1],
-      currentOrigin[2] - baseOrigin[2]
-    );
-  }
-  return out;
+  return applyGeometryNodesModifierDetailed(
+    baseMesh,
+    nodes,
+    links,
+    role,
+    currentOrigin,
+    baseOrigin,
+    faceGroups
+  ).mesh;
 }
 
 export function computeMeshOrigin(mesh: MeshData): Vec3 {
@@ -1432,6 +1455,7 @@ export interface EvaluatedModifierStack {
   mirrorEval: MirrorEvalResult | null;
   shrinkwrapCageMesh: MeshData | null;
   shrinkwrapTargetMesh: MeshData | null;
+  previewCurves: PreviewCurveEntry[];
   hasMirror: boolean;
   hasGeometryNodes: boolean;
   hasSubdivide: boolean;
@@ -1463,8 +1487,9 @@ export function evaluateObjectModifiers(
 
   const geoModCfg = getGeometryNodesModifierConfig(obj);
   let hasGeometryNodes = false;
+  let previewCurves: PreviewCurveEntry[] = [];
   if (geoModCfg.enabled && obj.geometryNodes && obj.geometryNodes.length > 0) {
-    const geoOut = applyGeometryNodesModifier(
+    const geoRes = applyGeometryNodesModifierDetailed(
       currentMesh,
       obj.geometryNodes,
       obj.geometryLinks,
@@ -1473,8 +1498,9 @@ export function evaluateObjectModifiers(
       geoModCfg.baseOrigin,
       obj.faceGroups
     );
-    if (geoOut) {
-      currentMesh = geoOut;
+    previewCurves = geoRes.previewCurves;
+    if (geoRes.mesh) {
+      currentMesh = geoRes.mesh;
       hasGeometryNodes = true;
     }
   }
@@ -1558,6 +1584,7 @@ export function evaluateObjectModifiers(
     mirrorEval,
     shrinkwrapCageMesh,
     shrinkwrapTargetMesh,
+    previewCurves,
     hasMirror,
     hasGeometryNodes,
     hasSubdivide,

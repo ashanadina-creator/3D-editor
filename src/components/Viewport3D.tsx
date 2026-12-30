@@ -9880,6 +9880,93 @@ latestObjScale: undefined,
           }
         }
 
+        // Geometry Nodes Curve Viewer (non-destructive debug curve overlay)
+        if (evalStack.previewCurves.length > 0 && obj.visible) {
+          for (const entry of evalStack.previewCurves) {
+            const colorHex = new THREE.Color(entry.color || '#22d3ee').getHex();
+            const lineMat = new THREE.LineBasicMaterial({
+              color: colorHex,
+              transparent: true,
+              opacity: 0.96,
+              depthTest: !entry.onTop && props.shadingMode !== 'xray',
+              depthWrite: false,
+            });
+            const anchorPositions: number[] = [];
+            const handlePositions: number[] = [];
+
+            for (const curve of entry.curves) {
+              const samples = sampleCurve(curve);
+              if (samples.length >= 2) {
+                const linePts: THREE.Vector3[] = [];
+                for (let i = 0; i < samples.length; i++) {
+                  const p = samples[i].pos;
+                  linePts.push(new THREE.Vector3(p[0], p[1], p[2]));
+                }
+                const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+                const lineObj = new THREE.Line(lineGeo, lineMat);
+                lineObj.renderOrder = entry.onTop ? 9 : 6;
+                if (hasObjTransform) applyObjPivot(lineObj);
+                rt.overlayGroup.add(lineObj);
+              }
+              if (entry.showPoints) {
+                for (const pt of curve.points) {
+                  anchorPositions.push(pt.pos[0], pt.pos[1], pt.pos[2]);
+                }
+              }
+              if (entry.showHandles && curve.type === 'bezier') {
+                for (const pt of curve.points) {
+                  if (pt.handleIn && Math.hypot(pt.handleIn[0], pt.handleIn[1], pt.handleIn[2]) > 1e-4) {
+                    handlePositions.push(
+                      pt.pos[0], pt.pos[1], pt.pos[2],
+                      pt.pos[0] + pt.handleIn[0], pt.pos[1] + pt.handleIn[1], pt.pos[2] + pt.handleIn[2]
+                    );
+                  }
+                  if (pt.handleOut && Math.hypot(pt.handleOut[0], pt.handleOut[1], pt.handleOut[2]) > 1e-4) {
+                    handlePositions.push(
+                      pt.pos[0], pt.pos[1], pt.pos[2],
+                      pt.pos[0] + pt.handleOut[0], pt.pos[1] + pt.handleOut[1], pt.pos[2] + pt.handleOut[2]
+                    );
+                  }
+                }
+              }
+            }
+
+            if (anchorPositions.length > 0) {
+              const ptGeo = new THREE.BufferGeometry();
+              ptGeo.setAttribute('position', new THREE.Float32BufferAttribute(anchorPositions, 3));
+              const ptMat = new THREE.PointsMaterial({
+                color: colorHex,
+                size: 6,
+                sizeAttenuation: false,
+                transparent: true,
+                opacity: 0.98,
+                depthTest: !entry.onTop && props.shadingMode !== 'xray',
+                depthWrite: false,
+              });
+              const ptObj = new THREE.Points(ptGeo, ptMat);
+              ptObj.renderOrder = entry.onTop ? 10 : 7;
+              if (hasObjTransform) applyObjPivot(ptObj);
+              rt.overlayGroup.add(ptObj);
+            }
+
+            if (handlePositions.length > 0) {
+              const hGeo = new THREE.BufferGeometry();
+              hGeo.setAttribute('position', new THREE.Float32BufferAttribute(handlePositions, 3));
+              const hMat = new THREE.LineBasicMaterial({
+                color: 0xf8fafc,
+                transparent: true,
+                opacity: 0.65,
+                depthTest: !entry.onTop && props.shadingMode !== 'xray',
+                depthWrite: false,
+              });
+              const hObj = new THREE.LineSegments(hGeo, hMat);
+              hObj.renderOrder = entry.onTop ? 9 : 6;
+              if (hasObjTransform) applyObjPivot(hObj);
+              rt.overlayGroup.add(hObj);
+            }
+          }
+        }
+
         // Object/Group Mode selection highlight:
         // - Members of selectedGroupId use vivid green (0x22c55e) in Object Mode (and non-active members in Group Mode).
         // - Active object uses amber (0xffa21a); 2nd+ selected objects outside a group use gold (0xffd966).

@@ -77,6 +77,7 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   curveSurfacePath: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   curveSpawnFromPoints: [{ id: 'curve', label: 'Curves', kind: 'curve' }],
   shrinkwrapCurve: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  curvePreview: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   repeatSplit: [
     { id: 'curve', label: 'Skeleton Curve', kind: 'curve' },
     { id: 'points', label: 'Split Tips', kind: 'points' },
@@ -140,6 +141,7 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'curve', label: 'Curve', kind: 'curve' },
     { id: 'geometry', label: 'Target Surface', kind: 'geometry' },
   ],
+  curvePreview: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   repeatSplit: [
     { id: 'curve', label: 'Spine Curve', kind: 'curve' },
     { id: 'count', label: 'Count', kind: 'number' },
@@ -267,6 +269,7 @@ export const GEOMETRY_NODE_GROUPS: {
       { type: 'curveSurfacePath', label: 'Bezier Surface Path', description: 'Bezier acak dari start-end di atas permukaan' },
       { type: 'curveSpawnFromPoints', label: 'Points to Curves', description: 'Buat banyak kurva Bezier dari titik ke arah vektor' },
       { type: 'shrinkwrapCurve', label: 'Shrinkwrap Curve', description: 'Tempel & alirkan kurva Bezier ke permukaan mesh' },
+      { type: 'curvePreview', label: 'Curve Viewer (Debug)', description: 'Tampilkan kurva langsung di viewport tanpa jadi mesh' },
       { type: 'repeatSplit', label: 'Repeat Split (Branch)', description: 'Pecah & gandakan kurva rekursif umum' },
     ],
   },
@@ -324,6 +327,7 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   curveSurfacePath: 'border-cyan-300/75',
   curveSpawnFromPoints: 'border-sky-300/75',
   shrinkwrapCurve: 'border-teal-300/75',
+  curvePreview: 'border-yellow-300/80',
   repeatSplit: 'border-orange-300/65',
   radialScatter: 'border-amber-300/65',
   distributeOnMesh: 'border-amber-400/75',
@@ -431,6 +435,17 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         type,
         name: 'Shrinkwrap Curve',
         surfaceOffset: 0.018,
+      };
+    case 'curvePreview':
+      return {
+        id: nid,
+        type,
+        name: 'Curve Viewer',
+        previewColor: '#22d3ee',
+        showPreviewPoints: true,
+        showPreviewHandles: false,
+        previewEnabled: true,
+        previewOnTop: true,
       };
     case 'repeatSplit':
       return {
@@ -2454,9 +2469,20 @@ export interface GeometryEvalContext {
   faceGroups?: FaceGroup[];
 }
 
+export interface PreviewCurveEntry {
+  nodeId: string;
+  label: string;
+  color: string;
+  showPoints: boolean;
+  showHandles: boolean;
+  onTop: boolean;
+  curves: CurveData[];
+}
+
 export interface GeometryEvalResult {
   primary: MeshData;
   secondary: MeshData;
+  previewCurves: PreviewCurveEntry[];
   stats: {
     primaryVerts: number;
     primaryFaces: number;
@@ -2628,6 +2654,11 @@ export function evaluateGeometryNodeGraph(
           );
         }
         result = { kind: 'curve', value: next };
+        break;
+      }
+      case 'curvePreview': {
+        const src = getCurve('curve');
+        result = src ? { kind: 'curve', value: src } : undefined;
         break;
       }
       case 'geoMath': {
@@ -3288,10 +3319,51 @@ export function evaluateGeometryNodeGraph(
       })()
     : createEmptyMesh();
 
+  // Collect debug Curve Viewer overlays even when wired as standalone side branches.
+  const previewCurves: PreviewCurveEntry[] = [];
+  for (const node of nodes) {
+    if (node.type !== 'curvePreview' || node.previewEnabled === false) continue;
+    const link = incoming.get(`${node.id}:curve`);
+    if (!link) continue;
+    const v = evalSocket(link.fromNodeId, link.fromSocket);
+    if (v?.kind !== 'curve') continue;
+    let curves: CurveData[] = [];
+    if (v.value.curves?.length) {
+      curves = v.value.curves;
+    } else if (v.value.spine.points.length >= 2) {
+      curves = [
+        {
+          type: 'poly',
+          points: v.value.spine.points.map((pos) => ({
+            id: makeCurvePointId(),
+            pos: [pos[0], pos[1], pos[2]] as Vec3,
+            radius: 1,
+            tilt: 0,
+          })),
+          cyclic: false,
+          resolution: 4,
+          surfaceOffset: 0,
+          geometry: createDefaultCurveGeometry(),
+        },
+      ];
+    }
+    if (curves.length === 0) continue;
+    previewCurves.push({
+      nodeId: node.id,
+      label: node.name,
+      color: node.previewColor || '#22d3ee',
+      showPoints: node.showPreviewPoints !== false,
+      showHandles: Boolean(node.showPreviewHandles),
+      onTop: node.previewOnTop !== false,
+      curves,
+    });
+  }
+
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   return {
     primary,
     secondary,
+    previewCurves,
     stats: {
       primaryVerts: primary.vertices.length,
       primaryFaces: primary.faces.length,
@@ -3577,6 +3649,16 @@ export function createAnimeHairGeometryNodeGraph(options?: {
       jitter: 0.3,
     },
     {
+      id: 'hair-preview-parting',
+      type: 'curvePreview',
+      name: 'Viewer: Belahan (Cyan)',
+      previewColor: '#22d3ee',
+      showPreviewPoints: true,
+      showPreviewHandles: true,
+      previewEnabled: true,
+      previewOnTop: true,
+    },
+    {
       id: 'hair-starts',
       type: 'curveToPoints',
       name: 'Curve to Points (Start Helai)',
@@ -3602,6 +3684,16 @@ export function createAnimeHairGeometryNodeGraph(options?: {
       type: 'shrinkwrapCurve',
       name: 'Shrinkwrap Curve (Surface)',
       surfaceOffset: 0.02,
+    },
+    {
+      id: 'hair-preview-strands',
+      type: 'curvePreview',
+      name: 'Viewer: Helai (Kuning)',
+      previewColor: '#facc15',
+      showPreviewPoints: true,
+      showPreviewHandles: false,
+      previewEnabled: true,
+      previewOnTop: true,
     },
     {
       id: 'hair-mesh',
@@ -3631,11 +3723,13 @@ export function createAnimeHairGeometryNodeGraph(options?: {
   const links: GeometryLink[] = [
     { id: 'hl-fg', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-face-group', toSocket: 'geometry' },
     { id: 'hl-pt', fromNodeId: 'hair-face-group', fromSocket: 'geometry', toNodeId: 'hair-parting', toSocket: 'geometry' },
-    { id: 'hl-st', fromNodeId: 'hair-parting', fromSocket: 'curve', toNodeId: 'hair-starts', toSocket: 'curve' },
+    { id: 'hl-pv-pt', fromNodeId: 'hair-parting', fromSocket: 'curve', toNodeId: 'hair-preview-parting', toSocket: 'curve' },
+    { id: 'hl-st', fromNodeId: 'hair-preview-parting', fromSocket: 'curve', toNodeId: 'hair-starts', toSocket: 'curve' },
     { id: 'hl-sp', fromNodeId: 'hair-starts', fromSocket: 'points', toNodeId: 'hair-strands', toSocket: 'points' },
     { id: 'hl-sw-c', fromNodeId: 'hair-strands', fromSocket: 'curve', toNodeId: 'hair-shrinkwrap', toSocket: 'curve' },
     { id: 'hl-sw-g', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-shrinkwrap', toSocket: 'geometry' },
-    { id: 'hl-cm', fromNodeId: 'hair-shrinkwrap', fromSocket: 'curve', toNodeId: 'hair-mesh', toSocket: 'curve' },
+    { id: 'hl-pv-st', fromNodeId: 'hair-shrinkwrap', fromSocket: 'curve', toNodeId: 'hair-preview-strands', toSocket: 'curve' },
+    { id: 'hl-cm', fromNodeId: 'hair-preview-strands', fromSocket: 'curve', toNodeId: 'hair-mesh', toSocket: 'curve' },
     { id: 'hl-jn-a', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryA' },
     { id: 'hl-jn-b', fromNodeId: 'hair-mesh', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryB' },
     { id: 'hl-out-p', fromNodeId: 'hair-join', fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'geometry' },

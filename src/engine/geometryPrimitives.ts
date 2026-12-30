@@ -94,8 +94,30 @@ export function createMeshBuilder(): MeshBuilder {
 export function mergeMeshData(a: MeshData, b: MeshData): MeshData {
   if (a.vertices.length === 0) return b;
   if (b.vertices.length === 0) return a;
-  const offset = a.nextVertId - 1;
-  const fOffset = a.nextFaceId - 1;
+  let maxVertA = -1;
+  for (const v of a.vertices) {
+    if (v.id > maxVertA) maxVertA = v.id;
+  }
+  let maxFaceA = -1;
+  for (const f of a.faces) {
+    if (f.id > maxFaceA) maxFaceA = f.id;
+  }
+  let minVertB = Infinity;
+  let maxVertB = -1;
+  for (const v of b.vertices) {
+    if (v.id < minVertB) minVertB = v.id;
+    if (v.id > maxVertB) maxVertB = v.id;
+  }
+  let minFaceB = Infinity;
+  let maxFaceB = -1;
+  for (const f of b.faces) {
+    if (f.id < minFaceB) minFaceB = f.id;
+    if (f.id > maxFaceB) maxFaceB = f.id;
+  }
+  const baseVertId = Math.max(a.nextVertId, maxVertA + 1);
+  const baseFaceId = Math.max(a.nextFaceId, maxFaceA + 1);
+  const offset = baseVertId - (Number.isFinite(minVertB) ? minVertB : 0);
+  const fOffset = baseFaceId - (Number.isFinite(minFaceB) ? minFaceB : 0);
   return {
     vertices: [
       ...a.vertices,
@@ -114,8 +136,8 @@ export function mergeMeshData(a: MeshData, b: MeshData): MeshData {
         ...(f.uvs ? { uvs: f.uvs.map((uv) => [uv[0], uv[1]] as [number, number]) } : {}),
       })),
     ],
-    nextVertId: offset + b.nextVertId,
-    nextFaceId: fOffset + b.nextFaceId,
+    nextVertId: Math.max(offset + b.nextVertId, offset + maxVertB + 1),
+    nextFaceId: Math.max(fOffset + b.nextFaceId, fOffset + maxFaceB + 1),
   };
 }
 
