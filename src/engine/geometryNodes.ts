@@ -1,6 +1,7 @@
 import {
   CurveData,
   CurvePoint,
+  CurveType,
   FaceGroup,
   GeometryLink,
   GeometryNode,
@@ -8,11 +9,13 @@ import {
   GeometryNodeType,
   GeometrySocketKind,
   MeshData,
+  RepeatZoneItem,
   SceneObject,
   Vec3,
 } from './types';
 import { normalizeAddonId, TREE_ADDON_ID } from '../addons/registry';
 import {
+  createDefaultCurveData,
   createDefaultCurveGeometry,
   cubicBezier,
   ensureExplicitBezierCurve,
@@ -54,7 +57,175 @@ export const GEOMETRY_SOCKET_DOT_CLASS: Record<GeometrySocketKind, string> = {
   points: 'bg-amber-300',
   number: 'bg-slate-300',
   vector: 'bg-violet-400',
+  boolean: 'bg-pink-400',
 };
+
+export function getDefaultRepeatItems(): RepeatZoneItem[] {
+  return [
+    { id: 'geometry', name: 'Geometry', kind: 'geometry' },
+  ];
+}
+
+export function getRepeatZoneItems(node?: GeometryNode): RepeatZoneItem[] {
+  if (!node || node.type !== 'repeatZone') return getDefaultRepeatItems();
+  return Array.isArray(node.repeatItems) ? node.repeatItems : getDefaultRepeatItems();
+}
+
+export function findParentRepeatZone(
+  rootNodes: GeometryNode[],
+  childNodeId: string
+): GeometryNode | undefined {
+  for (const node of rootNodes) {
+    if (!Array.isArray(node.childNodes)) continue;
+    if (node.type === 'repeatZone' && node.childNodes.some((c) => c.id === childNodeId)) {
+      return node;
+    }
+    const nested = findParentRepeatZone(node.childNodes, childNodeId);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+export function getCompareInputs(node: GeometryNode): GeometrySocketDef[] {
+  const dt = node.compareDataType ?? 'float';
+  const op = node.compareOp ?? 'greaterThan';
+  if (dt === 'vector') {
+    const mode = node.compareVectorMode ?? 'element';
+    const sockets: GeometrySocketDef[] = [
+      { id: 'vectorA', label: 'A', kind: 'vector' },
+      { id: 'vectorB', label: 'B', kind: 'vector' },
+    ];
+    if (mode === 'dotProduct') {
+      sockets.push({ id: 'c', label: 'C', kind: 'number' });
+    } else if (mode === 'direction') {
+      sockets.push({ id: 'angle', label: 'Angle', kind: 'number' });
+    } else if (op === 'equal' || op === 'notEqual') {
+      sockets.push({ id: 'epsilon', label: 'Epsilon', kind: 'number' });
+    }
+    return sockets;
+  }
+  const sockets: GeometrySocketDef[] = [
+    { id: 'a', label: 'A', kind: 'number' },
+    { id: 'b', label: 'B', kind: 'number' },
+  ];
+  if (dt === 'float' && (op === 'equal' || op === 'notEqual')) {
+    sockets.push({ id: 'epsilon', label: 'Epsilon', kind: 'number' });
+  }
+  return sockets;
+}
+
+export function getSwitchInputs(node: GeometryNode): GeometrySocketDef[] {
+  const dt: GeometrySocketKind = node.switchDataType ?? 'geometry';
+  return [
+    { id: 'switch', label: 'Switch', kind: 'boolean' },
+    { id: 'false', label: 'False', kind: dt },
+    { id: 'true', label: 'True', kind: dt },
+  ];
+}
+
+export function getSwitchOutputs(node: GeometryNode): GeometrySocketDef[] {
+  const dt: GeometrySocketKind = node.switchDataType ?? 'geometry';
+  return [{ id: 'output', label: 'Output', kind: dt }];
+}
+
+export function getRandomValueInputs(node: GeometryNode): GeometrySocketDef[] {
+  const dt = node.randomDataType ?? 'float';
+  const base: GeometrySocketDef[] = [
+    { id: 'id', label: 'ID', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ];
+  if (dt === 'boolean') {
+    return [{ id: 'probability', label: 'Probability', kind: 'number' }, ...base];
+  }
+  if (dt === 'vector') {
+    return [
+      { id: 'minVec', label: 'Min', kind: 'vector' },
+      { id: 'maxVec', label: 'Max', kind: 'vector' },
+      ...base,
+    ];
+  }
+  return [
+    { id: 'min', label: 'Min', kind: 'number' },
+    { id: 'max', label: 'Max', kind: 'number' },
+    ...base,
+  ];
+}
+
+export function getRandomValueOutputs(node: GeometryNode): GeometrySocketDef[] {
+  const dt = node.randomDataType ?? 'float';
+  const kind: GeometrySocketKind =
+    dt === 'boolean' ? 'boolean' : dt === 'vector' ? 'vector' : 'number';
+  return [{ id: 'value', label: 'Value', kind }];
+}
+
+export function getGeometryNodeInputs(
+  node: GeometryNode,
+  parentRepeatZone?: GeometryNode
+): GeometrySocketDef[] {
+  switch (node.type) {
+    case 'compareNode':
+      return getCompareInputs(node);
+    case 'switchNode':
+      return getSwitchInputs(node);
+    case 'geoRandomValue':
+      return getRandomValueInputs(node);
+    case 'repeatZone':
+      return [
+        { id: 'iterations', label: 'Iterations', kind: 'number' },
+        ...getRepeatZoneItems(node).map((item) => ({
+          id: item.id,
+          label: item.name,
+          kind: item.kind,
+        })),
+      ];
+    case 'repeatZoneInput':
+      return [];
+    case 'repeatZoneOutput': {
+      const items = parentRepeatZone ? getRepeatZoneItems(parentRepeatZone) : getDefaultRepeatItems();
+      return items.map((item) => ({
+        id: item.id,
+        label: item.name,
+        kind: item.kind,
+      }));
+    }
+    default:
+      return GEOMETRY_NODE_INPUTS[node.type] ?? [];
+  }
+}
+
+export function getGeometryNodeOutputs(
+  node: GeometryNode,
+  parentRepeatZone?: GeometryNode
+): GeometrySocketDef[] {
+  switch (node.type) {
+    case 'switchNode':
+      return getSwitchOutputs(node);
+    case 'geoRandomValue':
+      return getRandomValueOutputs(node);
+    case 'repeatZone':
+      return getRepeatZoneItems(node).map((item) => ({
+        id: item.id,
+        label: item.name,
+        kind: item.kind,
+      }));
+    case 'repeatZoneInput': {
+      const items = parentRepeatZone ? getRepeatZoneItems(parentRepeatZone) : getDefaultRepeatItems();
+      return [
+        { id: 'iteration', label: 'Iteration', kind: 'number' },
+        { id: 'iterations', label: 'Iterations', kind: 'number' },
+        ...items.map((item) => ({
+          id: item.id,
+          label: item.name,
+          kind: item.kind,
+        })),
+      ];
+    }
+    case 'repeatZoneOutput':
+      return [];
+    default:
+      return GEOMETRY_NODE_OUTPUTS[node.type] ?? [];
+  }
+}
 
 export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]> = {
   groupInput: [
@@ -77,6 +248,12 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   curveSurfacePath: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   curveSpawnFromPoints: [{ id: 'curve', label: 'Curves', kind: 'curve' }],
   shrinkwrapCurve: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  resolveCurveOverlap: [
+    { id: 'curve', label: 'Curve', kind: 'curve' },
+    { id: 'allCurves', label: 'All Curves', kind: 'curve' },
+    { id: 'hasOverlap', label: 'Has Overlap', kind: 'boolean' },
+    { id: 'overlapCount', label: 'Overlap Count', kind: 'number' },
+  ],
   curvePreview: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   repeatSplit: [
     { id: 'curve', label: 'Skeleton Curve', kind: 'curve' },
@@ -108,6 +285,33 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
     { id: 'pivot', label: 'Pivot & Axis', kind: 'vector' },
   ],
   geoMath: [{ id: 'value', label: 'Value', kind: 'number' }],
+  compareNode: [{ id: 'result', label: 'Result', kind: 'boolean' }],
+  switchNode: [{ id: 'output', label: 'Output', kind: 'geometry' }],
+  repeatZone: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  repeatZoneInput: [
+    { id: 'iteration', label: 'Iteration', kind: 'number' },
+    { id: 'iterations', label: 'Iterations', kind: 'number' },
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+  ],
+  repeatZoneOutput: [],
+  geoSeed: [{ id: 'seed', label: 'Seed', kind: 'number' }],
+  geoRandomValue: [{ id: 'value', label: 'Value', kind: 'number' }],
+  wave1D: [
+    { id: 'points', label: 'Wave Points', kind: 'points' },
+    { id: 'value', label: 'End Value', kind: 'number' },
+  ],
+  getPointAtIndex: [
+    { id: 'point', label: 'Point', kind: 'points' },
+    { id: 'position', label: 'Position', kind: 'vector' },
+    { id: 'normal', label: 'Normal', kind: 'vector' },
+  ],
+  surfaceEndPoint: [
+    { id: 'endPoint', label: 'End Point', kind: 'points' },
+    { id: 'position', label: 'Position', kind: 'vector' },
+    { id: 'path', label: 'Guide Path', kind: 'points' },
+  ],
+  vectorArray: [{ id: 'points', label: 'Points', kind: 'points' }],
+  curveFromVectors: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   groupOutput: [],
 };
 
@@ -140,6 +344,13 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
   shrinkwrapCurve: [
     { id: 'curve', label: 'Curve', kind: 'curve' },
     { id: 'geometry', label: 'Target Surface', kind: 'geometry' },
+  ],
+  resolveCurveOverlap: [
+    { id: 'curve', label: 'Curve', kind: 'curve' },
+    { id: 'existingCurves', label: 'Existing Curves', kind: 'curve' },
+    { id: 'surface', label: 'Surface', kind: 'geometry' },
+    { id: 'clearance', label: 'Clearance', kind: 'number' },
+    { id: 'surfaceOffset', label: 'Surface Offset', kind: 'number' },
   ],
   curvePreview: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
   repeatSplit: [
@@ -207,11 +418,64 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'geometryA', label: 'Geometry A', kind: 'geometry' },
     { id: 'geometryB', label: 'Geometry B', kind: 'geometry' },
   ],
-  transformGeometry: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  transformGeometry: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'offsetY', label: 'Offset Y', kind: 'number' },
+    { id: 'rotY', label: 'Rot Y°', kind: 'number' },
+    { id: 'scale', label: 'Scale', kind: 'number' },
+  ],
   setPivot: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
   geoMath: [
     { id: 'valueA', label: 'Value A', kind: 'number' },
     { id: 'valueB', label: 'Value B', kind: 'number' },
+  ],
+  compareNode: [
+    { id: 'a', label: 'A', kind: 'number' },
+    { id: 'b', label: 'B', kind: 'number' },
+  ],
+  switchNode: [
+    { id: 'switch', label: 'Switch', kind: 'boolean' },
+    { id: 'false', label: 'False', kind: 'geometry' },
+    { id: 'true', label: 'True', kind: 'geometry' },
+  ],
+  repeatZone: [
+    { id: 'iterations', label: 'Iterations', kind: 'number' },
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+  ],
+  repeatZoneInput: [],
+  repeatZoneOutput: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  geoRandomValue: [
+    { id: 'min', label: 'Min', kind: 'number' },
+    { id: 'max', label: 'Max', kind: 'number' },
+    { id: 'id', label: 'ID', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  wave1D: [
+    { id: 'count', label: 'Count', kind: 'number' },
+    { id: 'amplitude', label: 'Amplitude', kind: 'number' },
+    { id: 'frequency', label: 'Frequency', kind: 'number' },
+    { id: 'phase', label: 'Phase', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  getPointAtIndex: [
+    { id: 'points', label: 'Points', kind: 'points' },
+    { id: 'index', label: 'Index', kind: 'number' },
+  ],
+  surfaceEndPoint: [
+    { id: 'startPoint', label: 'Start Point', kind: 'points' },
+    { id: 'surface', label: 'Surface (FG)', kind: 'geometry' },
+    { id: 'length', label: 'Length', kind: 'number' },
+    { id: 'surfaceOffset', label: 'Offset', kind: 'number' },
+    { id: 'seed', label: 'Seed', kind: 'number' },
+  ],
+  vectorArray: [
+    { id: 'a', label: 'A (Start / Array)', kind: 'points' },
+    { id: 'b', label: 'B (Wave / End)', kind: 'points' },
+    { id: 'vector', label: 'Vector', kind: 'vector' },
+  ],
+  curveFromVectors: [
+    { id: 'points', label: 'Points', kind: 'points' },
+    { id: 'resolution', label: 'Resolution', kind: 'number' },
   ],
   groupOutput: [
     { id: 'geometry', label: 'Geometry (Batang)', kind: 'geometry' },
@@ -257,18 +521,22 @@ export const GEOMETRY_NODE_GROUPS: {
     items: [
       { type: 'groupInput', label: 'Group Input', description: 'Parameter utama yang bisa dipakai ulang' },
       { type: 'geoValue', label: 'Value', description: 'Angka skalar (dapat dianimasikan)' },
+      { type: 'geoSeed', label: 'Seed', description: 'Sumber integer seed terpusat untuk semua node acak' },
       { type: 'geometryInput', label: 'Base Geometry', description: 'Mesh dasar objek saat ini' },
     ],
   },
   {
     title: 'Curve',
     items: [
+      { type: 'curveFromVectors', label: 'Bezier Curve (Editor API)', description: 'Buat kurva asli editor dari array titik tanpa geo setup' },
+      { type: 'wave1D', label: 'Wave 1D (Random)', description: 'Generator gelombang acak 1 dimensi' },
       { type: 'curveLine', label: 'Curve Line', description: 'Garis tulang punggung / batang meruncing' },
       { type: 'curveBend', label: 'Curve Bend & Twist', description: 'Lengkungan & puntiran organik berbasis seed' },
       { type: 'curveDisplace', label: 'Curve Taper & Displace', description: 'Taper, flare, noise & sag kurva umum' },
       { type: 'curveSurfacePath', label: 'Bezier Surface Path', description: 'Bezier acak dari start-end di atas permukaan' },
       { type: 'curveSpawnFromPoints', label: 'Points to Curves', description: 'Buat banyak kurva Bezier dari titik ke arah vektor' },
       { type: 'shrinkwrapCurve', label: 'Shrinkwrap Curve', description: 'Tempel & alirkan kurva Bezier ke permukaan mesh' },
+      { type: 'resolveCurveOverlap', label: 'Curve Non-Overlap', description: 'Pisahkan / cegah tumpang tindih kurva dari sudut pandang face normal' },
       { type: 'curvePreview', label: 'Curve Viewer (Debug)', description: 'Tampilkan kurva langsung di viewport tanpa jadi mesh' },
       { type: 'repeatSplit', label: 'Repeat Split (Branch)', description: 'Pecah & gandakan kurva rekursif umum' },
     ],
@@ -276,6 +544,9 @@ export const GEOMETRY_NODE_GROUPS: {
   {
     title: 'Points',
     items: [
+      { type: 'getPointAtIndex', label: 'Get Point by Index', description: 'Ambil 1 titik dari array berdasarkan index (loop)' },
+      { type: 'surfaceEndPoint', label: 'Surface End Point', description: 'Tentukan titik akhir di sekitar surface tanpa menembus' },
+      { type: 'vectorArray', label: 'Array of Vector', description: 'Gabung titik, wave, & titik akhir jadi array berurutan' },
       { type: 'distributeOnMesh', label: 'Distribute on Mesh', description: 'Sebar titik di Face, Vertex, atau Edge' },
       { type: 'curveToPoints', label: 'Curve to Points', description: 'Sebar titik sepanjang kurva' },
       { type: 'radialScatter', label: 'Radial Ring Scatter', description: 'Sebar titik melingkar (akar, baut, kolom)' },
@@ -297,6 +568,15 @@ export const GEOMETRY_NODE_GROUPS: {
       { type: 'joinGeometry', label: 'Join Geometry', description: 'Gabung dua aliran geometry menjadi satu' },
       { type: 'transformGeometry', label: 'Transform', description: 'Geser, putar, dan skala mesh' },
       { type: 'geoMath', label: 'Math', description: 'Tambah, kurang, kali, bagi angka' },
+    ],
+  },
+  {
+    title: 'Logic & Zones',
+    items: [
+      { type: 'geoRandomValue', label: 'Random Value', description: 'Nilai acak deterministik Float/Int/Vector/Boolean dari Seed & ID' },
+      { type: 'repeatZone', label: 'Repeat Zone', description: 'Ulangi sub-graph N kali (state iteratif seperti Blender)' },
+      { type: 'switchNode', label: 'Switch', description: 'Pilih cabang True / False berdasarkan Boolean' },
+      { type: 'compareNode', label: 'Compare', description: 'Bandingkan Float, Int, atau Vector → Boolean' },
     ],
   },
   {
@@ -327,6 +607,7 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   curveSurfacePath: 'border-cyan-300/75',
   curveSpawnFromPoints: 'border-sky-300/75',
   shrinkwrapCurve: 'border-teal-300/75',
+  resolveCurveOverlap: 'border-teal-400/80',
   curvePreview: 'border-yellow-300/80',
   repeatSplit: 'border-orange-300/65',
   radialScatter: 'border-amber-300/65',
@@ -343,6 +624,18 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   joinGeometry: 'border-emerald-400/55',
   transformGeometry: 'border-indigo-400/55',
   geoMath: 'border-slate-400/55',
+  compareNode: 'border-pink-400/65',
+  switchNode: 'border-rose-400/65',
+  repeatZone: 'border-rose-400/80',
+  repeatZoneInput: 'border-rose-300/75',
+  repeatZoneOutput: 'border-rose-300/75',
+  geoSeed: 'border-amber-300/70',
+  geoRandomValue: 'border-amber-400/70',
+  wave1D: 'border-sky-300/75',
+  getPointAtIndex: 'border-amber-300/70',
+  surfaceEndPoint: 'border-teal-300/75',
+  vectorArray: 'border-violet-400/70',
+  curveFromVectors: 'border-cyan-300/80',
   groupOutput: 'border-emerald-400/75',
 };
 
@@ -435,6 +728,19 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         type,
         name: 'Shrinkwrap Curve',
         surfaceOffset: 0.018,
+      };
+    case 'resolveCurveOverlap':
+      return {
+        id: nid,
+        type,
+        name: 'Curve Non-Overlap',
+        overlapMode: 'push',
+        minDistance: 0.095,
+        surfaceOffset: 0.02,
+        iterations: 10,
+        overlapPinStart: true,
+        overlapPinEnd: false,
+        overlapNormalDot: 0.15,
       };
     case 'curvePreview':
       return {
@@ -629,6 +935,117 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
       };
     case 'geoMath':
       return { id: nid, type, name: 'Math', operation: 'multiply', value: 1, valueB: 1 };
+    case 'compareNode':
+      return {
+        id: nid,
+        type,
+        name: 'Compare',
+        compareDataType: 'float',
+        compareOp: 'greaterThan',
+        compareVectorMode: 'element',
+        compareEpsilon: 0.001,
+        compareC: 0,
+        compareAngleDeg: 5,
+        value: 0,
+        valueB: 0,
+        vectorA: [0, 0, 0],
+        vectorB: [0, 0, 0],
+      };
+    case 'switchNode':
+      return {
+        id: nid,
+        type,
+        name: 'Switch',
+        switchDataType: 'geometry',
+        switchValue: false,
+        value: 0,
+        valueB: 1,
+        boolFalse: false,
+        boolTrue: true,
+        vectorA: [0, 0, 0],
+        vectorB: [1, 1, 1],
+      };
+    case 'repeatZone': {
+      const base: GeometryNode = {
+        id: nid,
+        type,
+        name: 'Repeat Zone',
+        iterations: 3,
+        repeatItems: getDefaultRepeatItems(),
+      };
+      const child = createChildGraphForParentedNode(base);
+      return child ? { ...base, childNodes: child.nodes, childLinks: child.links } : base;
+    }
+    case 'repeatZoneInput':
+      return { id: nid, type, name: 'Repeat Input' };
+    case 'repeatZoneOutput':
+      return { id: nid, type, name: 'Repeat Output' };
+    case 'geoSeed':
+      return { id: nid, type, name: 'Seed', seed: 1042 };
+    case 'geoRandomValue':
+      return {
+        id: nid,
+        type,
+        name: 'Random Value',
+        randomDataType: 'float',
+        value: 0,
+        valueB: 1,
+        randomId: 0,
+        seed: 1042,
+        randomProbability: 0.5,
+        vectorA: [0, 0, 0],
+        vectorB: [1, 1, 1],
+      };
+    case 'wave1D':
+      return {
+        id: nid,
+        type,
+        name: 'Wave 1D (Random)',
+        count: 6,
+        waveAxis: 'random',
+        waveAmplitude: 0.09,
+        waveFrequency: 1.5,
+        wavePhase: 0,
+        waveOctaves: 2,
+        waveEnvelope: 'endsPinned',
+        seed: 1042,
+      };
+    case 'getPointAtIndex':
+      return {
+        id: nid,
+        type,
+        name: 'Get Point by Index',
+        pointIndex: 0,
+        indexWrapMode: 'wrap',
+      };
+    case 'surfaceEndPoint':
+      return {
+        id: nid,
+        type,
+        name: 'Surface End Point',
+        direction: [0, -1, 0],
+        height: 0.95,
+        segments: 8,
+        surfaceOffset: 0.02,
+        jitter: 0.15,
+        seed: 1042,
+      };
+    case 'vectorArray':
+      return {
+        id: nid,
+        type,
+        name: 'Array of Vector',
+        vectorArrayMode: 'append',
+      };
+    case 'curveFromVectors':
+      return {
+        id: nid,
+        type,
+        name: 'Bezier Curve (Editor API)',
+        editorCurveType: 'bezier',
+        curveResolution: 10,
+        curveCyclic: false,
+      };
     case 'groupOutput':
       return { id: nid, type, name: 'Group Output' };
   }
@@ -852,6 +1269,23 @@ export function createChildGraphForParentedNode(
       };
     }
 
+    case 'repeatZone': {
+      const items = getRepeatZoneItems(node);
+      return {
+        nodes: [
+          { id: `${pid}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+          { id: `${pid}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+        ],
+        links: items.map((item) => ({
+          id: `${pid}-pass-${item.id}`,
+          fromNodeId: `${pid}-in`,
+          fromSocket: item.id,
+          toNodeId: `${pid}-out`,
+          toSocket: item.id,
+        })),
+      };
+    }
+
     default:
       return null;
   }
@@ -954,7 +1388,35 @@ export function syncParentPatchToChildNodes(
     }
     return child;
   });
-  return { ...patch, childNodes: nextChildren };
+  let nextLinks = node.childLinks;
+  if (node.type === 'repeatZone' && patch.repeatItems && Array.isArray(node.childLinks)) {
+    const validKindById = new Map(patch.repeatItems.map((it) => [it.id, it.kind]));
+    const inIds = new Set(
+      (node.childNodes ?? []).filter((c) => c.type === 'repeatZoneInput').map((c) => c.id)
+    );
+    const outIds = new Set(
+      (node.childNodes ?? []).filter((c) => c.type === 'repeatZoneOutput').map((c) => c.id)
+    );
+    const prevKindById = new Map(getRepeatZoneItems(node).map((it) => [it.id, it.kind]));
+    nextLinks = node.childLinks.filter((lnk) => {
+      if (inIds.has(lnk.fromNodeId) && lnk.fromSocket !== 'iteration' && lnk.fromSocket !== 'iterations') {
+        const nextKind = validKindById.get(lnk.fromSocket);
+        if (!nextKind) return false;
+        if (prevKindById.get(lnk.fromSocket) !== nextKind) return false;
+      }
+      if (outIds.has(lnk.toNodeId)) {
+        const nextKind = validKindById.get(lnk.toSocket);
+        if (!nextKind) return false;
+        if (prevKindById.get(lnk.toSocket) !== nextKind) return false;
+      }
+      return true;
+    });
+  }
+  return {
+    ...patch,
+    childNodes: nextChildren,
+    ...(nextLinks !== node.childLinks ? { childLinks: nextLinks } : {}),
+  };
 }
 
 function findChildNode(parent: GeometryNode, type: GeometryNodeType): GeometryNode | undefined {
@@ -1667,6 +2129,857 @@ export interface ScatterPoint {
   dir?: Vec3;
   /** Optional surface normal at this point. */
   normal?: Vec3;
+  /** Optional explicit 1D/3D wave offset carried by wave1D -> vectorArray. */
+  waveOffset?: Vec3;
+}
+
+function hashSeedAndId(seed: number, id: number): number {
+  const s = Math.floor(seed) | 0;
+  const i = Math.floor(id) | 0;
+  let h = (s * 374761393 + i * 668265263) ^ 0x9e3779b9;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** Deterministic 1D random wave generator outputting ordered wave offset points. */
+export function computeWave1DPoints(
+  count: number,
+  amplitude: number,
+  frequency: number,
+  phase: number,
+  octaves: number,
+  axis: NonNullable<GeometryNode['waveAxis']>,
+  envelope: NonNullable<GeometryNode['waveEnvelope']>,
+  seed: number
+): { points: ScatterPoint[]; lastValue: number } {
+  const n = Math.max(2, Math.min(32, Math.round(count)));
+  const amp = Number.isFinite(amplitude) ? amplitude : 0.09;
+  const freq = Math.max(0.05, Number.isFinite(frequency) ? frequency : 1.5);
+  const oct = Math.max(1, Math.min(4, Math.round(octaves)));
+  const rand = mulberry32(hashSeedAndId(seed, 71));
+
+  // Pick a deterministic 1D axis vector
+  let dir: Vec3;
+  if (axis === 'x') dir = [1, 0, 0];
+  else if (axis === 'y') dir = [0, 1, 0];
+  else if (axis === 'z') dir = [0, 0, 1];
+  else {
+    const ang = rand() * Math.PI * 2;
+    dir = [Math.cos(ang), (rand() - 0.5) * 0.25, Math.sin(ang)];
+    dir = norm3(dir);
+  }
+
+  // Randomize harmonic phases & frequencies per seed
+  const harmPhases: number[] = [];
+  const harmAmps: number[] = [];
+  let ampSum = 0;
+  for (let k = 0; k < oct; k++) {
+    harmPhases.push(phase + rand() * Math.PI * 2);
+    const ha = Math.pow(0.5, k);
+    harmAmps.push(ha);
+    ampSum += ha;
+  }
+
+  const points: ScatterPoint[] = [];
+  let lastValue = 0;
+  for (let i = 0; i < n; i++) {
+    const t = n > 1 ? i / (n - 1) : 0;
+    let w = 0;
+    for (let k = 0; k < oct; k++) {
+      w += Math.sin(t * Math.PI * 2 * freq * (k + 1) + harmPhases[k]) * harmAmps[k];
+    }
+    w = (w / Math.max(1e-6, ampSum)) * amp;
+    const env =
+      envelope === 'endsPinned'
+        ? Math.sin(t * Math.PI)
+        : envelope === 'rootPinned'
+        ? t
+        : 1;
+    const val = w * env;
+    lastValue = val;
+    const offset = scale3(dir, val);
+    points.push({
+      pos: offset,
+      waveOffset: offset,
+      scale: 1,
+      sun: t,
+      dir,
+    });
+  }
+  return { points, lastValue };
+}
+
+/**
+ * Marches from startPoint along direction (default gravity -Y) around the surface/Face Group
+ * without penetrating it. Returns the safe endPoint plus the full surface-hugging guide path.
+ */
+export function computeSurfaceEndPointAndPath(
+  startPt: ScatterPoint,
+  surfaceMesh: MeshData,
+  direction: Vec3 = [0, -1, 0],
+  length = 0.95,
+  segments = 8,
+  surfaceOffset = 0.02,
+  jitter = 0.15,
+  seed = 1042
+): { endPoint: ScatterPoint; path: ScatterPoint[] } {
+  const dirLen = len3(direction);
+  const baseDir: Vec3 = dirLen > 1e-5 ? scale3(direction, 1 / dirLen) : [0, -1, 0];
+  const lenBase = Math.max(0.05, Number.isFinite(length) ? length : 0.95);
+  const segCount = Math.max(2, Math.min(24, Math.round(segments)));
+  const off = Math.max(0, Number.isFinite(surfaceOffset) ? surfaceOffset : 0.02);
+  const rand = mulberry32(hashSeedAndId(seed, 313));
+  const stepLen = lenBase / segCount;
+
+  // Slight parting sway so crown strands drape outward naturally instead of hitting poles
+  let sideHint: Vec3 = [0, 0, 0];
+  if (startPt.dir && startPt.normal) {
+    const side = norm3(cross3(startPt.dir, startPt.normal));
+    const sign = rand() < 0.5 ? -1 : 1;
+    sideHint = scale3(side, sign * (0.12 + jitter * 0.25));
+  } else if (jitter > 0.01) {
+    const fallbackAxis: Vec3 = Math.abs(baseDir[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const ortho = norm3(cross3(baseDir, fallbackAxis));
+    sideHint = scale3(ortho, (rand() - 0.5) * jitter * 0.45);
+  }
+
+  const tris = buildSurfaceTriangles(surfaceMesh);
+  if (tris.length === 0) {
+    const path: ScatterPoint[] = [];
+    let cur: Vec3 = [startPt.pos[0], startPt.pos[1], startPt.pos[2]];
+    for (let i = 0; i <= segCount; i++) {
+      const t = i / segCount;
+      if (i > 0) {
+        const d = norm3(add3(baseDir, scale3(sideHint, 1 - t * 0.8)));
+        cur = add3(cur, scale3(d, stepLen));
+      }
+      path.push({
+        pos: [cur[0], cur[1], cur[2]],
+        scale: 1,
+        sun: t,
+        normal: startPt.normal ? [...startPt.normal] as Vec3 : [0, 1, 0],
+        dir: baseDir,
+      });
+    }
+    return { endPoint: path[path.length - 1], path };
+  }
+
+  const hit0 = findClosestSurfaceHit(tris, startPt.pos);
+  let prevPos = add3(hit0.pos, scale3(hit0.normal, off));
+  let prevNormal = hit0.normal;
+  let lastTangent = projectToTangent(baseDir, prevNormal);
+  if (len3(lastTangent) < 1e-4) lastTangent = projectToTangent([0, 0, 1], prevNormal);
+  if (len3(lastTangent) < 1e-4) lastTangent = projectToTangent([1, 0, 0], prevNormal);
+  lastTangent = norm3(lastTangent);
+
+  const path: ScatterPoint[] = [
+    {
+      pos: prevPos,
+      scale: 1,
+      sun: 0,
+      normal: prevNormal,
+      dir: startPt.dir ? [...startPt.dir] as Vec3 : lastTangent,
+    },
+  ];
+
+  const surfaceSnapLimit = Math.max(stepLen * 2.2, 0.28);
+  for (let i = 1; i <= segCount; i++) {
+    const t = i / segCount;
+    const desired = norm3(add3(baseDir, scale3(sideHint, 1 - t * 0.8)));
+    let tangent = projectToTangent(desired, prevNormal);
+    if (len3(tangent) < 0.12) {
+      tangent = lastTangent;
+    }
+    const tangDir = norm3(tangent);
+    lastTangent = tangDir;
+
+    const candidate = add3(prevPos, scale3(tangDir, stepLen));
+    const hit = findClosestSurfaceHit(tris, candidate);
+    const distToHit = Math.sqrt(distSq3(candidate, hit.pos));
+    const signed = dot3(sub3(candidate, hit.pos), hit.normal);
+
+    let nextPos: Vec3;
+    let nextNormal: Vec3;
+    if (distToHit <= surfaceSnapLimit) {
+      // Still hugging the face group surface: snap cleanly at clearance offset
+      nextPos = add3(hit.pos, scale3(hit.normal, off));
+      nextNormal = hit.normal;
+    } else if (signed < off) {
+      // Past face group edge, but guard against dipping behind/inside the closest face
+      const freeCandidate = add3(prevPos, scale3(desired, stepLen));
+      const freeHit = findClosestSurfaceHit(tris, freeCandidate);
+      const freeSigned = dot3(sub3(freeCandidate, freeHit.pos), freeHit.normal);
+      nextPos =
+        freeSigned < off
+          ? add3(freeCandidate, scale3(freeHit.normal, off - freeSigned))
+          : freeCandidate;
+      nextNormal = freeHit.normal;
+    } else {
+      // Free-hanging outside the face group
+      nextPos = add3(prevPos, scale3(desired, stepLen));
+      nextNormal = prevNormal;
+    }
+
+    path.push({
+      pos: nextPos,
+      scale: 1,
+      sun: t,
+      normal: nextNormal,
+      dir: norm3(sub3(nextPos, prevPos)),
+    });
+    prevPos = nextPos;
+    prevNormal = nextNormal;
+  }
+
+  return { endPoint: path[path.length - 1], path };
+}
+
+/** Combines point/vector arrays cleanly (append, bridgeEnd with normal arch, or addRelative). */
+export function combineVectorArrays(
+  a: ScatterPoint[],
+  b: ScatterPoint[],
+  singleVec: Vec3 | undefined,
+  mode: NonNullable<GeometryNode['vectorArrayMode']>
+): ScatterPoint[] {
+  const clonePt = (pt: ScatterPoint): ScatterPoint => ({
+    ...pt,
+    pos: [pt.pos[0], pt.pos[1], pt.pos[2]],
+    ...(pt.dir ? { dir: [pt.dir[0], pt.dir[1], pt.dir[2]] as Vec3 } : {}),
+    ...(pt.normal ? { normal: [pt.normal[0], pt.normal[1], pt.normal[2]] as Vec3 } : {}),
+    ...(pt.waveOffset ? { waveOffset: [pt.waveOffset[0], pt.waveOffset[1], pt.waveOffset[2]] as Vec3 } : {}),
+  });
+
+  if (mode === 'addRelative') {
+    if (a.length === 0) return b.map(clonePt);
+    const origin = a[0].pos;
+    if (b.length === 0) {
+      return a.map((pt) => {
+        const res = clonePt(pt);
+        if (singleVec) res.pos = add3(res.pos, singleVec);
+        return res;
+      });
+    }
+    if (a.length === 1) {
+      return b.map((pt) => ({
+        ...clonePt(pt),
+        pos: add3(origin, pt.waveOffset ?? pt.pos),
+        normal: pt.normal ?? a[0].normal,
+      }));
+    }
+    return a.map((pt, i) => {
+      const bPt = b[Math.min(i, b.length - 1)];
+      return {
+        ...clonePt(pt),
+        pos: add3(pt.pos, bPt.waveOffset ?? bPt.pos),
+      };
+    });
+  }
+
+  if (mode === 'bridgeEnd') {
+    const startPt = a[0];
+    const endPt =
+      b.length > 0
+        ? b[b.length - 1]
+        : singleVec
+        ? { pos: singleVec, scale: 1, sun: 1 }
+        : undefined;
+    if (!startPt && !endPt) return [];
+    if (!startPt) return [clonePt(endPt!)];
+    if (!endPt) return a.map(clonePt);
+
+    // Extract any waveOffset samples stored between Start and End
+    const waveSamples = a.slice(1).filter((p) => Boolean(p.waveOffset));
+    const midSamples = waveSamples.length > 0 ? waveSamples : a.slice(1);
+    const totalCount = Math.max(2, midSamples.length + 2);
+    const chord = sub3(endPt.pos, startPt.pos);
+    const chordLen = len3(chord);
+
+    // Gentle outward arch using surface normals so bridging crown->ear avoids clipping a round head
+    let archNormal: Vec3 = [0, 0, 0];
+    let archHeight = 0;
+    if (startPt.normal && endPt.normal && chordLen > 1e-4) {
+      const avgN = add3(startPt.normal, endPt.normal);
+      if (len3(avgN) > 1e-4) {
+        archNormal = norm3(avgN);
+        const dotN = Math.max(-1, Math.min(1, dot3(startPt.normal, endPt.normal)));
+        // Spherical chord sagitta approximation scaled softly for natural drape
+        archHeight = chordLen * Math.min(0.32, Math.max(0.06, Math.sqrt(Math.max(0, (1 - dotN) * 0.5)) * 0.36));
+      }
+    }
+
+    const out: ScatterPoint[] = [];
+    for (let i = 0; i < totalCount; i++) {
+      const t = i / (totalCount - 1);
+      const basePos: Vec3 = [
+        startPt.pos[0] + chord[0] * t,
+        startPt.pos[1] + chord[1] * t,
+        startPt.pos[2] + chord[2] * t,
+      ];
+      const arched =
+        archHeight > 1e-5
+          ? add3(basePos, scale3(archNormal, Math.sin(t * Math.PI) * archHeight))
+          : basePos;
+
+      if (i === 0) {
+        out.push({ ...clonePt(startPt), pos: [startPt.pos[0], startPt.pos[1], startPt.pos[2]], sun: 0 });
+      } else if (i === totalCount - 1) {
+        out.push({ ...clonePt(endPt), pos: [endPt.pos[0], endPt.pos[1], endPt.pos[2]], sun: 1 });
+      } else {
+        const sample = midSamples[i - 1];
+        const wOff = sample?.waveOffset;
+        const finalPos = wOff ? add3(arched, wOff) : arched;
+        const nrm =
+          startPt.normal && endPt.normal
+            ? norm3([
+                startPt.normal[0] * (1 - t) + endPt.normal[0] * t,
+                startPt.normal[1] * (1 - t) + endPt.normal[1] * t,
+                startPt.normal[2] * (1 - t) + endPt.normal[2] * t,
+              ])
+            : startPt.normal ?? endPt.normal;
+        out.push({
+          pos: finalPos,
+          scale: 1,
+          sun: t,
+          ...(nrm ? { normal: nrm } : {}),
+          ...(wOff ? { waveOffset: [wOff[0], wOff[1], wOff[2]] as Vec3 } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  // 'append': preserve Start pos as anchor so previewing Start+Wave doesn't teleport to origin
+  const out: ScatterPoint[] = a.map(clonePt);
+  const anchor = out[0]?.pos;
+  for (const pt of b) {
+    if (pt.waveOffset && anchor) {
+      out.push({
+        ...clonePt(pt),
+        pos: add3(anchor, pt.waveOffset),
+      });
+    } else {
+      out.push(clonePt(pt));
+    }
+  }
+  if (singleVec) {
+    out.push({ pos: [singleVec[0], singleVec[1], singleVec[2]], scale: 1, sun: 1 });
+  }
+  return out;
+}
+
+/**
+ * Builds a real editor CurveData object via src/engine/curveEngine.ts API
+ * with geometry setup explicitly DISABLED (pure curve data block).
+ */
+export function buildEditorCurveFromPoints(
+  points: ScatterPoint[],
+  curveType: CurveType = 'bezier',
+  resolution = 10,
+  cyclic = false
+): CurveData {
+  const curvePts: CurvePoint[] = points.map((pt) => ({
+    id: makeCurvePointId(),
+    pos: [pt.pos[0], pt.pos[1], pt.pos[2]],
+    ...(pt.normal ? { normal: [pt.normal[0], pt.normal[1], pt.normal[2]] as Vec3 } : {}),
+    radius: Math.max(0.05, Number.isFinite(pt.scale) ? pt.scale : 1),
+    tilt: 0,
+  }));
+
+  const rawCurve = createDefaultCurveData({
+    type: curveType,
+    points: curvePts,
+    cyclic,
+    resolution: Math.max(2, Math.min(32, Math.round(resolution))),
+    surfaceOffset: 0,
+    geometry: {
+      ...createDefaultCurveGeometry(),
+      enabled: false,
+    },
+  });
+
+  return curveType === 'bezier' && rawCurve.points.length >= 2
+    ? ensureExplicitBezierCurve(rawCurve)
+    : rawCurve;
+}
+
+export interface CurveOverlapOptions {
+  mode: 'push' | 'reject' | 'markOnly';
+  minDistance: number;
+  surfaceOffset: number;
+  iterations: number;
+  pinStart: boolean;
+  pinEnd: boolean;
+  normalDotThreshold: number;
+}
+
+export interface CurveOverlapResult {
+  curves: CurveData[];
+  allCurves: CurveData[];
+  hasOverlap: boolean;
+  overlapCount: number;
+}
+
+interface SampledPolyline {
+  points: Vec3[];
+  normals: Vec3[];
+}
+
+function buildTangentBasis(normal: Vec3): { u: Vec3; v: Vec3 } {
+  const n = norm3(normal);
+  const ref: Vec3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const u = norm3(cross3(ref, n));
+  const v = cross3(n, u);
+  return { u, v };
+}
+
+function closestPointOnSegmentInPlane(
+  p: Vec3,
+  a: Vec3,
+  b: Vec3,
+  normal: Vec3
+): { q: Vec3; t: number; dPerp: Vec3; dist: number; segDir: Vec3 } {
+  const pa = projectToTangent(sub3(p, a), normal);
+  const ab3 = sub3(b, a);
+  const ab = projectToTangent(ab3, normal);
+  const abLenSq = dot3(ab, ab);
+  const t = abLenSq > 1e-10 ? clamp01(dot3(pa, ab) / abLenSq) : 0;
+  const q: Vec3 = [a[0] + ab3[0] * t, a[1] + ab3[1] * t, a[2] + ab3[2] * t];
+  const dPerp = projectToTangent(sub3(p, q), normal);
+  const segLen = Math.sqrt(abLenSq);
+  const segDir: Vec3 = segLen > 1e-6 ? [ab[0] / segLen, ab[1] / segLen, ab[2] / segLen] : [0, -1, 0];
+  return { q, t, dPerp, dist: len3(dPerp), segDir };
+}
+
+function segmentsCrossInPlane(
+  a0: Vec3,
+  a1: Vec3,
+  b0: Vec3,
+  b1: Vec3,
+  normal: Vec3
+): boolean {
+  const { u, v } = buildTangentBasis(normal);
+  const proj = (p: Vec3): [number, number] => {
+    const rel = sub3(p, a0);
+    return [dot3(rel, u), dot3(rel, v)];
+  };
+  const p0 = proj(a0);
+  const p1 = proj(a1);
+  const q0 = proj(b0);
+  const q1 = proj(b1);
+
+  const orient = (o: [number, number], a: [number, number], b: [number, number]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+
+  const d1 = orient(q0, q1, p0);
+  const d2 = orient(q0, q1, p1);
+  const d3 = orient(p0, p1, q0);
+  const d4 = orient(p0, p1, q1);
+  const eps = 1e-6;
+  return (
+    ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) &&
+    ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+  );
+}
+
+function sampleCurveToPolyline(
+  curve: CurveData,
+  tris: SurfaceTri[]
+): SampledPolyline {
+  const samples = sampleCurve(curve);
+  const rawPts: Vec3[] =
+    samples.length >= 2
+      ? samples.map((s) => [s.pos[0], s.pos[1], s.pos[2]] as Vec3)
+      : curve.points.map((p) => [p.pos[0], p.pos[1], p.pos[2]] as Vec3);
+
+  const normals: Vec3[] = rawPts.map((pos, idx) => {
+    if (tris.length > 0) {
+      return findClosestSurfaceHit(tris, pos).normal;
+    }
+    const fallback = samples[idx]?.normal ?? curve.points[Math.min(idx, curve.points.length - 1)]?.normal;
+    return fallback ? norm3(fallback) : [0, 1, 0];
+  });
+  return { points: rawPts, normals };
+}
+
+function countPolylineOverlaps(
+  pts: Vec3[],
+  normals: Vec3[],
+  existing: SampledPolyline[],
+  minDistance: number,
+  normalDotThreshold: number,
+  pinStart: boolean,
+  pinEnd: boolean
+): number {
+  let count = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    if ((pinStart && i === 0) || (pinEnd && i === n - 1)) continue;
+    const p = pts[i];
+    const np = normals[i];
+    let hitAny = false;
+    for (let e = 0; e < existing.length && !hitAny; e++) {
+      const ex = existing[e];
+      for (let j = 0; j < ex.points.length - 1; j++) {
+        const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+        if (dot3(np, segN) < normalDotThreshold) continue;
+        const cp = closestPointOnSegmentInPlane(p, ex.points[j], ex.points[j + 1], np);
+        if (cp.dist < minDistance - 1e-4) {
+          hitAny = true;
+          break;
+        }
+      }
+    }
+    if (hitAny) count++;
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const a0 = pts[i];
+    const a1 = pts[i + 1];
+    const midN = norm3(add3(normals[i], normals[i + 1]));
+    for (let e = 0; e < existing.length; e++) {
+      const ex = existing[e];
+      for (let j = 0; j < ex.points.length - 1; j++) {
+        const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+        if (dot3(midN, segN) < normalDotThreshold) continue;
+        if (segmentsCrossInPlane(a0, a1, ex.points[j], ex.points[j + 1], midN)) {
+          count++;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Ensures curves do not overlap when viewed from each underlying face normal.
+ * Projects point-to-segment distances and segment crossings onto the local tangent
+ * plane perpendicular to the closest surface face normal, while ignoring opposite-side
+ * faces (dot(nP, nQ) < normalDotThreshold).
+ */
+export function resolveCurvesNonOverlap(
+  candidates: CurveData[],
+  existing: CurveData[],
+  surfaceMesh: MeshData | undefined,
+  options: CurveOverlapOptions
+): CurveOverlapResult {
+  const mode = options.mode ?? 'push';
+  const minDistance = Math.max(0.005, Number.isFinite(options.minDistance) ? options.minDistance : 0.095);
+  const surfaceOffset = Math.max(0, Number.isFinite(options.surfaceOffset) ? options.surfaceOffset : 0.02);
+  const iterations = Math.max(1, Math.min(32, Math.round(options.iterations ?? 10)));
+  const pinStart = Boolean(options.pinStart);
+  const pinEnd = Boolean(options.pinEnd);
+  const normalDotThreshold = Number.isFinite(options.normalDotThreshold) ? options.normalDotThreshold : 0.15;
+  const surfaceSnapLimit = Math.max(0.2, surfaceOffset * 8);
+
+  const tris = surfaceMesh && surfaceMesh.faces.length > 0 ? buildSurfaceTriangles(surfaceMesh) : [];
+  const existingPolys: SampledPolyline[] = existing
+    .filter((c) => c.points.length >= 2)
+    .map((c) => sampleCurveToPolyline(c, tris));
+
+  const getNormalAndHit = (pos: Vec3, fallback?: Vec3) => {
+    if (tris.length > 0) {
+      const hit = findClosestSurfaceHit(tris, pos);
+      return { normal: hit.normal, hitPos: hit.pos, dist: Math.sqrt(hit.distSq) };
+    }
+    return {
+      normal: fallback ? norm3(fallback) : ([0, 1, 0] as Vec3),
+      hitPos: pos,
+      dist: Infinity,
+    };
+  };
+
+  const accepted: CurveData[] = [];
+  let totalOverlaps = 0;
+
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const raw = candidates[cIdx];
+    if (raw.points.length < 2) {
+      accepted.push(raw);
+      continue;
+    }
+
+    const n = raw.points.length;
+    const pos: Vec3[] = raw.points.map((p) => [p.pos[0], p.pos[1], p.pos[2]]);
+    const normals: Vec3[] = new Array(n);
+    const origDist: number[] = new Array(n);
+    const origGap: number[] = new Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const nh = getNormalAndHit(pos[i], raw.points[i].normal);
+      normals[i] = nh.normal;
+      origDist[i] = nh.dist;
+      origGap[i] = tris.length > 0 ? dot3(sub3(pos[i], nh.hitPos), nh.normal) : surfaceOffset;
+    }
+
+    if (existingPolys.length === 0) {
+      const cloned: CurveData = {
+        ...raw,
+        points: raw.points.map((pt, i) => ({
+          ...pt,
+          pos: [pos[i][0], pos[i][1], pos[i][2]],
+          normal: [normals[i][0], normals[i][1], normals[i][2]],
+        })),
+      };
+      accepted.push(cloned);
+      existingPolys.push(sampleCurveToPolyline(cloned, tris));
+      continue;
+    }
+
+    if (mode === 'markOnly') {
+      const ov = countPolylineOverlaps(pos, normals, existingPolys, minDistance, normalDotThreshold, pinStart, pinEnd);
+      totalOverlaps += ov;
+      accepted.push(raw);
+      existingPolys.push(sampleCurveToPolyline(raw, tris));
+      continue;
+    }
+
+    if (mode === 'reject') {
+      const ov = countPolylineOverlaps(pos, normals, existingPolys, minDistance, normalDotThreshold, pinStart, pinEnd);
+      if (ov > 0) {
+        totalOverlaps += ov;
+      } else {
+        accepted.push(raw);
+        existingPolys.push(sampleCurveToPolyline(raw, tris));
+      }
+      continue;
+    }
+
+    // mode === 'push': choose a consistent lateral push side per existing curve
+    // When pinStart/pinEnd is set, anchor the side to the pinned endpoint so the curve
+    // never has to cross an existing curve just to leave its pinned root.
+    const preferredSide: (1 | -1)[] = existingPolys.map((ex, eIdx) => {
+      const signedAtPoint = (i: number): number | null => {
+        const p = pos[i];
+        const np = normals[i];
+        let bestDist = Infinity;
+        let bestSigned = 0;
+        for (let j = 0; j < ex.points.length - 1; j++) {
+          const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+          if (dot3(np, segN) < normalDotThreshold) continue;
+          const cp = closestPointOnSegmentInPlane(p, ex.points[j], ex.points[j + 1], np);
+          if (cp.dist < bestDist) {
+            bestDist = cp.dist;
+            const sideDir = norm3(cross3(np, cp.segDir));
+            bestSigned = dot3(cp.dPerp, sideDir);
+          }
+        }
+        return bestDist < Infinity ? bestSigned : null;
+      };
+
+      if (pinStart) {
+        const s0 = signedAtPoint(0);
+        if (s0 !== null && Math.abs(s0) > 1e-4) return s0 >= 0 ? 1 : -1;
+      }
+      if (pinEnd) {
+        const sEnd = signedAtPoint(n - 1);
+        if (sEnd !== null && Math.abs(sEnd) > 1e-4) return sEnd >= 0 ? 1 : -1;
+      }
+
+      let signedSum = 0;
+      for (let i = 0; i < n; i++) {
+        const s = signedAtPoint(i);
+        if (s !== null) {
+          const weight = i === 0 ? 1.0 : 1.0 - (i / Math.max(1, n - 1)) * 0.5;
+          signedSum += s * weight;
+        }
+      }
+      if (Math.abs(signedSum) > 1e-5) return signedSum >= 0 ? 1 : -1;
+      return (cIdx + eIdx) % 2 === 0 ? 1 : -1;
+    });
+
+    for (let pass = 0; pass < iterations; pass++) {
+      const disp: Vec3[] = Array.from({ length: n }, () => [0, 0, 0] as Vec3);
+      let anyPush = false;
+
+      // 1) Point-to-segment tangent-plane repulsion (closest segment per existing curve)
+      for (let i = 0; i < n; i++) {
+        if ((pinStart && i === 0) || (pinEnd && i === n - 1)) continue;
+        const p = pos[i];
+        const np = normals[i];
+        for (let e = 0; e < existingPolys.length; e++) {
+          const ex = existingPolys[e];
+          const sideSign = preferredSide[e];
+          let bestDist = Infinity;
+          let bestSigned = 0;
+          let bestDPerp: Vec3 = [0, 0, 0];
+          let bestSideDir: Vec3 = [1, 0, 0];
+          for (let j = 0; j < ex.points.length - 1; j++) {
+            const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+            if (dot3(np, segN) < normalDotThreshold) continue;
+            const cp = closestPointOnSegmentInPlane(p, ex.points[j], ex.points[j + 1], np);
+            if (cp.dist < bestDist) {
+              bestDist = cp.dist;
+              bestDPerp = cp.dPerp;
+              bestSideDir = norm3(cross3(np, cp.segDir));
+              bestSigned = dot3(cp.dPerp, bestSideDir);
+            }
+          }
+          if (bestDist === Infinity) continue;
+          const enforceSideLock = pinStart || pinEnd;
+          const wrongSide =
+            enforceSideLock && bestSigned * sideSign < -1e-4 && bestDist < minDistance * 2.5;
+          if (bestDist < minDistance || wrongSide) {
+            const pushDir: Vec3 =
+              !wrongSide && bestDist > 1e-5
+                ? [bestDPerp[0] / bestDist, bestDPerp[1] / bestDist, bestDPerp[2] / bestDist]
+                : scale3(bestSideDir, sideSign);
+            const mag = wrongSide
+              ? Math.min(minDistance * 1.4, (minDistance + bestDist) * 0.72)
+              : (minDistance - bestDist) * 0.85;
+            disp[i][0] += pushDir[0] * mag;
+            disp[i][1] += pushDir[1] * mag;
+            disp[i][2] += pushDir[2] * mag;
+            anyPush = true;
+          }
+        }
+      }
+
+      // 1b) Escape sandwiched saddle points where opposing neighbors cancel repulsion
+      for (let i = 0; i < n; i++) {
+        if ((pinStart && i === 0) || (pinEnd && i === n - 1)) continue;
+        const p = pos[i];
+        const np = normals[i];
+        let minHitDist = Infinity;
+        let hitCount = 0;
+        let escapeDir: Vec3 = [1, 0, 0];
+        for (let e = 0; e < existingPolys.length; e++) {
+          const ex = existingPolys[e];
+          let exBest = Infinity;
+          let exSide: Vec3 = [1, 0, 0];
+          for (let j = 0; j < ex.points.length - 1; j++) {
+            const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+            if (dot3(np, segN) < normalDotThreshold) continue;
+            const cp = closestPointOnSegmentInPlane(p, ex.points[j], ex.points[j + 1], np);
+            if (cp.dist < exBest) {
+              exBest = cp.dist;
+              exSide = norm3(cross3(np, cp.segDir));
+            }
+          }
+          if (exBest < minDistance) {
+            hitCount++;
+            if (exBest < minHitDist) {
+              minHitDist = exBest;
+              escapeDir = exSide;
+            }
+          }
+        }
+        if (hitCount >= 2 && len3(disp[i]) < minDistance * 0.25) {
+          // Pick whichever lateral side has more clearance from all existing curves
+          const testPos = add3(p, scale3(escapeDir, minDistance * 1.1));
+          const testNeg = add3(p, scale3(escapeDir, -minDistance * 1.1));
+          const clearanceAt = (candPos: Vec3): number => {
+            let best = Infinity;
+            for (let e = 0; e < existingPolys.length; e++) {
+              const ex = existingPolys[e];
+              for (let j = 0; j < ex.points.length - 1; j++) {
+                const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+                if (dot3(np, segN) < normalDotThreshold) continue;
+                const d = closestPointOnSegmentInPlane(candPos, ex.points[j], ex.points[j + 1], np).dist;
+                if (d < best) best = d;
+              }
+            }
+            return best;
+          };
+          const chosenSign = clearanceAt(testPos) >= clearanceAt(testNeg) ? 1 : -1;
+          disp[i] = scale3(escapeDir, chosenSign * minDistance * 1.2);
+          anyPush = true;
+        }
+      }
+
+      // 2) Segment-to-segment crossing check in tangent plane
+      for (let i = 0; i < n - 1; i++) {
+        const midN = norm3(add3(normals[i], normals[i + 1]));
+        for (let e = 0; e < existingPolys.length; e++) {
+          const ex = existingPolys[e];
+          const sideSign = preferredSide[e];
+          for (let j = 0; j < ex.points.length - 1; j++) {
+            const segN = norm3(add3(ex.normals[j], ex.normals[j + 1]));
+            if (dot3(midN, segN) < normalDotThreshold) continue;
+            if (segmentsCrossInPlane(pos[i], pos[i + 1], ex.points[j], ex.points[j + 1], midN)) {
+              const exDir = norm3(projectToTangent(sub3(ex.points[j + 1], ex.points[j]), midN));
+              const pushVec = scale3(norm3(cross3(midN, exDir)), sideSign * minDistance * 0.6);
+              if (!(pinStart && i === 0) && !(pinEnd && i === n - 1)) {
+                disp[i][0] += pushVec[0];
+                disp[i][1] += pushVec[1];
+                disp[i][2] += pushVec[2];
+                anyPush = true;
+              }
+              if (!(pinStart && i + 1 === 0) && !(pinEnd && i + 1 === n - 1)) {
+                disp[i + 1][0] += pushVec[0];
+                disp[i + 1][1] += pushVec[1];
+                disp[i + 1][2] += pushVec[2];
+                anyPush = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (!anyPush) break;
+
+      // 3) Smooth displacement along the curve so bends remain organic
+      const smooth: Vec3[] = disp.map((d) => [d[0], d[1], d[2]]);
+      for (let i = 1; i < n - 1; i++) {
+        smooth[i] = [
+          disp[i][0] * 0.6 + (disp[i - 1][0] + disp[i + 1][0]) * 0.2,
+          disp[i][1] * 0.6 + (disp[i - 1][1] + disp[i + 1][1]) * 0.2,
+          disp[i][2] * 0.6 + (disp[i - 1][2] + disp[i + 1][2]) * 0.2,
+        ];
+      }
+
+      const maxStep = minDistance * 1.4;
+      for (let i = 0; i < n; i++) {
+        if ((pinStart && i === 0) || (pinEnd && i === n - 1)) continue;
+        // Keep purely tangent displacement relative to the underlying face normal
+        let step = projectToTangent(smooth[i], normals[i]);
+        const stepLen = len3(step);
+        if (stepLen > maxStep) {
+          step = scale3(step, maxStep / stepLen);
+        }
+        pos[i] = add3(pos[i], step);
+
+        if (tris.length > 0) {
+          const nh = getNormalAndHit(pos[i], normals[i]);
+          normals[i] = nh.normal;
+          if (origDist[i] <= surfaceSnapLimit) {
+            const targetGap = Math.max(surfaceOffset, origGap[i]);
+            pos[i] = add3(nh.hitPos, scale3(nh.normal, targetGap));
+          } else {
+            const signed = dot3(sub3(pos[i], nh.hitPos), nh.normal);
+            if (signed < surfaceOffset) {
+              pos[i] = add3(pos[i], scale3(nh.normal, surfaceOffset - signed));
+            }
+          }
+        }
+      }
+    }
+
+    const rem = countPolylineOverlaps(pos, normals, existingPolys, minDistance, normalDotThreshold, pinStart, pinEnd);
+    totalOverlaps += rem;
+
+    const updatedRaw: CurveData = {
+      ...raw,
+      points: raw.points.map((pt, i) => ({
+        ...pt,
+        pos: [pos[i][0], pos[i][1], pos[i][2]],
+        normal: [normals[i][0], normals[i][1], normals[i][2]],
+      })),
+    };
+    const finalCurve =
+      updatedRaw.type === 'bezier' && updatedRaw.points.length >= 2
+        ? ensureExplicitBezierCurve(updatedRaw)
+        : updatedRaw;
+
+    accepted.push(finalCurve);
+    existingPolys.push(sampleCurveToPolyline(finalCurve, tris));
+  }
+
+  return {
+    curves: accepted,
+    allCurves: [...existing, ...accepted],
+    hasOverlap: totalOverlaps > 0,
+    overlapCount: totalOverlaps,
+  };
 }
 
 interface SpineCurve {
@@ -1723,7 +3036,8 @@ type EvalValue =
   | { kind: 'geometry'; value: MeshData }
   | { kind: 'curve'; value: CurveBundle }
   | { kind: 'points'; value: ScatterPoint[] }
-  | { kind: 'vector'; value: Vec3; pivot?: PivotSpec };
+  | { kind: 'vector'; value: Vec3; pivot?: PivotSpec }
+  | { kind: 'boolean'; value: boolean };
 
 function cloneSpine(s: SpineCurve): SpineCurve {
   return {
@@ -2467,6 +3781,79 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
 
 export interface GeometryEvalContext {
   faceGroups?: FaceGroup[];
+  /** Internal Repeat Zone state passed across iterations. */
+  repeatState?: Record<string, EvalValue | undefined>;
+  repeatIteration?: number;
+  repeatTotal?: number;
+  repeatOutputItems?: RepeatZoneItem[];
+  repeatOutputsCollector?: Record<string, EvalValue | undefined>;
+  isRepeatPass?: boolean;
+}
+
+const MAX_REPEAT_ITERATIONS = 64;
+const MAX_REPEAT_VERTS = 150000;
+
+function compareScalarValues(
+  a: number,
+  b: number,
+  op: NonNullable<GeometryNode['compareOp']>,
+  epsilon = 0.001
+): boolean {
+  const eps = Math.max(0, Number.isFinite(epsilon) ? epsilon : 0.001);
+  switch (op) {
+    case 'lessThan':
+      return a < b;
+    case 'lessEqual':
+      return a <= b;
+    case 'greaterThan':
+      return a > b;
+    case 'greaterEqual':
+      return a >= b;
+    case 'equal':
+      return Math.abs(a - b) <= eps;
+    case 'notEqual':
+      return Math.abs(a - b) > eps;
+  }
+}
+
+function compareIntValues(
+  a: number,
+  b: number,
+  op: NonNullable<GeometryNode['compareOp']>
+): boolean {
+  const ia = Math.round(a);
+  const ib = Math.round(b);
+  switch (op) {
+    case 'lessThan':
+      return ia < ib;
+    case 'lessEqual':
+      return ia <= ib;
+    case 'greaterThan':
+      return ia > ib;
+    case 'greaterEqual':
+      return ia >= ib;
+    case 'equal':
+      return ia === ib;
+    case 'notEqual':
+      return ia !== ib;
+  }
+}
+
+function getDefaultValueForKind(kind: GeometrySocketKind): EvalValue | undefined {
+  switch (kind) {
+    case 'geometry':
+      return { kind: 'geometry', value: createEmptyMesh() };
+    case 'curve':
+      return undefined;
+    case 'points':
+      return { kind: 'points', value: [] };
+    case 'number':
+      return { kind: 'number', value: 0 };
+    case 'vector':
+      return { kind: 'vector', value: [0, 0, 0] };
+    case 'boolean':
+      return { kind: 'boolean', value: false };
+  }
 }
 
 export interface PreviewCurveEntry {
@@ -2507,6 +3894,9 @@ export function evaluateGeometryNodeGraph(
   links.forEach((l) => incoming.set(`${l.toNodeId}:${l.toSocket}`, l));
 
   const cache = new Map<string, EvalValue>();
+  const repeatOutputsMap = new Map<string, Record<string, EvalValue | undefined>>();
+  const surfaceEndCache = new Map<string, { endPoint: ScatterPoint; path: ScatterPoint[] }>();
+  const nestedPreviewCurves: PreviewCurveEntry[] = [];
   const active = new Set<string>();
 
   const evalSocket = (nodeId: string, socketId: string): EvalValue | undefined => {
@@ -2527,7 +3917,22 @@ export function evaluateGeometryNodeGraph(
 
     const getNum = (inSocket: string, fallback: number): number => {
       const v = getInput(inSocket);
-      return v?.kind === 'number' && Number.isFinite(v.value) ? v.value : fallback;
+      if (v?.kind === 'number' && Number.isFinite(v.value)) return v.value;
+      if (v?.kind === 'boolean') return v.value ? 1 : 0;
+      return fallback;
+    };
+
+    const getBool = (inSocket: string, fallback: boolean): boolean => {
+      const v = getInput(inSocket);
+      if (v?.kind === 'boolean') return v.value;
+      if (v?.kind === 'number' && Number.isFinite(v.value)) return Math.abs(v.value) > 1e-6;
+      return fallback;
+    };
+
+    const getVec = (inSocket: string, fallback: Vec3): Vec3 => {
+      const v = getInput(inSocket);
+      if (v?.kind === 'vector') return [v.value[0], v.value[1], v.value[2]];
+      return [fallback[0], fallback[1], fallback[2]];
     };
 
     const getCurve = (inSocket: string): CurveBundle | undefined => {
@@ -2616,6 +4021,160 @@ export function evaluateGeometryNodeGraph(
         };
         break;
       }
+      case 'geoSeed': {
+        result = { kind: 'number', value: Math.round(node.seed ?? 1042) };
+        break;
+      }
+      case 'geoRandomValue': {
+        const dt = node.randomDataType ?? 'float';
+        const seed = getNum('seed', node.seed ?? 1042);
+        const id = getNum('id', node.randomId ?? 0);
+        const rand = mulberry32(hashSeedAndId(seed, id));
+        if (dt === 'boolean') {
+          const prob = clamp01(getNum('probability', node.randomProbability ?? 0.5));
+          result = { kind: 'boolean', value: rand() < prob };
+        } else if (dt === 'vector') {
+          const minV = getVec('minVec', node.vectorA ?? [0, 0, 0]);
+          const maxV = getVec('maxVec', node.vectorB ?? [1, 1, 1]);
+          result = {
+            kind: 'vector',
+            value: [
+              minV[0] + rand() * (maxV[0] - minV[0]),
+              minV[1] + rand() * (maxV[1] - minV[1]),
+              minV[2] + rand() * (maxV[2] - minV[2]),
+            ],
+          };
+        } else if (dt === 'int') {
+          const lo = Math.round(getNum('min', node.value ?? 0));
+          const hi = Math.round(getNum('max', node.valueB ?? 1));
+          const a = Math.min(lo, hi);
+          const b = Math.max(lo, hi);
+          result = { kind: 'number', value: a + Math.floor(rand() * (b - a + 1)) };
+        } else {
+          const lo = getNum('min', node.value ?? 0);
+          const hi = getNum('max', node.valueB ?? 1);
+          result = { kind: 'number', value: lo + rand() * (hi - lo) };
+        }
+        break;
+      }
+      case 'wave1D': {
+        const count = getNum('count', node.count ?? 6);
+        const amp = getNum('amplitude', node.waveAmplitude ?? 0.09);
+        const freq = getNum('frequency', node.waveFrequency ?? 1.5);
+        const phase = getNum('phase', node.wavePhase ?? 0);
+        const seed = getNum('seed', node.seed ?? 1042);
+        const wave = computeWave1DPoints(
+          count,
+          amp,
+          freq,
+          phase,
+          node.waveOctaves ?? 2,
+          node.waveAxis ?? 'random',
+          node.waveEnvelope ?? 'endsPinned',
+          seed
+        );
+        result =
+          socketId === 'value'
+            ? { kind: 'number', value: wave.lastValue }
+            : { kind: 'points', value: wave.points };
+        break;
+      }
+      case 'getPointAtIndex': {
+        const pts = getPts('points');
+        if (pts.length === 0) {
+          result =
+            socketId === 'point'
+              ? { kind: 'points', value: [] }
+              : socketId === 'normal'
+              ? { kind: 'vector', value: [0, 1, 0] }
+              : { kind: 'vector', value: [0, 0, 0] };
+          break;
+        }
+        const rawIdx = Math.round(getNum('index', node.pointIndex ?? 0));
+        const idx =
+          (node.indexWrapMode ?? 'wrap') === 'clamp'
+            ? Math.max(0, Math.min(pts.length - 1, rawIdx))
+            : ((rawIdx % pts.length) + pts.length) % pts.length;
+        const picked = pts[idx];
+        if (socketId === 'position') {
+          result = { kind: 'vector', value: [picked.pos[0], picked.pos[1], picked.pos[2]] };
+        } else if (socketId === 'normal') {
+          const nrm = picked.normal ?? [0, 1, 0];
+          result = { kind: 'vector', value: [nrm[0], nrm[1], nrm[2]] };
+        } else {
+          result = { kind: 'points', value: [picked] };
+        }
+        break;
+      }
+      case 'surfaceEndPoint': {
+        const startPts = getPts('startPoint');
+        const startPt: ScatterPoint = startPts[0] ?? { pos: [0, 0, 0], scale: 1, sun: 0, normal: [0, 1, 0] };
+        const surface = getGeo('surface');
+        const length = getNum('length', node.height ?? 0.95);
+        const offset = getNum('surfaceOffset', node.surfaceOffset ?? 0.02);
+        const seed = getNum('seed', node.seed ?? 1042);
+        const cacheKey = `${nodeId}:__surf_end`;
+        let computed = surfaceEndCache.get(cacheKey);
+        if (!computed) {
+          computed = computeSurfaceEndPointAndPath(
+            startPt,
+            surface,
+            node.direction ?? [0, -1, 0],
+            length,
+            node.segments ?? 8,
+            offset,
+            node.jitter ?? 0.15,
+            seed
+          );
+          surfaceEndCache.set(cacheKey, computed);
+        }
+        if (socketId === 'position') {
+          result = {
+            kind: 'vector',
+            value: [
+              computed.endPoint.pos[0],
+              computed.endPoint.pos[1],
+              computed.endPoint.pos[2],
+            ],
+          };
+        } else if (socketId === 'path') {
+          result = { kind: 'points', value: computed.path };
+        } else {
+          result = { kind: 'points', value: [computed.endPoint] };
+        }
+        break;
+      }
+      case 'vectorArray': {
+        const a = getPts('a');
+        const b = getPts('b');
+        const vLink = getInput('vector');
+        const singleVec = vLink?.kind === 'vector' ? ([vLink.value[0], vLink.value[1], vLink.value[2]] as Vec3) : undefined;
+        result = {
+          kind: 'points',
+          value: combineVectorArrays(a, b, singleVec, node.vectorArrayMode ?? 'append'),
+        };
+        break;
+      }
+      case 'curveFromVectors': {
+        const pts = getPts('points');
+        const res = getNum('resolution', node.curveResolution ?? 10);
+        const editorCurve = buildEditorCurveFromPoints(
+          pts,
+          node.editorCurveType ?? 'bezier',
+          res,
+          Boolean(node.curveCyclic)
+        );
+        result = {
+          kind: 'curve',
+          value: {
+            spine: makeEmptySpine(),
+            roots: null,
+            branches: null,
+            curves: [editorCurve],
+          },
+        };
+        break;
+      }
       case 'curveSpawnFromPoints': {
         const pts = getPts('points');
         const seed = getNum('seed', node.seed ?? 1042);
@@ -2656,6 +4215,50 @@ export function evaluateGeometryNodeGraph(
         result = { kind: 'curve', value: next };
         break;
       }
+      case 'resolveCurveOverlap': {
+        const src = getCurve('curve');
+        const existingBundle = getCurve('existingCurves');
+        const surface = getGeo('surface');
+        const clearance = getNum('clearance', node.minDistance ?? 0.095);
+        const surfOff = getNum('surfaceOffset', node.surfaceOffset ?? 0.02);
+        const candidates = src?.curves ?? [];
+        const existingCurves = existingBundle?.curves ?? [];
+        const resolved = resolveCurvesNonOverlap(candidates, existingCurves, surface, {
+          mode: node.overlapMode ?? 'push',
+          minDistance: clearance,
+          surfaceOffset: surfOff,
+          iterations: node.iterations ?? 10,
+          pinStart: node.overlapPinStart ?? true,
+          pinEnd: node.overlapPinEnd ?? false,
+          normalDotThreshold: node.overlapNormalDot ?? 0.15,
+        });
+        if (socketId === 'hasOverlap') {
+          result = { kind: 'boolean', value: resolved.hasOverlap };
+        } else if (socketId === 'overlapCount') {
+          result = { kind: 'number', value: resolved.overlapCount };
+        } else if (socketId === 'allCurves') {
+          result = {
+            kind: 'curve',
+            value: {
+              spine: existingBundle?.spine ?? src?.spine ?? makeEmptySpine(),
+              roots: existingBundle?.roots ?? null,
+              branches: existingBundle?.branches ?? null,
+              curves: resolved.allCurves,
+            },
+          };
+        } else {
+          result = src
+            ? {
+                kind: 'curve',
+                value: {
+                  ...cloneBundle(src),
+                  curves: resolved.curves,
+                },
+              }
+            : undefined;
+        }
+        break;
+      }
       case 'curvePreview': {
         const src = getCurve('curve');
         result = src ? { kind: 'curve', value: src } : undefined;
@@ -2676,6 +4279,188 @@ export function evaluateGeometryNodeGraph(
               : a
             : a + b;
         result = { kind: 'number', value: Number.isFinite(val) ? val : 0 };
+        break;
+      }
+      case 'compareNode': {
+        const dt = node.compareDataType ?? 'float';
+        const op = node.compareOp ?? 'greaterThan';
+        const eps = getNum('epsilon', node.compareEpsilon ?? 0.001);
+        let boolRes = false;
+        if (dt === 'float') {
+          const a = getNum('a', node.value ?? 0);
+          const b = getNum('b', node.valueB ?? 0);
+          boolRes = compareScalarValues(a, b, op, eps);
+        } else if (dt === 'int') {
+          const a = getNum('a', node.value ?? 0);
+          const b = getNum('b', node.valueB ?? 0);
+          boolRes = compareIntValues(a, b, op);
+        } else {
+          const mode = node.compareVectorMode ?? 'element';
+          const va = getVec('vectorA', node.vectorA ?? [0, 0, 0]);
+          const vb = getVec('vectorB', node.vectorB ?? [0, 0, 0]);
+          if (mode === 'element') {
+            boolRes =
+              compareScalarValues(va[0], vb[0], op, eps) &&
+              compareScalarValues(va[1], vb[1], op, eps) &&
+              compareScalarValues(va[2], vb[2], op, eps);
+          } else if (mode === 'length') {
+            const la = Math.hypot(va[0], va[1], va[2]);
+            const lb = Math.hypot(vb[0], vb[1], vb[2]);
+            boolRes = compareScalarValues(la, lb, op, eps);
+          } else if (mode === 'average') {
+            const aa = (va[0] + va[1] + va[2]) / 3;
+            const ab = (vb[0] + vb[1] + vb[2]) / 3;
+            boolRes = compareScalarValues(aa, ab, op, eps);
+          } else if (mode === 'dotProduct') {
+            const dot = va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2];
+            const c = getNum('c', node.compareC ?? 0);
+            boolRes = compareScalarValues(dot, c, op, eps);
+          } else {
+            // direction: compare angle between normalized vectors against threshold (degrees)
+            const la = Math.hypot(va[0], va[1], va[2]);
+            const lb = Math.hypot(vb[0], vb[1], vb[2]);
+            const thresholdRad =
+              (Math.max(0, Math.min(180, getNum('angle', node.compareAngleDeg ?? 5))) * Math.PI) /
+              180;
+            if (la < 1e-8 || lb < 1e-8) {
+              boolRes = op === 'notEqual';
+            } else {
+              const cosAng = Math.max(
+                -1,
+                Math.min(1, (va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2]) / (la * lb))
+              );
+              const ang = Math.acos(cosAng);
+              boolRes = compareScalarValues(ang, thresholdRad, op, 1e-5);
+            }
+          }
+        }
+        result = { kind: 'boolean', value: boolRes };
+        break;
+      }
+      case 'switchNode': {
+        const dt: GeometrySocketKind = node.switchDataType ?? 'geometry';
+        const cond = getBool('switch', Boolean(node.switchValue));
+        const chosenSocket = cond ? 'true' : 'false';
+        const link = incoming.get(`${nodeId}:${chosenSocket}`);
+        // Lazy evaluation: only evaluate the active branch (just like Blender Switch!)
+        if (link) {
+          const branchVal = evalSocket(link.fromNodeId, link.fromSocket);
+          if (branchVal) {
+            if (dt === 'number' && branchVal.kind === 'boolean') {
+              result = { kind: 'number', value: branchVal.value ? 1 : 0 };
+            } else if (dt === 'boolean' && branchVal.kind === 'number') {
+              result = { kind: 'boolean', value: Math.abs(branchVal.value) > 1e-6 };
+            } else if (branchVal.kind === dt) {
+              result = branchVal;
+            }
+          }
+        } else {
+          if (dt === 'number') {
+            result = { kind: 'number', value: cond ? (node.valueB ?? 1) : (node.value ?? 0) };
+          } else if (dt === 'boolean') {
+            result = { kind: 'boolean', value: cond ? Boolean(node.boolTrue ?? true) : Boolean(node.boolFalse ?? false) };
+          } else if (dt === 'vector') {
+            const vec = cond ? (node.vectorB ?? [1, 1, 1]) : (node.vectorA ?? [0, 0, 0]);
+            result = { kind: 'vector', value: [vec[0], vec[1], vec[2]] };
+          } else {
+            result = getDefaultValueForKind(dt);
+          }
+        }
+        break;
+      }
+      case 'repeatZoneInput': {
+        if (socketId === 'iteration') {
+          result = { kind: 'number', value: context?.repeatIteration ?? 0 };
+        } else if (socketId === 'iterations') {
+          result = { kind: 'number', value: context?.repeatTotal ?? 0 };
+        } else {
+          result = context?.repeatState?.[socketId];
+        }
+        break;
+      }
+      case 'repeatZoneOutput': {
+        result = getInput(socketId);
+        break;
+      }
+      case 'repeatZone': {
+        const outCacheKey = `${nodeId}:__repeat_outputs`;
+        let cachedOutputs = repeatOutputsMap.get(outCacheKey);
+        if (!cachedOutputs) {
+          const items = getRepeatZoneItems(node);
+          const iterations = Math.max(
+            0,
+            Math.min(MAX_REPEAT_ITERATIONS, Math.round(getNum('iterations', node.iterations ?? 3)))
+          );
+          const runCount =
+            typeof node.inspectionIndex === 'number' &&
+            Number.isFinite(node.inspectionIndex) &&
+            node.inspectionIndex >= 0
+              ? Math.min(iterations, Math.floor(node.inspectionIndex) + 1)
+              : iterations;
+
+          const state: Record<string, EvalValue | undefined> = {};
+          for (const item of items) {
+            const incomingVal = getInput(item.id);
+            if (incomingVal) {
+              if (item.kind === 'number' && incomingVal.kind === 'boolean') {
+                state[item.id] = { kind: 'number', value: incomingVal.value ? 1 : 0 };
+              } else if (item.kind === 'boolean' && incomingVal.kind === 'number') {
+                state[item.id] = { kind: 'boolean', value: Math.abs(incomingVal.value) > 1e-6 };
+              } else if (incomingVal.kind === item.kind) {
+                state[item.id] = incomingVal;
+              } else {
+                state[item.id] = getDefaultValueForKind(item.kind);
+              }
+            } else {
+              state[item.id] = getDefaultValueForKind(item.kind);
+            }
+          }
+
+          const childNodes = node.childNodes ?? [];
+          const childLinks = node.childLinks ?? [];
+          const hasChildOut = childNodes.some((c) => c.type === 'repeatZoneOutput');
+
+          if (hasChildOut && runCount > 0) {
+            for (let iter = 0; iter < runCount; iter++) {
+              const collector: Record<string, EvalValue | undefined> = {};
+              const passRes = evaluateGeometryNodeGraph(childNodes, childLinks, baseMesh, {
+                faceGroups: context?.faceGroups,
+                repeatState: state,
+                repeatIteration: iter,
+                repeatTotal: iterations,
+                repeatOutputItems: items,
+                repeatOutputsCollector: collector,
+                isRepeatPass: true,
+              });
+              let exceededCap = false;
+              for (const item of items) {
+                const nextVal = collector[item.id];
+                if (nextVal !== undefined) {
+                  if (nextVal.kind === 'geometry' && nextVal.value.vertices.length > MAX_REPEAT_VERTS) {
+                    exceededCap = true;
+                  }
+                  state[item.id] = nextVal;
+                } else {
+                  state[item.id] = getDefaultValueForKind(item.kind);
+                }
+              }
+              // Surface Curve Viewer debug overlays from EVERY iteration with unique IDs
+              if (passRes.previewCurves.length > 0) {
+                for (const entry of passRes.previewCurves) {
+                  nestedPreviewCurves.push({
+                    ...entry,
+                    nodeId: `${entry.nodeId}__i${iter}`,
+                  });
+                }
+              }
+              if (exceededCap) break;
+            }
+          }
+
+          cachedOutputs = state;
+          repeatOutputsMap.set(outCacheKey, cachedOutputs);
+        }
+        result = cachedOutputs[socketId];
         break;
       }
       case 'curveLine': {
@@ -3260,13 +5045,23 @@ export function evaluateGeometryNodeGraph(
       }
       case 'transformGeometry': {
         const src = getGeo('geometry');
+        const baseLoc = node.location ?? [0, 0, 0];
+        const baseRot = node.rotation ?? [0, 0, 0];
+        const baseScale = node.scale ?? [1, 1, 1];
+        const locY = getNum('offsetY', baseLoc[1]);
+        const rotY = getNum('rotY', baseRot[1]);
+        const hasScaleLink = incoming.has(`${nodeId}:scale`);
+        const scaleVal = hasScaleLink ? Math.max(0.01, getNum('scale', baseScale[0])) : 1;
+        const finalScale: [number, number, number] = hasScaleLink
+          ? [scaleVal, scaleVal, scaleVal]
+          : baseScale;
         result = {
           kind: 'geometry',
           value: transformMeshData(
             src,
-            node.location ?? [0, 0, 0],
-            node.rotation ?? [0, 0, 0],
-            node.scale ?? [1, 1, 1]
+            [baseLoc[0], locY, baseLoc[2]],
+            [baseRot[0], rotY, baseRot[2]],
+            finalScale
           ),
         };
         break;
@@ -3305,7 +5100,17 @@ export function evaluateGeometryNodeGraph(
     return result;
   };
 
-  const outputNode = nodes.find((n) => n.type === 'groupOutput');
+  // If evaluating inside a Repeat Zone pass, collect Repeat Output sockets instead of Group Output.
+  if (context?.isRepeatPass && context.repeatOutputsCollector) {
+    const repeatOutNode = nodes.find((n) => n.type === 'repeatZoneOutput');
+    if (repeatOutNode) {
+      for (const item of context.repeatOutputItems ?? []) {
+        context.repeatOutputsCollector[item.id] = evalSocket(repeatOutNode.id, item.id);
+      }
+    }
+  }
+
+  const outputNode = context?.isRepeatPass ? undefined : nodes.find((n) => n.type === 'groupOutput');
   const primary = outputNode
     ? (() => {
         const v = evalSocket(outputNode.id, 'geometry');
@@ -3320,7 +5125,7 @@ export function evaluateGeometryNodeGraph(
     : createEmptyMesh();
 
   // Collect debug Curve Viewer overlays even when wired as standalone side branches.
-  const previewCurves: PreviewCurveEntry[] = [];
+  const previewCurves: PreviewCurveEntry[] = [...nestedPreviewCurves];
   for (const node of nodes) {
     if (node.type !== 'curvePreview' || node.previewEnabled === false) continue;
     const link = incoming.get(`${node.id}:curve`);
@@ -3622,10 +5427,26 @@ export function createAnimeHairGeometryNodeGraph(options?: {
   strandLength?: number;
 }): GeometryNodeGraphData {
   const seed = options?.seed ?? 1042;
-  const strandCount = Math.max(8, Math.min(10, Math.round(options?.strandCount ?? 9)));
   const strandLength = options?.strandLength ?? 0.95;
+  const rzId = 'hair-repeat';
 
   const nodes: GeometryNode[] = [
+    {
+      id: 'hair-seed',
+      type: 'geoSeed',
+      name: 'Seed (Global)',
+      seed,
+    },
+    {
+      id: 'hair-rand-count',
+      type: 'geoRandomValue',
+      name: 'Random Count (8–10)',
+      randomDataType: 'int',
+      value: 8,
+      valueB: 10,
+      randomId: 0,
+      seed,
+    },
     {
       id: 'hair-base',
       type: 'geometryInput',
@@ -3662,7 +5483,7 @@ export function createAnimeHairGeometryNodeGraph(options?: {
       id: 'hair-starts',
       type: 'curveToPoints',
       name: 'Curve to Points (Start Helai)',
-      count: strandCount,
+      count: 10,
       startT: 0,
       endT: 1,
       radialOffset: 0,
@@ -3670,43 +5491,149 @@ export function createAnimeHairGeometryNodeGraph(options?: {
       includeTip: false,
     },
     {
-      id: 'hair-strands',
-      type: 'curveSpawnFromPoints',
-      name: 'Points to Curves (Gravity -Y)',
-      direction: [0, -1, 0],
-      height: strandLength,
-      segments: 6,
-      jitter: 0.25,
-      seed,
-    },
-    {
-      id: 'hair-shrinkwrap',
-      type: 'shrinkwrapCurve',
-      name: 'Shrinkwrap Curve (Surface)',
-      surfaceOffset: 0.02,
-    },
-    {
-      id: 'hair-preview-strands',
-      type: 'curvePreview',
-      name: 'Viewer: Helai (Kuning)',
-      previewColor: '#facc15',
-      showPreviewPoints: true,
-      showPreviewHandles: false,
-      previewEnabled: true,
-      previewOnTop: true,
-    },
-    {
-      id: 'hair-mesh',
-      type: 'curveToMesh',
-      name: 'Curve to Mesh (Helai Anime)',
-      curveProfile: 'flat',
-      curveDepth: 0.025,
-      curveExtrude: 0.07,
-      curveTaperStart: 0.72,
-      curveTaper: 0.08,
-      curveResolution: 8,
-      radialSegments: 6,
-      capBottom: true,
+      id: rzId,
+      type: 'repeatZone',
+      name: 'Repeat Zone (Hair Strands)',
+      iterations: 9,
+      repeatItems: [
+        { id: 'geometry', name: 'Geometry', kind: 'geometry' },
+        { id: 'startPoints', name: 'Start Points', kind: 'points' },
+        { id: 'surface', name: 'Surface (FG)', kind: 'geometry' },
+        { id: 'seed', name: 'Seed', kind: 'number' },
+        { id: 'curves', name: 'Curves (History)', kind: 'curve' },
+      ],
+      childNodes: [
+        { id: `${rzId}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+        {
+          id: `${rzId}-start`,
+          type: 'getPointAtIndex',
+          name: 'Get Start Point (Loop Index)',
+          pointIndex: 0,
+          indexWrapMode: 'wrap',
+        },
+        {
+          id: `${rzId}-rand-seed`,
+          type: 'geoRandomValue',
+          name: 'Random Strand Seed',
+          randomDataType: 'int',
+          value: 1,
+          valueB: 9999,
+          randomId: 0,
+          seed,
+        },
+        {
+          id: `${rzId}-wave`,
+          type: 'wave1D',
+          name: 'Wave 1D (Random)',
+          count: 5,
+          waveAxis: 'random',
+          waveAmplitude: 0.08,
+          waveFrequency: 1.4,
+          wavePhase: 0,
+          waveOctaves: 2,
+          waveEnvelope: 'endsPinned',
+          seed,
+        },
+        {
+          id: `${rzId}-arr-1`,
+          type: 'vectorArray',
+          name: 'Array of Vector (Start + Wave)',
+          vectorArrayMode: 'append',
+        },
+        {
+          id: `${rzId}-end`,
+          type: 'surfaceEndPoint',
+          name: 'Surface End Point (No-Clip)',
+          direction: [0, -1, 0],
+          height: strandLength,
+          segments: 8,
+          surfaceOffset: 0.02,
+          jitter: 0.2,
+          seed,
+        },
+        {
+          id: `${rzId}-arr-2`,
+          type: 'vectorArray',
+          name: 'Array of Vector (+ End Point)',
+          vectorArrayMode: 'bridgeEnd',
+        },
+        {
+          id: `${rzId}-curve`,
+          type: 'curveFromVectors',
+          name: 'Bezier Curve (Editor API)',
+          editorCurveType: 'bezier',
+          curveResolution: 10,
+          curveCyclic: false,
+        },
+        {
+          id: `${rzId}-overlap`,
+          type: 'resolveCurveOverlap',
+          name: 'Curve Non-Overlap (Face Normal)',
+          overlapMode: 'push',
+          minDistance: 0.095,
+          surfaceOffset: 0.02,
+          iterations: 10,
+          overlapPinStart: true,
+          overlapPinEnd: false,
+          overlapNormalDot: 0.15,
+        },
+        {
+          id: `${rzId}-preview`,
+          type: 'curvePreview',
+          name: 'Viewer: Helai (Kuning)',
+          previewColor: '#facc15',
+          showPreviewPoints: true,
+          showPreviewHandles: false,
+          previewEnabled: true,
+          previewOnTop: true,
+        },
+        {
+          id: `${rzId}-plane`,
+          type: 'curveToMesh',
+          name: 'Curve to Mesh (Plane)',
+          curveProfile: 'plane',
+          curveDepth: 0.02,
+          curveExtrude: 0.07,
+          curveTaperStart: 0.72,
+          curveTaper: 0.1,
+          curveResolution: 10,
+          radialSegments: 4,
+          capBottom: false,
+        },
+        {
+          id: `${rzId}-join`,
+          type: 'joinGeometry',
+          name: 'Join Geometry (Accumulate)',
+        },
+        { id: `${rzId}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+      ],
+      childLinks: [
+        { id: 'hr-l1', fromNodeId: `${rzId}-in`, fromSocket: 'startPoints', toNodeId: `${rzId}-start`, toSocket: 'points' },
+        { id: 'hr-l2', fromNodeId: `${rzId}-in`, fromSocket: 'iteration', toNodeId: `${rzId}-start`, toSocket: 'index' },
+        { id: 'hr-l3', fromNodeId: `${rzId}-in`, fromSocket: 'seed', toNodeId: `${rzId}-rand-seed`, toSocket: 'seed' },
+        { id: 'hr-l4', fromNodeId: `${rzId}-in`, fromSocket: 'iteration', toNodeId: `${rzId}-rand-seed`, toSocket: 'id' },
+        { id: 'hr-l5', fromNodeId: `${rzId}-rand-seed`, fromSocket: 'value', toNodeId: `${rzId}-wave`, toSocket: 'seed' },
+        { id: 'hr-l6', fromNodeId: `${rzId}-start`, fromSocket: 'point', toNodeId: `${rzId}-arr-1`, toSocket: 'a' },
+        { id: 'hr-l7', fromNodeId: `${rzId}-wave`, fromSocket: 'points', toNodeId: `${rzId}-arr-1`, toSocket: 'b' },
+        { id: 'hr-l8', fromNodeId: `${rzId}-start`, fromSocket: 'point', toNodeId: `${rzId}-end`, toSocket: 'startPoint' },
+        { id: 'hr-l9', fromNodeId: `${rzId}-in`, fromSocket: 'surface', toNodeId: `${rzId}-end`, toSocket: 'surface' },
+        { id: 'hr-l10', fromNodeId: `${rzId}-rand-seed`, fromSocket: 'value', toNodeId: `${rzId}-end`, toSocket: 'seed' },
+        { id: 'hr-l11', fromNodeId: `${rzId}-arr-1`, fromSocket: 'points', toNodeId: `${rzId}-arr-2`, toSocket: 'a' },
+        { id: 'hr-l12', fromNodeId: `${rzId}-end`, fromSocket: 'endPoint', toNodeId: `${rzId}-arr-2`, toSocket: 'b' },
+        { id: 'hr-l13', fromNodeId: `${rzId}-arr-2`, fromSocket: 'points', toNodeId: `${rzId}-curve`, toSocket: 'points' },
+        { id: 'hr-l14', fromNodeId: `${rzId}-curve`, fromSocket: 'curve', toNodeId: `${rzId}-overlap`, toSocket: 'curve' },
+        { id: 'hr-l14b', fromNodeId: `${rzId}-in`, fromSocket: 'curves', toNodeId: `${rzId}-overlap`, toSocket: 'existingCurves' },
+        { id: 'hr-l14c', fromNodeId: `${rzId}-in`, fromSocket: 'surface', toNodeId: `${rzId}-overlap`, toSocket: 'surface' },
+        { id: 'hr-l14d', fromNodeId: `${rzId}-overlap`, fromSocket: 'curve', toNodeId: `${rzId}-preview`, toSocket: 'curve' },
+        { id: 'hr-l14e', fromNodeId: `${rzId}-overlap`, fromSocket: 'allCurves', toNodeId: `${rzId}-out`, toSocket: 'curves' },
+        { id: 'hr-l15', fromNodeId: `${rzId}-preview`, fromSocket: 'curve', toNodeId: `${rzId}-plane`, toSocket: 'curve' },
+        { id: 'hr-l16', fromNodeId: `${rzId}-in`, fromSocket: 'geometry', toNodeId: `${rzId}-join`, toSocket: 'geometryA' },
+        { id: 'hr-l17', fromNodeId: `${rzId}-plane`, fromSocket: 'geometry', toNodeId: `${rzId}-join`, toSocket: 'geometryB' },
+        { id: 'hr-l18', fromNodeId: `${rzId}-join`, fromSocket: 'geometry', toNodeId: `${rzId}-out`, toSocket: 'geometry' },
+        { id: 'hr-l19', fromNodeId: `${rzId}-in`, fromSocket: 'startPoints', toNodeId: `${rzId}-out`, toSocket: 'startPoints' },
+        { id: 'hr-l20', fromNodeId: `${rzId}-in`, fromSocket: 'surface', toNodeId: `${rzId}-out`, toSocket: 'surface' },
+        { id: 'hr-l21', fromNodeId: `${rzId}-in`, fromSocket: 'seed', toNodeId: `${rzId}-out`, toSocket: 'seed' },
+      ],
     },
     {
       id: 'hair-join',
@@ -3721,25 +5648,133 @@ export function createAnimeHairGeometryNodeGraph(options?: {
   ];
 
   const links: GeometryLink[] = [
+    { id: 'hl-rc-s', fromNodeId: 'hair-seed', fromSocket: 'seed', toNodeId: 'hair-rand-count', toSocket: 'seed' },
     { id: 'hl-fg', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-face-group', toSocket: 'geometry' },
     { id: 'hl-pt', fromNodeId: 'hair-face-group', fromSocket: 'geometry', toNodeId: 'hair-parting', toSocket: 'geometry' },
+    { id: 'hl-pt-s', fromNodeId: 'hair-seed', fromSocket: 'seed', toNodeId: 'hair-parting', toSocket: 'seed' },
     { id: 'hl-pv-pt', fromNodeId: 'hair-parting', fromSocket: 'curve', toNodeId: 'hair-preview-parting', toSocket: 'curve' },
     { id: 'hl-st', fromNodeId: 'hair-preview-parting', fromSocket: 'curve', toNodeId: 'hair-starts', toSocket: 'curve' },
-    { id: 'hl-sp', fromNodeId: 'hair-starts', fromSocket: 'points', toNodeId: 'hair-strands', toSocket: 'points' },
-    { id: 'hl-sw-c', fromNodeId: 'hair-strands', fromSocket: 'curve', toNodeId: 'hair-shrinkwrap', toSocket: 'curve' },
-    { id: 'hl-sw-g', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-shrinkwrap', toSocket: 'geometry' },
-    { id: 'hl-pv-st', fromNodeId: 'hair-shrinkwrap', fromSocket: 'curve', toNodeId: 'hair-preview-strands', toSocket: 'curve' },
-    { id: 'hl-cm', fromNodeId: 'hair-preview-strands', fromSocket: 'curve', toNodeId: 'hair-mesh', toSocket: 'curve' },
+    { id: 'hl-rz-it', fromNodeId: 'hair-rand-count', fromSocket: 'value', toNodeId: rzId, toSocket: 'iterations' },
+    { id: 'hl-rz-sp', fromNodeId: 'hair-starts', fromSocket: 'points', toNodeId: rzId, toSocket: 'startPoints' },
+    { id: 'hl-rz-sf', fromNodeId: 'hair-face-group', fromSocket: 'geometry', toNodeId: rzId, toSocket: 'surface' },
+    { id: 'hl-rz-sd', fromNodeId: 'hair-seed', fromSocket: 'seed', toNodeId: rzId, toSocket: 'seed' },
     { id: 'hl-jn-a', fromNodeId: 'hair-base', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryA' },
-    { id: 'hl-jn-b', fromNodeId: 'hair-mesh', fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryB' },
+    { id: 'hl-jn-b', fromNodeId: rzId, fromSocket: 'geometry', toNodeId: 'hair-join', toSocket: 'geometryB' },
     { id: 'hl-out-p', fromNodeId: 'hair-join', fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'geometry' },
-    { id: 'hl-out-s', fromNodeId: 'hair-mesh', fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'secondary' },
+    { id: 'hl-out-s', fromNodeId: rzId, fromSocket: 'geometry', toNodeId: 'hair-output', toSocket: 'secondary' },
   ];
 
   return {
     nodes,
     links,
     label: 'Prosedural Anime Hair',
+  };
+}
+
+export function createRepeatLogicDemoGraph(): GeometryNodeGraphData {
+  const rzId = 'demo-repeat-zone';
+  return {
+    nodes: [
+      {
+        id: rzId,
+        type: 'repeatZone',
+        name: 'Repeat Zone (Spiral Tower)',
+        iterations: 6,
+        repeatItems: [{ id: 'geometry', name: 'Geometry', kind: 'geometry' }],
+        childNodes: [
+          { id: `${rzId}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+          {
+            id: `${rzId}-cmp`,
+            type: 'compareNode',
+            name: 'Compare (Iter ≥ 3)',
+            compareDataType: 'int',
+            compareOp: 'greaterEqual',
+            compareVectorMode: 'element',
+            compareEpsilon: 0.001,
+            value: 0,
+            valueB: 3,
+          },
+          {
+            id: `${rzId}-cube`,
+            type: 'meshPrimitive',
+            name: 'Base Cube',
+            primitiveShape: 'cube',
+            size: 0.72,
+            height: 0.56,
+            radialSegments: 6,
+            noise: 0,
+            seed: 101,
+          },
+          {
+            id: `${rzId}-cone`,
+            type: 'meshPrimitive',
+            name: 'Top Cone Skirt',
+            primitiveShape: 'coneSkirt',
+            size: 0.62,
+            height: 0.78,
+            radialSegments: 8,
+            noise: 0.06,
+            seed: 202,
+          },
+          {
+            id: `${rzId}-switch`,
+            type: 'switchNode',
+            name: 'Switch (Cube / Cone)',
+            switchDataType: 'geometry',
+            switchValue: false,
+          },
+          {
+            id: `${rzId}-step-y`,
+            type: 'geoMath',
+            name: 'Height Step (× 0.66)',
+            operation: 'multiply',
+            value: 0,
+            valueB: 0.66,
+          },
+          {
+            id: `${rzId}-step-rot`,
+            type: 'geoMath',
+            name: 'Twist Step (× 24°)',
+            operation: 'multiply',
+            value: 0,
+            valueB: 24,
+          },
+          {
+            id: `${rzId}-xf`,
+            type: 'transformGeometry',
+            name: 'Transform Step',
+            location: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+          },
+          {
+            id: `${rzId}-join`,
+            type: 'joinGeometry',
+            name: 'Join Geometry',
+          },
+          { id: `${rzId}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+        ],
+        childLinks: [
+          { id: 'rd-l1', fromNodeId: `${rzId}-in`, fromSocket: 'iteration', toNodeId: `${rzId}-cmp`, toSocket: 'a' },
+          { id: 'rd-l2', fromNodeId: `${rzId}-cmp`, fromSocket: 'result', toNodeId: `${rzId}-switch`, toSocket: 'switch' },
+          { id: 'rd-l3', fromNodeId: `${rzId}-cube`, fromSocket: 'geometry', toNodeId: `${rzId}-switch`, toSocket: 'false' },
+          { id: 'rd-l4', fromNodeId: `${rzId}-cone`, fromSocket: 'geometry', toNodeId: `${rzId}-switch`, toSocket: 'true' },
+          { id: 'rd-l5', fromNodeId: `${rzId}-in`, fromSocket: 'iteration', toNodeId: `${rzId}-step-y`, toSocket: 'valueA' },
+          { id: 'rd-l6', fromNodeId: `${rzId}-in`, fromSocket: 'iteration', toNodeId: `${rzId}-step-rot`, toSocket: 'valueA' },
+          { id: 'rd-l7', fromNodeId: `${rzId}-switch`, fromSocket: 'output', toNodeId: `${rzId}-xf`, toSocket: 'geometry' },
+          { id: 'rd-l8', fromNodeId: `${rzId}-step-y`, fromSocket: 'value', toNodeId: `${rzId}-xf`, toSocket: 'offsetY' },
+          { id: 'rd-l9', fromNodeId: `${rzId}-step-rot`, fromSocket: 'value', toNodeId: `${rzId}-xf`, toSocket: 'rotY' },
+          { id: 'rd-l10', fromNodeId: `${rzId}-in`, fromSocket: 'geometry', toNodeId: `${rzId}-join`, toSocket: 'geometryA' },
+          { id: 'rd-l11', fromNodeId: `${rzId}-xf`, fromSocket: 'geometry', toNodeId: `${rzId}-join`, toSocket: 'geometryB' },
+          { id: 'rd-l12', fromNodeId: `${rzId}-join`, fromSocket: 'geometry', toNodeId: `${rzId}-out`, toSocket: 'geometry' },
+        ],
+      },
+      createDefaultGeometryNode('groupOutput', 'demo-out'),
+    ],
+    links: [
+      { id: 'rd-out', fromNodeId: rzId, fromSocket: 'geometry', toNodeId: 'demo-out', toSocket: 'geometry' },
+    ],
+    label: 'Repeat + Switch + Compare Demo',
   };
 }
 

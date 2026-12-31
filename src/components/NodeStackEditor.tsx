@@ -167,6 +167,13 @@ export interface NodeStackEditorProps<
   onPrepareChildGraph?: (node: TNode) => { nodes: TNode[]; links: TLink[] } | null;
   /** Optional hook to keep a parented node's child graph in sync when editing its outer controls. */
   syncParentPatch?: (node: TNode, patch: Partial<TNode>) => Partial<TNode>;
+  /** Optional custom label and accent color ('cyan' | 'rose') for parented group/zone nodes. */
+  getParentedBadge?: (
+    node: TNode,
+    childCount: number
+  ) => { label: string; actionLabel?: string; accent?: 'cyan' | 'rose' } | null;
+  /** Optional guard to hide delete/duplicate buttons for zone boundary input nodes. */
+  isProtectedNode?: (node: TNode) => boolean;
 
   // Slots
   sidebarExtra?: React.ReactNode;
@@ -285,6 +292,8 @@ export function NodeStackEditor<
   getObjectAddonInfo,
   onPrepareChildGraph,
   syncParentPatch,
+  getParentedBadge,
+  isProtectedNode,
   sidebarExtra,
   mainHeaderExtra,
   mainTopBanner,
@@ -987,6 +996,11 @@ export function NodeStackEditor<
                       const childCount = Array.isArray(node.childNodes)
                         ? node.childNodes.length
                         : preparedChild?.nodes.length ?? 0;
+                      const parentedBadge = isParented
+                        ? getParentedBadge?.(node, childCount) ?? null
+                        : null;
+                      const isRoseZone = parentedBadge?.accent === 'rose';
+                      const isProtected = Boolean(isProtectedNode?.(node));
 
                       return (
                         <article
@@ -998,12 +1012,16 @@ export function NodeStackEditor<
                                 ? 'border-2 border-dashed border-amber-400/55 shadow-[0_0_16px_rgba(251,191,36,0.16)] opacity-65'
                                 : 'border border-amber-500/35 opacity-65'
                               : isParented
-                              ? 'border-2 border-dashed border-cyan-300/85 shadow-[0_0_24px_rgba(34,211,238,0.28)] hover:shadow-[0_0_30px_rgba(34,211,238,0.42)]'
+                              ? isRoseZone
+                                ? 'border-2 border-dashed border-rose-400/85 shadow-[0_0_24px_rgba(244,63,94,0.24)] hover:shadow-[0_0_30px_rgba(244,63,94,0.38)]'
+                                : 'border-2 border-dashed border-cyan-300/85 shadow-[0_0_24px_rgba(34,211,238,0.28)] hover:shadow-[0_0_30px_rgba(34,211,238,0.42)]'
                               : `border shadow-lg ${getNodeBorderClass(node)}`
                           } ${
                             selectedNodeId === node.id
                               ? isParented
-                                ? 'ring-2 ring-cyan-300/80'
+                                ? isRoseZone
+                                  ? 'ring-2 ring-rose-300/80'
+                                  : 'ring-2 ring-cyan-300/80'
                                 : 'ring-2 ring-amber-400/70'
                               : ''
                           } ${
@@ -1049,8 +1067,9 @@ export function NodeStackEditor<
                                   }
                                 : isParented && !isNodeAddonDisabled
                                 ? {
-                                    background:
-                                      'linear-gradient(90deg, rgba(8,145,178,0.28), rgba(37,46,58,0.95))',
+                                    background: isRoseZone
+                                      ? 'linear-gradient(90deg, rgba(225,29,72,0.28), rgba(37,46,58,0.95))'
+                                      : 'linear-gradient(90deg, rgba(8,145,178,0.28), rgba(37,46,58,0.95))',
                                   }
                                 : { backgroundColor: '#252e3a' }
                             }
@@ -1092,6 +1111,8 @@ export function NodeStackEditor<
                                 className={`w-3.5 h-3.5 shrink-0 ${
                                   isNodeAddonDisabled
                                     ? 'text-amber-300'
+                                    : isRoseZone
+                                    ? 'text-rose-300'
                                     : 'text-cyan-300'
                                 }`}
                               />
@@ -1200,7 +1221,7 @@ export function NodeStackEditor<
                               >
                                 <ArrowDownToLine className="w-3 h-3" />
                               </button>
-                              {!isOutput && (
+                              {!isOutput && !isProtected && (
                                 <>
                                   <button
                                     type="button"
@@ -1244,7 +1265,7 @@ export function NodeStackEditor<
                                   <Split className="w-3 h-3" />
                                 </button>
                               )}
-                              {!isOutput && (
+                              {!isOutput && !isProtected && (
                                 <button
                                   type="button"
                                   onClick={(event) => {
@@ -1274,15 +1295,22 @@ export function NodeStackEditor<
                               } ${
                                 isNodeAddonDisabled
                                   ? 'border-amber-400/25 bg-amber-500/10 text-amber-200/70 cursor-not-allowed'
+                                  : isRoseZone
+                                  ? 'border-rose-400/45 bg-rose-500/12 hover:bg-rose-400/20 text-rose-100'
                                   : 'border-cyan-300/40 bg-cyan-500/10 hover:bg-cyan-400/20 text-cyan-200'
                               }`}
                             >
                               <span className="flex items-center gap-1.5">
                                 <FolderTree className="w-3 h-3 shrink-0" />
-                                <span>Parented Node · {childCount} child nodes</span>
+                                <span>
+                                  {parentedBadge?.label ??
+                                    `Parented Node · ${childCount} child nodes`}
+                                </span>
                               </span>
                               <span className="inline-flex items-center gap-0.5 text-[9px] uppercase tracking-wider">
-                                {isNodeAddonDisabled ? 'Terkunci' : 'Buka Isi'}
+                                {isNodeAddonDisabled
+                                  ? 'Terkunci'
+                                  : parentedBadge?.actionLabel ?? 'Buka Isi'}
                                 {!isNodeAddonDisabled && (
                                   <ChevronRight className="w-3 h-3" />
                                 )}

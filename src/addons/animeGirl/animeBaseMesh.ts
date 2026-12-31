@@ -61,7 +61,7 @@ function makeGradient() {
 export function createAnimeBaseGeometry(): THREE.BufferGeometry {
   const geometries:THREE.BufferGeometry[]=[latheProfile(BODY),latheProfile(HEAD,24,true)];
   const sphere=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
-    const g=new THREE.SphereGeometry(1,16,12); g.scale(sx,sy,sz); g.position.set(x,y,z); geometries.push(g);
+    const g=new THREE.SphereGeometry(1,16,12); g.scale(sx,sy,sz); g.translate(x,y,z); geometries.push(g);
   };
   // Limbs and hands, mirrored around the character's center.
   for(const side of [-1,1]){

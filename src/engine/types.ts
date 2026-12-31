@@ -856,7 +856,36 @@ export interface MaterialLink {
   toSocket: string;
 }
 
-export type GeometrySocketKind = 'geometry' | 'curve' | 'points' | 'number' | 'vector';
+export type GeometrySocketKind =
+  | 'geometry'
+  | 'curve'
+  | 'points'
+  | 'number'
+  | 'vector'
+  | 'boolean';
+
+export type GeometryCompareDataType = 'float' | 'int' | 'vector';
+
+export type GeometryCompareOperation =
+  | 'lessThan'
+  | 'lessEqual'
+  | 'greaterThan'
+  | 'greaterEqual'
+  | 'equal'
+  | 'notEqual';
+
+export type GeometryCompareVectorMode =
+  | 'element'
+  | 'length'
+  | 'average'
+  | 'dotProduct'
+  | 'direction';
+
+export interface RepeatZoneItem {
+  id: string;
+  name: string;
+  kind: GeometrySocketKind;
+}
 
 export type GeometryNodeType =
   | 'groupInput'
@@ -885,6 +914,19 @@ export type GeometryNodeType =
   | 'transformGeometry'
   | 'setPivot'
   | 'geoMath'
+  | 'compareNode'
+  | 'switchNode'
+  | 'repeatZone'
+  | 'repeatZoneInput'
+  | 'repeatZoneOutput'
+  | 'geoSeed'
+  | 'geoRandomValue'
+  | 'wave1D'
+  | 'getPointAtIndex'
+  | 'surfaceEndPoint'
+  | 'vectorArray'
+  | 'curveFromVectors'
+  | 'resolveCurveOverlap'
   | 'groupOutput';
 
 export interface GeometryNode {
@@ -955,8 +997,74 @@ export interface GeometryNode {
   scale?: [number, number, number];
   /** Math node operation. */
   operation?: 'add' | 'subtract' | 'multiply' | 'divide';
-  /** Optional secondary scalar value for math node. */
+  /** Optional secondary scalar value for math/compare/switch node. */
   valueB?: number;
+  /** Compare node data type (matches Blender Compare). */
+  compareDataType?: GeometryCompareDataType;
+  /** Compare node operator (matches Blender Compare). */
+  compareOp?: GeometryCompareOperation;
+  /** Compare node vector mode (matches Blender Compare). */
+  compareVectorMode?: GeometryCompareVectorMode;
+  /** Epsilon tolerance for equal / notEqual float/vector comparisons. */
+  compareEpsilon?: number;
+  /** Scalar threshold C for vector Dot Product compare mode. */
+  compareC?: number;
+  /** Angle threshold in degrees for vector Direction compare mode. */
+  compareAngleDeg?: number;
+  /** Vector A fallback for Compare / Switch nodes. */
+  vectorA?: [number, number, number];
+  /** Vector B fallback for Compare / Switch nodes. */
+  vectorB?: [number, number, number];
+  /** Switch node active socket data type (matches Blender Switch). */
+  switchDataType?: GeometrySocketKind;
+  /** Switch node boolean selector fallback when socket is unconnected. */
+  switchValue?: boolean;
+  /** Switch node boolean False fallback. */
+  boolFalse?: boolean;
+  /** Switch node boolean True fallback. */
+  boolTrue?: boolean;
+  /** Repeat Zone iteration count fallback when Iterations socket is unconnected. */
+  iterations?: number;
+  /** Repeat Zone state items carried across iterations (Blender 4.x Repeat Zone). */
+  repeatItems?: RepeatZoneItem[];
+  /** Optional Repeat Zone Inspection Index (0..iterations-1) for debugging a single step. */
+  inspectionIndex?: number;
+  /** Random Value node output data type (matches Blender Random Value). */
+  randomDataType?: 'float' | 'int' | 'vector' | 'boolean';
+  /** Random Value node ID seed offset. */
+  randomId?: number;
+  /** Random Value boolean probability [0..1]. */
+  randomProbability?: number;
+  /** Wave 1D node displacement axis. */
+  waveAxis?: 'x' | 'y' | 'z' | 'random';
+  /** Wave 1D node amplitude. */
+  waveAmplitude?: number;
+  /** Wave 1D node frequency (cycles across 0..1). */
+  waveFrequency?: number;
+  /** Wave 1D node phase shift (radians). */
+  wavePhase?: number;
+  /** Wave 1D node harmonic octaves (1..4). */
+  waveOctaves?: number;
+  /** Wave 1D node envelope pinning behavior. */
+  waveEnvelope?: 'none' | 'rootPinned' | 'endsPinned';
+  /** Get Point by Index fallback index. */
+  pointIndex?: number;
+  /** Get Point by Index out-of-range behavior. */
+  indexWrapMode?: 'wrap' | 'clamp';
+  /** Array of Vector combination strategy. */
+  vectorArrayMode?: 'append' | 'bridgeEnd' | 'addRelative';
+  /** Editor-API curve type for curveFromVectors (no geo setup attached). */
+  editorCurveType?: CurveType;
+  /** Whether curveFromVectors creates a closed/cyclic curve. */
+  curveCyclic?: boolean;
+  /** Non-overlap resolution strategy for resolveCurveOverlap. */
+  overlapMode?: 'push' | 'reject' | 'markOnly';
+  /** Keep curve root point pinned during overlap separation. */
+  overlapPinStart?: boolean;
+  /** Keep curve tip point pinned during overlap separation. */
+  overlapPinEnd?: boolean;
+  /** Minimum dot(nP, nQ) threshold so curves on opposite sides of a mesh are ignored. */
+  overlapNormalDot?: number;
   /** Species hint used by pine/willow defaults (purely optional). */
   speciesHint?: string;
   /** General mesh primitive shape for meshPrimitive node. */

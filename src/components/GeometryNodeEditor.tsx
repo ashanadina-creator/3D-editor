@@ -6,6 +6,7 @@ import {
   GeometryNodeGraphData,
   GeometryNodeType,
   GeometrySocketKind,
+  RepeatZoneItem,
   SceneObject,
 } from '../engine/types';
 import {
@@ -13,14 +14,17 @@ import {
   createBlankGeometryNodeGraph,
   createChildGraphForParentedNode,
   createDefaultGeometryNode,
+  createRepeatLogicDemoGraph,
   createTreeGeometryNodeGraph,
   evaluateGeometryNodeGraph,
+  findParentRepeatZone,
   GEOMETRY_NODE_ADDON_OWNER,
   GEOMETRY_NODE_COLORS,
   GEOMETRY_NODE_GROUPS,
-  GEOMETRY_NODE_INPUTS,
-  GEOMETRY_NODE_OUTPUTS,
   GEOMETRY_SOCKET_DOT_CLASS,
+  getGeometryNodeInputs,
+  getGeometryNodeOutputs,
+  getRepeatZoneItems,
   resolveGraphAddonId,
   resolveObjectAddonId,
   syncParentPatchToChildNodes,
@@ -68,9 +72,19 @@ const KIND_COMPAT: Record<GeometrySocketKind, GeometrySocketKind[]> = {
   geometry: ['geometry'],
   curve: ['curve'],
   points: ['points'],
-  number: ['number'],
+  number: ['number', 'boolean'],
   vector: ['vector'],
+  boolean: ['boolean', 'number'],
 };
+
+const REPEAT_SOCKET_KINDS: { value: GeometrySocketKind; label: string }[] = [
+  { value: 'geometry', label: 'Geometry' },
+  { value: 'curve', label: 'Curve' },
+  { value: 'points', label: 'Points' },
+  { value: 'number', label: 'Float' },
+  { value: 'vector', label: 'Vector' },
+  { value: 'boolean', label: 'Boolean' },
+];
 
 function readNodeField(
   node: GeometryNode,
@@ -216,6 +230,13 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     });
     commit(graph.nodes, graph.links, {
       toastMessage: 'Preset "Prosedural Anime Hair" dimuat',
+    });
+  };
+
+  const applyRepeatDemoPreset = () => {
+    const graph = createRepeatLogicDemoGraph();
+    commit(graph.nodes, graph.links, {
+      toastMessage: 'Demo "Repeat + Switch + Compare" dimuat',
     });
   };
 
@@ -402,6 +423,150 @@ export const GeometryNodeEditor: React.FC<Props> = ({
           />
         );
 
+      case 'geoSeed':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={99999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.max(1, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-12"
+              valueWidthClass="w-12"
+            />
+            <button
+              type="button"
+              onClick={() => setNode(node, { seed: Math.floor(Math.random() * 99998) + 1 })}
+              className="w-full min-h-[30px] rounded-md bg-emerald-500/15 active:bg-emerald-500/25 border border-emerald-400/30 text-[10px] font-medium text-emerald-200 flex items-center justify-center gap-1.5"
+            >
+              <Shuffle className="w-3 h-3" />
+              Shuffle Seed
+            </button>
+          </div>
+        );
+
+      case 'geoRandomValue': {
+        const dt = node.randomDataType ?? 'float';
+        const vecMin = node.vectorA ?? [0, 0, 0];
+        const vecMax = node.vectorB ?? [1, 1, 1];
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={dt}
+              onChange={(e) =>
+                setNode(node, {
+                  randomDataType: e.target.value as GeometryNode['randomDataType'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="float">Type: Float</option>
+              <option value="int">Type: Integer</option>
+              <option value="vector">Type: Vector</option>
+              <option value="boolean">Type: Boolean</option>
+            </select>
+            {(dt === 'float' || dt === 'int') && (
+              <>
+                <AnimatableSlider
+                  id={`${anim}.value`}
+                  label="Min"
+                  value={readNodeField(node, 'value', 0)}
+                  min={-20}
+                  max={50}
+                  step={dt === 'int' ? 1 : 0.05}
+                  onChangeLive={(v) => setNode(node, { value: dt === 'int' ? Math.round(v) : v })}
+                  formatValue={(v) => (dt === 'int' ? `${Math.round(v)}` : v.toFixed(2))}
+                  labelWidthClass="w-12"
+                  valueWidthClass="w-11"
+                />
+                <AnimatableSlider
+                  id={`${anim}.valueB`}
+                  label="Max"
+                  value={readNodeField(node, 'valueB', 1)}
+                  min={-20}
+                  max={50}
+                  step={dt === 'int' ? 1 : 0.05}
+                  onChangeLive={(v) => setNode(node, { valueB: dt === 'int' ? Math.round(v) : v })}
+                  formatValue={(v) => (dt === 'int' ? `${Math.round(v)}` : v.toFixed(2))}
+                  labelWidthClass="w-12"
+                  valueWidthClass="w-11"
+                />
+              </>
+            )}
+            {dt === 'boolean' && (
+              <AnimatableSlider
+                id={`${anim}.randomProbability`}
+                label="Prob"
+                value={readNodeField(node, 'randomProbability', 0.5)}
+                min={0}
+                max={1}
+                step={0.01}
+                onChangeLive={(v) => setNode(node, { randomProbability: v })}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                labelWidthClass="w-12"
+                valueWidthClass="w-11"
+              />
+            )}
+            {dt === 'vector' && (
+              <div className="space-y-1">
+                {(['Min', 'Max'] as const).map((which) => {
+                  const vec = which === 'Min' ? vecMin : vecMax;
+                  return (
+                    <div key={which} className="grid grid-cols-[24px_1fr_1fr_1fr] items-center gap-1">
+                      <span className="text-[9px] text-slate-400 font-semibold">{which}</span>
+                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                        <input
+                          key={axis}
+                          type="number"
+                          step="0.1"
+                          value={vec[idx]}
+                          onChange={(e) => {
+                            const next: [number, number, number] = [...vec];
+                            const parsed = parseFloat(e.target.value);
+                            next[idx] = Number.isFinite(parsed) ? parsed : 0;
+                            setNode(node, which === 'Min' ? { vectorA: next } : { vectorB: next });
+                          }}
+                          className="w-full min-h-[28px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-100 text-center"
+                          aria-label={`Random ${which} ${axis}`}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <AnimatableSlider
+              id={`${anim}.randomId`}
+              label="ID"
+              value={readNodeField(node, 'randomId', 0)}
+              min={0}
+              max={64}
+              step={1}
+              onChangeLive={(v) => setNode(node, { randomId: Math.max(0, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-12"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={99999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.max(1, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-12"
+              valueWidthClass="w-11"
+            />
+          </div>
+        );
+      }
+
       case 'geoMath':
         return (
           <div className="space-y-1.5">
@@ -434,13 +599,716 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               id={`${anim}.valueB`}
               label="Value B"
               value={readNodeField(node, 'valueB', 1)}
-              min={0.05}
-              max={4}
+              min={-10}
+              max={180}
               step={0.02}
               onChangeLive={(v) => setNode(node, { valueB: v })}
               labelWidthClass="w-14"
               valueWidthClass="w-11"
             />
+          </div>
+        );
+
+      case 'compareNode': {
+        const dt = node.compareDataType ?? 'float';
+        const op = node.compareOp ?? 'greaterThan';
+        const vMode = node.compareVectorMode ?? 'element';
+        const vecA = node.vectorA ?? [0, 0, 0];
+        const vecB = node.vectorB ?? [0, 0, 0];
+        const showEpsilon =
+          (dt === 'float' || (dt === 'vector' && vMode !== 'dotProduct' && vMode !== 'direction')) &&
+          (op === 'equal' || op === 'notEqual');
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={dt}
+              onChange={(e) =>
+                setNode(node, {
+                  compareDataType: e.target.value as GeometryNode['compareDataType'],
+                })
+              }
+              className="w-full min-h-[28px] rounded-md bg-[#111720] border border-pink-400/25 px-2 text-[10px] text-slate-100"
+            >
+              <option value="float">Type: Float</option>
+              <option value="int">Type: Integer</option>
+              <option value="vector">Type: Vector</option>
+            </select>
+            {dt === 'vector' && (
+              <select
+                value={vMode}
+                onChange={(e) =>
+                  setNode(node, {
+                    compareVectorMode: e.target.value as GeometryNode['compareVectorMode'],
+                  })
+                }
+                className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+              >
+                <option value="element">Element-wise</option>
+                <option value="length">Length</option>
+                <option value="average">Average</option>
+                <option value="dotProduct">Dot Product</option>
+                <option value="direction">Direction (Angle)</option>
+              </select>
+            )}
+            <select
+              value={op}
+              onChange={(e) =>
+                setNode(node, {
+                  compareOp: e.target.value as GeometryNode['compareOp'],
+                })
+              }
+              className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="lessThan">Less Than (&lt;)</option>
+              <option value="lessEqual">Less or Equal (≤)</option>
+              <option value="greaterThan">Greater Than (&gt;)</option>
+              <option value="greaterEqual">Greater or Equal (≥)</option>
+              <option value="equal">Equal (=)</option>
+              <option value="notEqual">Not Equal (≠)</option>
+            </select>
+            {dt !== 'vector' ? (
+              <>
+                <AnimatableSlider
+                  id={`${anim}.value`}
+                  label="A"
+                  value={readNodeField(node, 'value', 0)}
+                  min={-20}
+                  max={20}
+                  step={dt === 'int' ? 1 : 0.05}
+                  onChangeLive={(v) => setNode(node, { value: dt === 'int' ? Math.round(v) : v })}
+                  formatValue={(v) => (dt === 'int' ? `${Math.round(v)}` : v.toFixed(2))}
+                  labelWidthClass="w-10"
+                  valueWidthClass="w-11"
+                />
+                <AnimatableSlider
+                  id={`${anim}.valueB`}
+                  label="B"
+                  value={readNodeField(node, 'valueB', 0)}
+                  min={-20}
+                  max={20}
+                  step={dt === 'int' ? 1 : 0.05}
+                  onChangeLive={(v) => setNode(node, { valueB: dt === 'int' ? Math.round(v) : v })}
+                  formatValue={(v) => (dt === 'int' ? `${Math.round(v)}` : v.toFixed(2))}
+                  labelWidthClass="w-10"
+                  valueWidthClass="w-11"
+                />
+              </>
+            ) : (
+              <div className="space-y-1">
+                {(['A', 'B'] as const).map((which) => {
+                  const vec = which === 'A' ? vecA : vecB;
+                  return (
+                    <div key={which} className="grid grid-cols-[16px_1fr_1fr_1fr] items-center gap-1">
+                      <span className="text-[9px] text-slate-400 font-semibold">{which}</span>
+                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                        <input
+                          key={axis}
+                          type="number"
+                          step="0.1"
+                          value={vec[idx]}
+                          onChange={(e) => {
+                            const next: [number, number, number] = [...vec];
+                            next[idx] = Number.isFinite(parseFloat(e.target.value))
+                              ? parseFloat(e.target.value)
+                              : 0;
+                            setNode(node, which === 'A' ? { vectorA: next } : { vectorB: next });
+                          }}
+                          className="w-full min-h-[26px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-100 text-center"
+                          aria-label={`Vector ${which} ${axis}`}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+                {vMode === 'dotProduct' && (
+                  <AnimatableSlider
+                    id={`${anim}.compareC`}
+                    label="C"
+                    value={readNodeField(node, 'compareC', 0)}
+                    min={-5}
+                    max={5}
+                    step={0.05}
+                    onChangeLive={(v) => setNode(node, { compareC: v })}
+                    labelWidthClass="w-10"
+                    valueWidthClass="w-11"
+                  />
+                )}
+                {vMode === 'direction' && (
+                  <AnimatableSlider
+                    id={`${anim}.compareAngleDeg`}
+                    label="Angle"
+                    value={readNodeField(node, 'compareAngleDeg', 5)}
+                    min={0}
+                    max={180}
+                    step={1}
+                    onChangeLive={(v) => setNode(node, { compareAngleDeg: v })}
+                    formatValue={(v) => `${Math.round(v)}°`}
+                    labelWidthClass="w-12"
+                    valueWidthClass="w-10"
+                  />
+                )}
+              </div>
+            )}
+            {showEpsilon && (
+              <AnimatableSlider
+                id={`${anim}.compareEpsilon`}
+                label="Epsilon"
+                value={readNodeField(node, 'compareEpsilon', 0.001)}
+                min={0}
+                max={1}
+                step={0.001}
+                onChangeLive={(v) => setNode(node, { compareEpsilon: v })}
+                formatValue={(v) => v.toFixed(3)}
+                labelWidthClass="w-14"
+                valueWidthClass="w-11"
+              />
+            )}
+          </div>
+        );
+      }
+
+      case 'switchNode': {
+        const dt: GeometrySocketKind = node.switchDataType ?? 'geometry';
+        const sw = Boolean(node.switchValue);
+        const vecF = node.vectorA ?? [0, 0, 0];
+        const vecT = node.vectorB ?? [1, 1, 1];
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={dt}
+              onChange={(e) =>
+                setNode(node, {
+                  switchDataType: e.target.value as GeometrySocketKind,
+                })
+              }
+              className="w-full min-h-[28px] rounded-md bg-[#111720] border border-rose-400/25 px-2 text-[10px] text-slate-100"
+            >
+              {REPEAT_SOCKET_KINDS.map((k) => (
+                <option key={k.value} value={k.value}>
+                  Type: {k.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setNode(node, { switchValue: !sw })}
+              className={`w-full min-h-[28px] rounded-md border text-[10px] font-semibold transition-colors ${
+                sw
+                  ? 'bg-pink-500/25 border-pink-400/60 text-pink-100'
+                  : 'bg-[#111720] border-white/10 text-slate-300'
+              }`}
+            >
+              Switch (Default): {sw ? 'TRUE' : 'FALSE'}
+            </button>
+            {dt === 'number' && (
+              <>
+                <AnimatableSlider
+                  id={`${anim}.value`}
+                  label="False"
+                  value={readNodeField(node, 'value', 0)}
+                  min={-10}
+                  max={10}
+                  step={0.05}
+                  onChangeLive={(v) => setNode(node, { value: v })}
+                  labelWidthClass="w-12"
+                  valueWidthClass="w-11"
+                />
+                <AnimatableSlider
+                  id={`${anim}.valueB`}
+                  label="True"
+                  value={readNodeField(node, 'valueB', 1)}
+                  min={-10}
+                  max={10}
+                  step={0.05}
+                  onChangeLive={(v) => setNode(node, { valueB: v })}
+                  labelWidthClass="w-12"
+                  valueWidthClass="w-11"
+                />
+              </>
+            )}
+            {dt === 'boolean' && (
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setNode(node, { boolFalse: !(node.boolFalse ?? false) })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
+                    node.boolFalse
+                      ? 'bg-pink-500/20 border-pink-400/50 text-pink-100'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
+                  }`}
+                >
+                  F: {node.boolFalse ? 'True' : 'False'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNode(node, { boolTrue: !(node.boolTrue ?? true) })}
+                  className={`min-h-[26px] rounded border text-[9px] font-semibold ${
+                    node.boolTrue ?? true
+                      ? 'bg-pink-500/20 border-pink-400/50 text-pink-100'
+                      : 'bg-[#111720] border-white/10 text-slate-400'
+                  }`}
+                >
+                  T: {node.boolTrue ?? true ? 'True' : 'False'}
+                </button>
+              </div>
+            )}
+            {dt === 'vector' && (
+              <div className="space-y-1">
+                {(['F', 'T'] as const).map((which) => {
+                  const vec = which === 'F' ? vecF : vecT;
+                  return (
+                    <div key={which} className="grid grid-cols-[14px_1fr_1fr_1fr] items-center gap-1">
+                      <span className="text-[9px] text-slate-400 font-semibold">{which}</span>
+                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                        <input
+                          key={axis}
+                          type="number"
+                          step="0.1"
+                          value={vec[idx]}
+                          onChange={(e) => {
+                            const next: [number, number, number] = [...vec];
+                            next[idx] = Number.isFinite(parseFloat(e.target.value))
+                              ? parseFloat(e.target.value)
+                              : 0;
+                            setNode(node, which === 'F' ? { vectorA: next } : { vectorB: next });
+                          }}
+                          className="w-full min-h-[26px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-100 text-center"
+                          aria-label={`Switch ${which} ${axis}`}
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case 'repeatZone': {
+        const items = getRepeatZoneItems(node);
+        const iters = Math.round(readNodeField(node, 'iterations', 3));
+        const hasInspect = typeof node.inspectionIndex === 'number' && node.inspectionIndex >= 0;
+        const addItem = () => {
+          const nextNum = items.length + 1;
+          const newId = `item_${Date.now().toString(36)}_${nextNum}`;
+          const nextItems: RepeatZoneItem[] = [
+            ...items,
+            { id: newId, name: `Value ${nextNum}`, kind: 'number' },
+          ];
+          setNode(node, { repeatItems: nextItems });
+        };
+        const updateItem = (id: string, patch: Partial<RepeatZoneItem>) => {
+          setNode(node, {
+            repeatItems: items.map((it) => (it.id === id ? { ...it, ...patch } : it)),
+          });
+        };
+        const removeItem = (id: string) => {
+          setNode(node, { repeatItems: items.filter((it) => it.id !== id) });
+        };
+        return (
+          <div className="space-y-2">
+            <AnimatableSlider
+              id={`${anim}.iterations`}
+              label="Iterations"
+              value={iters}
+              min={0}
+              max={32}
+              step={1}
+              onChangeLive={(v) => setNode(node, { iterations: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-9"
+            />
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[9px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={hasInspect}
+                  onChange={(e) =>
+                    setNode(node, {
+                      inspectionIndex: e.target.checked ? Math.max(0, iters - 1) : -1,
+                    })
+                  }
+                  className="rounded border-white/20 bg-[#141922]"
+                />
+                Inspection Index (Debug)
+              </label>
+              {hasInspect && (
+                <AnimatableSlider
+                  id={`${anim}.inspectionIndex`}
+                  label="Step"
+                  value={Math.min(Math.max(0, iters - 1), node.inspectionIndex ?? 0)}
+                  min={0}
+                  max={Math.max(0, iters - 1)}
+                  step={1}
+                  onChangeLive={(v) => setNode(node, { inspectionIndex: Math.round(v) })}
+                  formatValue={(v) => `#${Math.round(v)}`}
+                  labelWidthClass="w-10"
+                  valueWidthClass="w-9"
+                />
+              )}
+            </div>
+            <div className="pt-1 border-t border-white/10 space-y-1">
+              <div className="text-[9px] uppercase tracking-wider text-rose-200/80 font-semibold">
+                State Items ({items.length})
+              </div>
+              {items.map((item) => (
+                <div key={item.id} className="flex items-center gap-1">
+                  <input
+                    value={item.name}
+                    onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                    className="min-w-0 flex-1 min-h-[26px] rounded bg-[#111720] border border-white/10 px-1.5 text-[9px] text-slate-100"
+                    aria-label="Repeat item name"
+                  />
+                  <select
+                    value={item.kind}
+                    onChange={(e) =>
+                      updateItem(item.id, { kind: e.target.value as GeometrySocketKind })
+                    }
+                    className="min-h-[26px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-200"
+                    aria-label="Repeat item type"
+                  >
+                    {REPEAT_SOCKET_KINDS.map((k) => (
+                      <option key={k.value} value={k.value}>
+                        {k.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={items.length <= 1}
+                    onClick={() => removeItem(item.id)}
+                    aria-label={`Hapus item ${item.name}`}
+                    className="w-6 h-[26px] rounded bg-[#111720] hover:bg-red-500/20 text-slate-400 hover:text-red-300 disabled:opacity-25 flex items-center justify-center shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={addItem}
+                className="w-full min-h-[26px] rounded-md border border-dashed border-rose-400/45 bg-rose-500/10 hover:bg-rose-500/20 text-rose-100 text-[9px] font-semibold"
+              >
+                + Tambah State Item
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      case 'repeatZoneInput':
+        return (
+          <div className="text-[9px] leading-snug text-rose-200/80">
+            Iteration dimulai dari 0 hingga N−1. Socket state mengikuti Repeat Zone induk.
+          </div>
+        );
+
+      case 'repeatZoneOutput':
+        return (
+          <div className="text-[9px] leading-snug text-rose-200/80">
+            Hasil tiap iterasi dikirim kembali ke Repeat Input hingga selesai.
+          </div>
+        );
+
+      case 'wave1D':
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <select
+                value={node.waveAxis ?? 'random'}
+                onChange={(e) =>
+                  setNode(node, { waveAxis: e.target.value as GeometryNode['waveAxis'] })
+                }
+                className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-1.5 text-[10px] text-slate-100"
+                aria-label="Wave Axis"
+              >
+                <option value="random">Axis: Random</option>
+                <option value="x">Axis: X</option>
+                <option value="y">Axis: Y</option>
+                <option value="z">Axis: Z</option>
+              </select>
+              <select
+                value={node.waveEnvelope ?? 'endsPinned'}
+                onChange={(e) =>
+                  setNode(node, { waveEnvelope: e.target.value as GeometryNode['waveEnvelope'] })
+                }
+                className="w-full min-h-[28px] rounded-md bg-[#111720] border border-white/10 px-1.5 text-[10px] text-slate-100"
+                aria-label="Wave Envelope"
+              >
+                <option value="endsPinned">Ends Pinned</option>
+                <option value="rootPinned">Root Pinned</option>
+                <option value="none">No Envelope</option>
+              </select>
+            </div>
+            <AnimatableSlider
+              id={`${anim}.count`}
+              label="Samples"
+              value={readNodeField(node, 'count', 6)}
+              min={2}
+              max={24}
+              step={1}
+              onChangeLive={(v) => setNode(node, { count: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.waveAmplitude`}
+              label="Amplitude"
+              value={readNodeField(node, 'waveAmplitude', 0.09)}
+              min={0}
+              max={1}
+              step={0.01}
+              onChangeLive={(v) => setNode(node, { waveAmplitude: v })}
+              formatValue={(v) => v.toFixed(2)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.waveFrequency`}
+              label="Frequency"
+              value={readNodeField(node, 'waveFrequency', 1.5)}
+              min={0.1}
+              max={8}
+              step={0.1}
+              onChangeLive={(v) => setNode(node, { waveFrequency: v })}
+              formatValue={(v) => v.toFixed(1)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.wavePhase`}
+              label="Phase"
+              value={readNodeField(node, 'wavePhase', 0)}
+              min={-6.28}
+              max={6.28}
+              step={0.1}
+              onChangeLive={(v) => setNode(node, { wavePhase: v })}
+              formatValue={(v) => v.toFixed(2)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.waveOctaves`}
+              label="Octaves"
+              value={readNodeField(node, 'waveOctaves', 2)}
+              min={1}
+              max={4}
+              step={1}
+              onChangeLive={(v) => setNode(node, { waveOctaves: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={99999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.max(1, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'getPointAtIndex':
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(['wrap', 'clamp'] as const).map((mode) => {
+                const active = (node.indexWrapMode ?? 'wrap') === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setNode(node, { indexWrapMode: mode })}
+                    className={`min-h-[28px] rounded-md text-[10px] font-medium border ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-100'
+                        : 'bg-[#111720] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {mode === 'wrap' ? 'Wrap' : 'Clamp'}
+                  </button>
+                );
+              })}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.pointIndex`}
+              label="Index"
+              value={readNodeField(node, 'pointIndex', 0)}
+              min={0}
+              max={64}
+              step={1}
+              onChangeLive={(v) => setNode(node, { pointIndex: Math.max(0, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'surfaceEndPoint': {
+        const dir = node.direction ?? [0, -1, 0];
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.height`}
+              label="Length"
+              value={readNodeField(node, 'height', 0.95)}
+              min={0.05}
+              max={5}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { height: v })}
+              formatValue={(v) => `${v.toFixed(2)}m`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.surfaceOffset`}
+              label="Offset"
+              value={readNodeField(node, 'surfaceOffset', 0.02)}
+              min={0}
+              max={0.5}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { surfaceOffset: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.segments`}
+              label="Steps"
+              value={readNodeField(node, 'segments', 8)}
+              min={2}
+              max={24}
+              step={1}
+              onChangeLive={(v) => setNode(node, { segments: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.jitter`}
+              label="Jitter"
+              value={readNodeField(node, 'jitter', 0.15)}
+              min={0}
+              max={1}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { jitter: v })}
+              formatValue={(v) => v.toFixed(2)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <div className="grid grid-cols-[24px_1fr_1fr_1fr] items-center gap-1">
+              <span className="text-[9px] text-slate-400 font-semibold">Dir</span>
+              {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                <input
+                  key={axis}
+                  type="number"
+                  step="0.1"
+                  value={dir[idx]}
+                  onChange={(e) => {
+                    const next: [number, number, number] = [...dir];
+                    const parsed = parseFloat(e.target.value);
+                    next[idx] = Number.isFinite(parsed) ? parsed : 0;
+                    setNode(node, { direction: next });
+                  }}
+                  className="w-full min-h-[28px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-100 text-center"
+                  aria-label={`Direction ${axis}`}
+                />
+              ))}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.seed`}
+              label="Seed"
+              value={readNodeField(node, 'seed', 1042)}
+              min={1}
+              max={99999}
+              step={1}
+              onChangeLive={(v) => setNode(node, { seed: Math.max(1, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+          </div>
+        );
+      }
+
+      case 'vectorArray': {
+        const mode = node.vectorArrayMode ?? 'append';
+        const hint =
+          mode === 'append'
+            ? 'Gabungkan Start + Wave sebagai satu array berurutan.'
+            : mode === 'bridgeEnd'
+              ? 'Bentangkan wave dari Start ke End mengikuti lengkung permukaan.'
+              : 'Tambahkan offset B secara relatif terhadap posisi A.';
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={mode}
+              onChange={(e) =>
+                setNode(node, {
+                  vectorArrayMode: e.target.value as GeometryNode['vectorArrayMode'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="append">Append (Start + Wave)</option>
+              <option value="bridgeEnd">Bridge to End Point</option>
+              <option value="addRelative">Add Relative Offset</option>
+            </select>
+            <div className="text-[9px] leading-snug text-slate-400">{hint}</div>
+          </div>
+        );
+      }
+
+      case 'curveFromVectors':
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={node.editorCurveType ?? 'bezier'}
+              onChange={(e) =>
+                setNode(node, {
+                  editorCurveType: e.target.value as GeometryNode['editorCurveType'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-white/10 px-2 text-[10px] text-slate-100"
+            >
+              <option value="bezier">Bezier (Editor API)</option>
+              <option value="catmull">Catmull-Rom</option>
+              <option value="poly">Polyline</option>
+            </select>
+            <AnimatableSlider
+              id={`${anim}.curveResolution`}
+              label="Resolution"
+              value={readNodeField(node, 'curveResolution', 10)}
+              min={2}
+              max={24}
+              step={1}
+              onChangeLive={(v) => setNode(node, { curveResolution: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-10"
+            />
+            <label className="flex items-center gap-2 min-h-[28px] px-1 text-[10px] text-slate-200 select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(node.curveCyclic)}
+                onChange={(e) => setNode(node, { curveCyclic: e.target.checked })}
+                className="w-3.5 h-3.5 accent-cyan-400"
+              />
+              Cyclic (Closed Curve)
+            </label>
+            <div className="text-[9px] leading-snug text-cyan-200/75">
+              Menggunakan API Curve editor tanpa geo setup otomatis.
+            </div>
           </div>
         );
 
@@ -697,6 +1565,107 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             />
           </div>
         );
+
+      case 'resolveCurveOverlap': {
+        const mode = node.overlapMode ?? 'push';
+        const hint =
+          mode === 'push'
+            ? 'Geser titik secara lateral di bidang normal agar tidak saling silang/tumpuk.'
+            : mode === 'reject'
+              ? 'Tolak kurva yang tumpang tindih dari sudut pandang face normal.'
+              : 'Hanya deteksi & keluarkan Has Overlap / Overlap Count.';
+        return (
+          <div className="space-y-1.5">
+            <select
+              value={mode}
+              onChange={(e) =>
+                setNode(node, {
+                  overlapMode: e.target.value as GeometryNode['overlapMode'],
+                })
+              }
+              className="w-full min-h-[30px] rounded-md bg-[#111720] border border-teal-400/30 px-2 text-[10px] text-slate-100"
+              aria-label="Overlap Mode"
+            >
+              <option value="push">Push (Geser di Bidang Normal)</option>
+              <option value="reject">Reject (Buang Jika Tumpuk)</option>
+              <option value="markOnly">Detect Only (Bool/Count)</option>
+            </select>
+            <AnimatableSlider
+              id={`${anim}.minDistance`}
+              label="Clearance"
+              value={readNodeField(node, 'minDistance', 0.095)}
+              min={0.01}
+              max={0.6}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { minDistance: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            {mode === 'push' && (
+              <>
+                <AnimatableSlider
+                  id={`${anim}.surfaceOffset`}
+                  label="Offset"
+                  value={readNodeField(node, 'surfaceOffset', 0.02)}
+                  min={0}
+                  max={0.25}
+                  step={0.005}
+                  onChangeLive={(v) => setNode(node, { surfaceOffset: v })}
+                  formatValue={(v) => v.toFixed(3)}
+                  labelWidthClass="w-16"
+                  valueWidthClass="w-11"
+                />
+                <AnimatableSlider
+                  id={`${anim}.iterations`}
+                  label="Passes"
+                  value={readNodeField(node, 'iterations', 10)}
+                  min={1}
+                  max={24}
+                  step={1}
+                  onChangeLive={(v) => setNode(node, { iterations: Math.round(v) })}
+                  formatValue={(v) => `${Math.round(v)}`}
+                  labelWidthClass="w-16"
+                  valueWidthClass="w-11"
+                />
+              </>
+            )}
+            <AnimatableSlider
+              id={`${anim}.overlapNormalDot`}
+              label="Same Side"
+              value={readNodeField(node, 'overlapNormalDot', 0.15)}
+              min={-1}
+              max={0.95}
+              step={0.05}
+              onChangeLive={(v) => setNode(node, { overlapNormalDot: v })}
+              formatValue={(v) => v.toFixed(2)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <label className="flex items-center gap-1.5 min-h-[28px] px-1 text-[10px] text-slate-200 select-none">
+                <input
+                  type="checkbox"
+                  checked={node.overlapPinStart !== false}
+                  onChange={(e) => setNode(node, { overlapPinStart: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-teal-400"
+                />
+                Pin Start
+              </label>
+              <label className="flex items-center gap-1.5 min-h-[28px] px-1 text-[10px] text-slate-200 select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(node.overlapPinEnd)}
+                  onChange={(e) => setNode(node, { overlapPinEnd: e.target.checked })}
+                  className="w-3.5 h-3.5 accent-teal-400"
+                />
+                Pin End
+              </label>
+            </div>
+            <div className="text-[9px] leading-snug text-teal-200/80">{hint}</div>
+          </div>
+        );
+      }
 
       case 'curvePreview': {
         const swatches = [
@@ -1939,7 +2908,10 @@ export const GeometryNodeEditor: React.FC<Props> = ({
         commit(nextNodes, nextLinks, { toastMessage })
       }
       createNode={(rawType) => createDefaultGeometryNode(rawType as GeometryNodeType)}
-      isOutputNode={(node) => node.type === 'groupOutput'}
+      isOutputNode={(node) =>
+        node.type === 'groupOutput' || node.type === 'repeatZoneOutput'
+      }
+      isProtectedNode={(node) => node.type === 'repeatZoneInput'}
       singletonOutputType="groupOutput"
       stackIdPrefix="geo-stack-"
       linkGroupIdPrefix="geo-link-group-"
@@ -1955,8 +2927,21 @@ export const GeometryNodeEditor: React.FC<Props> = ({
       onRenameNode={(node, nextName) => setNode(node, { name: nextName })}
       categories={visibleCategories}
       getNodeBorderClass={(node) => GEOMETRY_NODE_COLORS[node.type]}
-      getInputs={(node) => GEOMETRY_NODE_INPUTS[node.type] ?? []}
-      getOutputs={(node) => GEOMETRY_NODE_OUTPUTS[node.type] ?? []}
+      getInputs={(node) =>
+        getGeometryNodeInputs(node, findParentRepeatZone(nodes, node.id))
+      }
+      getOutputs={(node) =>
+        getGeometryNodeOutputs(node, findParentRepeatZone(nodes, node.id))
+      }
+      getParentedBadge={(node, childCount) =>
+        node.type === 'repeatZone'
+          ? {
+              label: `Repeat Zone · ${Math.round(node.iterations ?? 3)} iter · ${childCount} nodes`,
+              actionLabel: 'Buka Isi',
+              accent: 'rose',
+            }
+          : null
+      }
       getSocketDotClass={(kind) =>
         GEOMETRY_SOCKET_DOT_CLASS[kind as GeometrySocketKind] ?? 'bg-slate-400'
       }
@@ -2025,6 +3010,15 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             <button
               type="button"
               disabled={!object}
+              onClick={applyRepeatDemoPreset}
+              className="min-h-[34px] rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-100 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
+            >
+              <span className="w-2 h-2 rounded-full bg-rose-300 shrink-0" />
+              <span className="truncate flex-1 text-left">Repeat Demo</span>
+            </button>
+            <button
+              type="button"
+              disabled={!object}
               onClick={applyBlankGraph}
               className="min-h-[34px] rounded-md bg-[#181f28] hover:bg-[#252f40] border border-white/10 text-slate-400 text-[10px] font-semibold disabled:opacity-40"
             >
@@ -2079,6 +3073,13 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               className="min-h-[38px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
             >
               Anime Hair (Nodes)
+            </button>
+            <button
+              type="button"
+              onClick={applyRepeatDemoPreset}
+              className="min-h-[38px] px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              Repeat + Switch Demo
             </button>
             <button
               type="button"
