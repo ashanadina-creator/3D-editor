@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Database, Eye, EyeOff, GitBranch, Puzzle, RefreshCw, Shuffle, Trash2 } from 'lucide-react';
 import {
   GeometryLink,
@@ -11,24 +11,29 @@ import {
 } from '../engine/types';
 import {
   createAnimeHairGeometryNodeGraph,
+  createAnimeHairV2GeometryNodeGraph,
   createBlankGeometryNodeGraph,
   createChildGraphForParentedNode,
   createDefaultGeometryNode,
   createRepeatLogicDemoGraph,
   createTreeGeometryNodeGraph,
-  evaluateGeometryNodeGraph,
+  evaluateGeometryNodeGraphAsync,
   findParentRepeatZone,
   GEOMETRY_NODE_ADDON_OWNER,
   GEOMETRY_NODE_COLORS,
   GEOMETRY_NODE_GROUPS,
   GEOMETRY_SOCKET_DOT_CLASS,
+  GeometryEvalResult,
+  getCachedGeometryEval,
   getGeometryNodeInputs,
   getGeometryNodeOutputs,
   getRepeatZoneItems,
+  isHeavyGeometryGraph,
   resolveGraphAddonId,
   resolveObjectAddonId,
   syncParentPatchToChildNodes,
 } from '../engine/geometryNodes';
+import { useGlobalLoading } from './GlobalLoadingOverlay';
 import { getGeometryNodesModifierConfig } from '../engine/meshModifiers';
 import { useDataBlockActions, useDataBlocks, useImageDataBlocks } from '../engine/dataBlocks';
 import {
@@ -106,9 +111,11 @@ export const GeometryNodeEditor: React.FC<Props> = ({
   onNotify,
   addonsState,
 }) => {
+  const { runWithLoading } = useGlobalLoading();
   const dataBlockActions = useDataBlockActions();
   const allBlocks = useDataBlocks();
   const [imageBlocks] = useImageDataBlocks();
+  const commitSeqRef = useRef(0);
   const savedGeoBlocks = useMemo(
     () => allBlocks.filter((b) => b.type === 'geometryNodes'),
     [allBlocks]
@@ -159,47 +166,124 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     [object]
   );
 
-  const stats = useMemo(() => {
-    if (!nodes.length) return null;
-    try {
-      return evaluateGeometryNodeGraph(nodes, links, object?.mesh, {
-        faceGroups: object?.faceGroups,
-      }).stats;
-    } catch {
-      return null;
+  const [stats, setStats] = useState<GeometryEvalResult['stats'] | null>(() =>
+    nodes.length
+      ? getCachedGeometryEval(nodes, links, object?.mesh, object?.faceGroups)?.stats ?? null
+      : null
+  );
+
+  useEffect(() => {
+    if (!nodes.length) {
+      setStats(null);
+      return;
     }
-  }, [nodes, links, object?.mesh, object?.faceGroups]);
+    const cached = getCachedGeometryEval(nodes, links, object?.mesh, object?.faceGroups);
+    if (cached) {
+      setStats(cached.stats);
+      return;
+    }
+    let cancelled = false;
+    const seq = ++commitSeqRef.current;
+    const heavy = isHeavyGeometryGraph(nodes);
+    void runWithLoading(
+      {
+        label: 'Evaluasi Geometry Nodes',
+        detail: `Menyiapkan ${nodes.length} node…`,
+        progress: 5,
+        delayMs: heavy ? 0 : 120,
+      },
+      async (report) => {
+        try {
+          const evalRes = await evaluateGeometryNodeGraphAsync(nodes, links, object?.mesh, {
+            faceGroups: object?.faceGroups,
+            onProgress: ({ progress, label, detail }) => report(progress, detail, label),
+          });
+          if (!cancelled && seq === commitSeqRef.current) {
+            setStats(evalRes.stats);
+          }
+        } catch {
+          if (!cancelled && seq === commitSeqRef.current) {
+            setStats(null);
+          }
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [nodes, links, object?.mesh, object?.faceGroups, runWithLoading]);
 
   const commit = (
     nextNodes: GeometryNode[],
     nextLinks: GeometryLink[],
-    opts?: { blockId?: string; toastMessage?: string }
+    opts?: { blockId?: string; toastMessage?: string; forceOverlay?: boolean }
   ) => {
     if (!object) return;
+    const targetObj = object;
     const nextBlockId = opts?.blockId ?? blockId;
-    onCommitGraph(object.id, nextNodes, nextLinks, {
-      blockId: nextBlockId,
-      applyToSharedBlock: applyToShared && Boolean(nextBlockId),
-      toastMessage: opts?.toastMessage,
-    });
-    if (nextBlockId) {
-      const existing = savedGeoBlocks.find((b) => b.id === nextBlockId);
-      if (existing) {
-        const data: GeometryNodeGraphData = {
-          nodes: nextNodes,
-          links: nextLinks,
-          sourceAddonId: (existing.data as unknown as GeometryNodeGraphData | undefined)
-            ?.sourceAddonId,
-          label: existing.name,
-        };
-        void dataBlockActions.upsert({
-          id: nextBlockId,
-          name: existing.name,
-          type: 'geometryNodes',
-          data,
-        });
+    const pushChanges = () => {
+      onCommitGraph(targetObj.id, nextNodes, nextLinks, {
+        blockId: nextBlockId,
+        applyToSharedBlock: applyToShared && Boolean(nextBlockId),
+        toastMessage: opts?.toastMessage,
+      });
+      if (nextBlockId) {
+        const existing = savedGeoBlocks.find((b) => b.id === nextBlockId);
+        if (existing) {
+          const data: GeometryNodeGraphData = {
+            nodes: nextNodes,
+            links: nextLinks,
+            sourceAddonId: (existing.data as unknown as GeometryNodeGraphData | undefined)
+              ?.sourceAddonId,
+            label: existing.name,
+          };
+          void dataBlockActions.upsert({
+            id: nextBlockId,
+            name: existing.name,
+            type: 'geometryNodes',
+            data,
+          });
+        }
       }
+    };
+
+    if (nextNodes.length === 0) {
+      setStats(null);
+      pushChanges();
+      return;
     }
+
+    const seq = ++commitSeqRef.current;
+    const heavy = Boolean(opts?.forceOverlay) || isHeavyGeometryGraph(nextNodes);
+    void runWithLoading(
+      {
+        label: opts?.toastMessage ? 'Memuat Geometry Nodes' : 'Evaluasi Geometry Nodes',
+        detail: `Menyiapkan ${nextNodes.length} node…`,
+        progress: 5,
+        delayMs: heavy ? 0 : 120,
+      },
+      async (report) => {
+        try {
+          const evalRes = await evaluateGeometryNodeGraphAsync(
+            nextNodes,
+            nextLinks,
+            targetObj.mesh,
+            {
+              faceGroups: targetObj.faceGroups,
+              onProgress: ({ progress, label, detail }) => report(progress, detail, label),
+            }
+          );
+          if (seq !== commitSeqRef.current) return;
+          setStats(evalRes.stats);
+          pushChanges();
+        } catch (err) {
+          console.error('Geometry node evaluation failed:', err);
+          if (seq === commitSeqRef.current) {
+            onNotify?.('Evaluasi Geometry Nodes gagal — periksa koneksi node');
+          }
+        }
+      }
+    );
   };
 
   const setNode = (node: GeometryNode, patch: Partial<GeometryNode>) => {
@@ -216,6 +300,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     });
     commit(graph.nodes, graph.links, {
       toastMessage: `Geometry Nodes "${preset.label}" dimuat`,
+      forceOverlay: true,
     });
   };
 
@@ -230,6 +315,22 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     });
     commit(graph.nodes, graph.links, {
       toastMessage: 'Preset "Prosedural Anime Hair" dimuat',
+      forceOverlay: true,
+    });
+  };
+
+  const applyAnimeHairV2Preset = () => {
+    const defaultGroup = object?.faceGroups?.find((g) => g.faceIds.length > 0);
+    const graph = createAnimeHairV2GeometryNodeGraph({
+      seed: Math.floor(Math.random() * 9000) + 100,
+      faceGroupId: defaultGroup?.id ?? '',
+      faceGroupName: defaultGroup?.name ?? '',
+      strandLength: 0.95,
+      pointsPerCurve: 6,
+    });
+    commit(graph.nodes, graph.links, {
+      toastMessage: 'Preset "Prosedural Anime Hair v2" dimuat',
+      forceOverlay: true,
     });
   };
 
@@ -237,6 +338,7 @@ export const GeometryNodeEditor: React.FC<Props> = ({
     const graph = createRepeatLogicDemoGraph();
     commit(graph.nodes, graph.links, {
       toastMessage: 'Demo "Repeat + Switch + Compare" dimuat',
+      forceOverlay: true,
     });
   };
 
@@ -1667,6 +1769,196 @@ export const GeometryNodeEditor: React.FC<Props> = ({
         );
       }
 
+      case 'duplicateFaces':
+        return (
+          <div className="space-y-1.5">
+            <AnimatableSlider
+              id={`${anim}.value`}
+              label="Scale Gap"
+              value={readNodeField(node, 'value', 1.04)}
+              min={0.5}
+              max={1.5}
+              step={0.01}
+              onChangeLive={(v) => setNode(node, { value: v })}
+              formatValue={(v) => `${v.toFixed(2)}×`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.normalOffset`}
+              label="Normal Gap"
+              value={readNodeField(node, 'normalOffset', 0.025)}
+              min={-0.2}
+              max={0.3}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { normalOffset: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <div className="text-[9px] leading-snug text-slate-400">
+              Duplikasi face &amp; vertex dengan celah terhadap mesh sumber.
+            </div>
+          </div>
+        );
+
+      case 'getCurveAtIndex':
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(['wrap', 'clamp'] as const).map((mode) => {
+                const active = (node.indexWrapMode ?? 'wrap') === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setNode(node, { indexWrapMode: mode })}
+                    className={`min-h-[28px] rounded-md text-[10px] font-medium border ${
+                      active
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100'
+                        : 'bg-[#111720] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {mode === 'wrap' ? 'Wrap' : 'Clamp'}
+                  </button>
+                );
+              })}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.pointIndex`}
+              label="Index"
+              value={readNodeField(node, 'pointIndex', 0)}
+              min={0}
+              max={64}
+              step={1}
+              onChangeLive={(v) => setNode(node, { pointIndex: Math.max(0, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-14"
+              valueWidthClass="w-10"
+            />
+          </div>
+        );
+
+      case 'findNearestVertex': {
+        const pos = node.vectorA ?? [0, 0, 0];
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-[26px_1fr_1fr_1fr] items-center gap-1">
+              <span className="text-[9px] text-slate-400 font-semibold">Pos</span>
+              {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                <input
+                  key={axis}
+                  type="number"
+                  step="0.05"
+                  value={pos[idx]}
+                  onChange={(e) => {
+                    const next: [number, number, number] = [...pos];
+                    const parsed = parseFloat(e.target.value);
+                    next[idx] = Number.isFinite(parsed) ? parsed : 0;
+                    setNode(node, { vectorA: next });
+                  }}
+                  className="w-full min-h-[28px] rounded bg-[#111720] border border-white/10 px-1 text-[9px] text-slate-100 text-center"
+                  aria-label={`Target ${axis}`}
+                />
+              ))}
+            </div>
+            <div className="text-[9px] leading-snug text-slate-400">
+              Cari vertex terdekat. Hubungkan Exclude untuk melewati vertex yang sudah dipakai.
+            </div>
+          </div>
+        );
+      }
+
+      case 'slideVertex': {
+        const constraint = node.slideConstraint ?? 'surface';
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1">
+              {(['surface', 'free'] as const).map((mode) => {
+                const active = constraint === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setNode(node, { slideConstraint: mode })}
+                    className={`min-h-[28px] rounded-md text-[10px] font-medium border ${
+                      active
+                        ? 'bg-teal-500/20 border-teal-400/50 text-teal-100'
+                        : 'bg-[#111720] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {mode === 'surface' ? 'Surface Slide' : 'Free 3D'}
+                  </button>
+                );
+              })}
+            </div>
+            <AnimatableSlider
+              id={`${anim}.slideFactor`}
+              label="Factor"
+              value={readNodeField(node, 'slideFactor', 1.0)}
+              min={0}
+              max={1}
+              step={0.02}
+              onChangeLive={(v) => setNode(node, { slideFactor: v })}
+              formatValue={(v) => v.toFixed(2)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.minDistance`}
+              label="Min Gap"
+              value={readNodeField(node, 'minDistance', 0.025)}
+              min={0.002}
+              max={0.25}
+              step={0.002}
+              onChangeLive={(v) => setNode(node, { minDistance: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.iterations`}
+              label="Push Rings"
+              value={readNodeField(node, 'iterations', 6)}
+              min={1}
+              max={12}
+              step={1}
+              onChangeLive={(v) => setNode(node, { iterations: Math.round(v) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.surfaceOffset`}
+              label="Surf Off"
+              value={readNodeField(node, 'surfaceOffset', 0.02)}
+              min={0}
+              max={0.2}
+              step={0.005}
+              onChangeLive={(v) => setNode(node, { surfaceOffset: v })}
+              formatValue={(v) => v.toFixed(3)}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <AnimatableSlider
+              id={`${anim}.pointIndex`}
+              label="Vert Idx"
+              value={readNodeField(node, 'pointIndex', 0)}
+              min={0}
+              max={500}
+              step={1}
+              onChangeLive={(v) => setNode(node, { pointIndex: Math.max(0, Math.round(v)) })}
+              formatValue={(v) => `${Math.round(v)}`}
+              labelWidthClass="w-16"
+              valueWidthClass="w-11"
+            />
+            <div className="text-[9px] leading-snug text-teal-200/80">
+              Geser vertex mendekati target &amp; dorong vertex tetangga agar tidak saling melewati.
+            </div>
+          </div>
+        );
+      }
+
       case 'curvePreview': {
         const swatches = [
           { hex: '#22d3ee', label: 'Cyan' },
@@ -3010,6 +3302,15 @@ export const GeometryNodeEditor: React.FC<Props> = ({
             <button
               type="button"
               disabled={!object}
+              onClick={applyAnimeHairV2Preset}
+              className="min-h-[34px] rounded-md bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-teal-100 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
+            >
+              <span className="w-2 h-2 rounded-full bg-teal-300 shrink-0" />
+              <span className="truncate flex-1 text-left">Anime Hair v2</span>
+            </button>
+            <button
+              type="button"
+              disabled={!object}
               onClick={applyRepeatDemoPreset}
               className="min-h-[34px] rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-100 text-[10px] font-semibold flex items-center gap-1.5 px-2 disabled:opacity-40"
             >
@@ -3073,6 +3374,13 @@ export const GeometryNodeEditor: React.FC<Props> = ({
               className="min-h-[38px] px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
             >
               Anime Hair (Nodes)
+            </button>
+            <button
+              type="button"
+              onClick={applyAnimeHairV2Preset}
+              className="min-h-[38px] px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+            >
+              Anime Hair v2 (Shell)
             </button>
             <button
               type="button"

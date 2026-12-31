@@ -312,6 +312,23 @@ export const GEOMETRY_NODE_OUTPUTS: Record<GeometryNodeType, GeometrySocketDef[]
   ],
   vectorArray: [{ id: 'points', label: 'Points', kind: 'points' }],
   curveFromVectors: [{ id: 'curve', label: 'Curve', kind: 'curve' }],
+  duplicateFaces: [{ id: 'geometry', label: 'Geometry', kind: 'geometry' }],
+  getCurveAtIndex: [
+    { id: 'curve', label: 'Curve', kind: 'curve' },
+    { id: 'count', label: 'Count', kind: 'number' },
+  ],
+  findNearestVertex: [
+    { id: 'index', label: 'Index', kind: 'number' },
+    { id: 'vertexId', label: 'Vertex ID', kind: 'number' },
+    { id: 'position', label: 'Position', kind: 'vector' },
+    { id: 'point', label: 'Point', kind: 'points' },
+    { id: 'distance', label: 'Distance', kind: 'number' },
+  ],
+  slideVertex: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'movedPosition', label: 'Moved Pos', kind: 'vector' },
+    { id: 'pushedCount', label: 'Pushed Count', kind: 'number' },
+  ],
   groupOutput: [],
 };
 
@@ -477,6 +494,31 @@ export const GEOMETRY_NODE_INPUTS: Partial<Record<GeometryNodeType, GeometrySock
     { id: 'points', label: 'Points', kind: 'points' },
     { id: 'resolution', label: 'Resolution', kind: 'number' },
   ],
+  duplicateFaces: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'scale', label: 'Scale Gap', kind: 'number' },
+    { id: 'normalOffset', label: 'Normal Gap', kind: 'number' },
+  ],
+  getCurveAtIndex: [
+    { id: 'curves', label: 'Curves', kind: 'curve' },
+    { id: 'index', label: 'Index', kind: 'number' },
+  ],
+  findNearestVertex: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'position', label: 'Position', kind: 'vector' },
+    { id: 'point', label: 'Point', kind: 'points' },
+    { id: 'excludePoints', label: 'Exclude', kind: 'points' },
+  ],
+  slideVertex: [
+    { id: 'geometry', label: 'Geometry', kind: 'geometry' },
+    { id: 'vertexIndex', label: 'Vertex Index', kind: 'number' },
+    { id: 'target', label: 'Target', kind: 'vector' },
+    { id: 'point', label: 'Target Point', kind: 'points' },
+    { id: 'factor', label: 'Factor', kind: 'number' },
+    { id: 'minGap', label: 'Min Gap', kind: 'number' },
+    { id: 'surface', label: 'Surface', kind: 'geometry' },
+    { id: 'surfaceOffset', label: 'Surface Offset', kind: 'number' },
+  ],
   groupOutput: [
     { id: 'geometry', label: 'Geometry (Batang)', kind: 'geometry' },
     { id: 'secondary', label: 'Secondary (Daun)', kind: 'geometry' },
@@ -529,6 +571,7 @@ export const GEOMETRY_NODE_GROUPS: {
     title: 'Curve',
     items: [
       { type: 'curveFromVectors', label: 'Bezier Curve (Editor API)', description: 'Buat kurva asli editor dari array titik tanpa geo setup' },
+      { type: 'getCurveAtIndex', label: 'Get Curve by Index', description: 'Ambil 1 kurva dari array kurva berdasarkan index (loop)' },
       { type: 'wave1D', label: 'Wave 1D (Random)', description: 'Generator gelombang acak 1 dimensi' },
       { type: 'curveLine', label: 'Curve Line', description: 'Garis tulang punggung / batang meruncing' },
       { type: 'curveBend', label: 'Curve Bend & Twist', description: 'Lengkungan & puntiran organik berbasis seed' },
@@ -545,6 +588,7 @@ export const GEOMETRY_NODE_GROUPS: {
     title: 'Points',
     items: [
       { type: 'getPointAtIndex', label: 'Get Point by Index', description: 'Ambil 1 titik dari array berdasarkan index (loop)' },
+      { type: 'findNearestVertex', label: 'Find Nearest Vertex', description: 'Cari vertex terdekat pada geometry dari suatu posisi' },
       { type: 'surfaceEndPoint', label: 'Surface End Point', description: 'Tentukan titik akhir di sekitar surface tanpa menembus' },
       { type: 'vectorArray', label: 'Array of Vector', description: 'Gabung titik, wave, & titik akhir jadi array berurutan' },
       { type: 'distributeOnMesh', label: 'Distribute on Mesh', description: 'Sebar titik di Face, Vertex, atau Edge' },
@@ -565,6 +609,8 @@ export const GEOMETRY_NODE_GROUPS: {
     title: 'Geometry & Math',
     items: [
       { type: 'selectFaceGroup', label: 'Select Face Group', description: 'Isolasi area face berdasarkan Face Group objek' },
+      { type: 'duplicateFaces', label: 'Duplicate Faces', description: 'Duplikasi face/vertex dengan celah scale & normal offset' },
+      { type: 'slideVertex', label: 'Slide Vertex (No-Pass)', description: 'Geser vertex ke target tanpa melewati vertex tetangga' },
       { type: 'joinGeometry', label: 'Join Geometry', description: 'Gabung dua aliran geometry menjadi satu' },
       { type: 'transformGeometry', label: 'Transform', description: 'Geser, putar, dan skala mesh' },
       { type: 'geoMath', label: 'Math', description: 'Tambah, kurang, kali, bagi angka' },
@@ -636,6 +682,10 @@ export const GEOMETRY_NODE_COLORS: Record<GeometryNodeType, string> = {
   surfaceEndPoint: 'border-teal-300/75',
   vectorArray: 'border-violet-400/70',
   curveFromVectors: 'border-cyan-300/80',
+  duplicateFaces: 'border-purple-300/75',
+  getCurveAtIndex: 'border-cyan-400/70',
+  findNearestVertex: 'border-amber-300/75',
+  slideVertex: 'border-teal-300/80',
   groupOutput: 'border-emerald-400/75',
 };
 
@@ -1045,6 +1095,42 @@ export function createDefaultGeometryNode(type: GeometryNodeType, id?: string): 
         editorCurveType: 'bezier',
         curveResolution: 10,
         curveCyclic: false,
+      };
+    case 'duplicateFaces':
+      return {
+        id: nid,
+        type,
+        name: 'Duplicate Faces',
+        value: 1.04,
+        normalOffset: 0.025,
+      };
+    case 'getCurveAtIndex':
+      return {
+        id: nid,
+        type,
+        name: 'Get Curve by Index',
+        pointIndex: 0,
+        indexWrapMode: 'wrap',
+      };
+    case 'findNearestVertex':
+      return {
+        id: nid,
+        type,
+        name: 'Find Nearest Vertex',
+        vectorA: [0, 0, 0],
+      };
+    case 'slideVertex':
+      return {
+        id: nid,
+        type,
+        name: 'Slide Vertex (No-Pass)',
+        pointIndex: 0,
+        vectorA: [0, 0, 0],
+        slideFactor: 1.0,
+        minDistance: 0.025,
+        iterations: 6,
+        slideConstraint: 'surface',
+        surfaceOffset: 0.02,
       };
     case 'groupOutput':
       return { id: nid, type, name: 'Group Output' };
@@ -2131,6 +2217,8 @@ export interface ScatterPoint {
   normal?: Vec3;
   /** Optional explicit 1D/3D wave offset carried by wave1D -> vectorArray. */
   waveOffset?: Vec3;
+  /** Optional 0-based vertex index carried by findNearestVertex -> excludePoints. */
+  vertexIndex?: number;
 }
 
 function hashSeedAndId(seed: number, id: number): number {
@@ -3273,6 +3361,346 @@ export function isolateMeshByFaceGroup(
   };
 }
 
+function computeSmoothVertexNormalsMap(mesh: MeshData): Vec3[] {
+  const n = mesh.vertices.length;
+  const normals: Vec3[] = Array.from({ length: n }, () => [0, 0, 0] as Vec3);
+  const idToIdx = new Map<number, number>();
+  for (let i = 0; i < n; i++) idToIdx.set(mesh.vertices[i].id, i);
+
+  for (const f of mesh.faces) {
+    if (f.vertIds.length < 3) continue;
+    const i0 = idToIdx.get(f.vertIds[0]);
+    if (i0 === undefined) continue;
+    const p0 = mesh.vertices[i0].pos;
+    for (let k = 1; k < f.vertIds.length - 1; k++) {
+      const i1 = idToIdx.get(f.vertIds[k]);
+      const i2 = idToIdx.get(f.vertIds[k + 1]);
+      if (i1 === undefined || i2 === undefined) continue;
+      const fn = cross3(
+        sub3(mesh.vertices[i1].pos, p0),
+        sub3(mesh.vertices[i2].pos, p0)
+      );
+      normals[i0] = add3(normals[i0], fn);
+      normals[i1] = add3(normals[i1], fn);
+      normals[i2] = add3(normals[i2], fn);
+    }
+  }
+  return normals.map((vec) => {
+    const l = len3(vec);
+    return l > 1e-6 ? scale3(vec, 1 / l) : ([0, 1, 0] as Vec3);
+  });
+}
+
+/**
+ * Duplicates all vertices & faces of `mesh` with fresh vertex/face IDs (never mutating input),
+ * optionally expanding around the mesh centroid (`scale`) and/or along smooth vertex normals
+ * (`normalOffset`) to create a uniform gap above the source face group.
+ */
+export function duplicateMeshFaces(
+  mesh: MeshData,
+  scale = 1.04,
+  normalOffset = 0.025
+): MeshData {
+  if (mesh.vertices.length === 0 || mesh.faces.length === 0) {
+    return createEmptyMesh();
+  }
+  const s = Number.isFinite(scale) ? Math.max(0.05, scale) : 1;
+  const off = Number.isFinite(normalOffset) ? normalOffset : 0;
+
+  let cx = 0, cy = 0, cz = 0;
+  for (const v of mesh.vertices) {
+    cx += v.pos[0];
+    cy += v.pos[1];
+    cz += v.pos[2];
+  }
+  cx /= mesh.vertices.length;
+  cy /= mesh.vertices.length;
+  cz /= mesh.vertices.length;
+
+  const normals = Math.abs(off) > 1e-6 ? computeSmoothVertexNormalsMap(mesh) : null;
+  const idRemap = new Map<number, number>();
+  const vertices = mesh.vertices.map((v, i) => {
+    const nextId = i + 1;
+    idRemap.set(v.id, nextId);
+    let x = cx + (v.pos[0] - cx) * s;
+    let y = cy + (v.pos[1] - cy) * s;
+    let z = cz + (v.pos[2] - cz) * s;
+    if (normals) {
+      x += normals[i][0] * off;
+      y += normals[i][1] * off;
+      z += normals[i][2] * off;
+    }
+    return {
+      ...v,
+      id: nextId,
+      pos: [x, y, z] as Vec3,
+    };
+  });
+
+  const faces = mesh.faces.map((f, i) => ({
+    ...f,
+    id: i + 1,
+    vertIds: f.vertIds
+      .map((vid) => idRemap.get(vid))
+      .filter((vid): vid is number => vid !== undefined),
+    ...(f.uvs ? { uvs: f.uvs.map((uv) => [uv[0], uv[1]] as [number, number]) } : {}),
+  })).filter((f) => f.vertIds.length >= 3);
+
+  return {
+    vertices,
+    faces,
+    nextVertId: vertices.length + 1,
+    nextFaceId: faces.length + 1,
+  };
+}
+
+/**
+ * Finds the vertex in `mesh` closest to `targetPos`. If `excludedIndices` is provided,
+ * skips already-claimed indices first, falling back to any vertex only if all are excluded.
+ */
+export function findNearestMeshVertex(
+  mesh: MeshData,
+  targetPos: Vec3,
+  excludedIndices?: Set<number>
+): { index: number; vertexId: number; pos: Vec3; normal: Vec3; distance: number } {
+  const n = mesh.vertices.length;
+  if (n === 0) {
+    return { index: -1, vertexId: -1, pos: [0, 0, 0], normal: [0, 1, 0], distance: 0 };
+  }
+  const hasExclusion = Boolean(excludedIndices && excludedIndices.size > 0 && excludedIndices.size < n);
+  let bestIdx = -1;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (hasExclusion && excludedIndices!.has(i)) continue;
+    const d2 = distSq3(mesh.vertices[i].pos, targetPos);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0) {
+    bestIdx = 0;
+    bestDistSq = distSq3(mesh.vertices[0].pos, targetPos);
+  }
+  const normals = computeSmoothVertexNormalsMap(mesh);
+  const v = mesh.vertices[bestIdx];
+  return {
+    index: bestIdx,
+    vertexId: v.id,
+    pos: [v.pos[0], v.pos[1], v.pos[2]],
+    normal: normals[bestIdx] ?? [0, 1, 0],
+    distance: Math.sqrt(bestDistSq),
+  };
+}
+
+/**
+ * Slides vertex `vertexIndex` toward `targetPos` without passing through surrounding neighbor
+ * vertices. Whenever the slide would cross or come closer than `minGap` to a neighbor ahead
+ * along the slide direction, that neighbor is pushed forward maintaining `minGap` clearance,
+ * cascading across neighbor rings up to `maxPushDepth`.
+ */
+export function slideMeshVertexNoPass(
+  mesh: MeshData,
+  vertexIndex: number,
+  targetPos: Vec3,
+  options?: {
+    factor?: number;
+    minGap?: number;
+    maxPushDepth?: number;
+    constraint?: 'surface' | 'free';
+    surfaceMesh?: MeshData;
+    surfaceOffset?: number;
+  }
+): { mesh: MeshData; movedPosition: Vec3; pushedCount: number } {
+  const n = mesh.vertices.length;
+  if (n === 0 || vertexIndex < 0 || vertexIndex >= n) {
+    return { mesh, movedPosition: [0, 0, 0], pushedCount: 0 };
+  }
+
+  const factor = Math.max(0, Math.min(1, Number.isFinite(options?.factor) ? options!.factor! : 1));
+  const minGap = Math.max(0.001, Number.isFinite(options?.minGap) ? options!.minGap! : 0.025);
+  const maxPushDepth = Math.max(1, Math.min(12, Math.round(options?.maxPushDepth ?? 6)));
+  const constraint = options?.constraint ?? 'surface';
+  const surfOff = Math.max(0, Number.isFinite(options?.surfaceOffset) ? options!.surfaceOffset! : 0.02);
+  const surfaceTris =
+    options?.surfaceMesh && options.surfaceMesh.faces.length > 0
+      ? buildSurfaceTriangles(options.surfaceMesh)
+      : [];
+
+  const normals = computeSmoothVertexNormalsMap(mesh);
+  const idToIdx = new Map<number, number>();
+  for (let i = 0; i < n; i++) idToIdx.set(mesh.vertices[i].id, i);
+
+  // Build undirected edge adjacency list
+  const adjSets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+  for (const f of mesh.faces) {
+    const len = f.vertIds.length;
+    for (let i = 0; i < len; i++) {
+      const a = idToIdx.get(f.vertIds[i]);
+      const b = idToIdx.get(f.vertIds[(i + 1) % len]);
+      if (a === undefined || b === undefined || a === b) continue;
+      adjSets[a].add(b);
+      adjSets[b].add(a);
+    }
+  }
+  const adj: number[][] = adjSets.map((s) => Array.from(s));
+
+  const positions: Vec3[] = mesh.vertices.map((v) => [v.pos[0], v.pos[1], v.pos[2]]);
+  const liftAboveSurface = (pos: Vec3): Vec3 => {
+    if (surfaceTris.length === 0) return pos;
+    const hit = findClosestSurfaceHit(surfaceTris, pos);
+    const signed = dot3(sub3(pos, hit.pos), hit.normal);
+    if (signed < surfOff) {
+      return add3(pos, scale3(hit.normal, surfOff - signed));
+    }
+    return pos;
+  };
+
+  const oldStart = positions[vertexIndex];
+  let rawDelta = scale3(sub3(targetPos, oldStart), factor);
+  if (constraint === 'surface') {
+    const nrm =
+      surfaceTris.length > 0
+        ? findClosestSurfaceHit(surfaceTris, oldStart).normal
+        : normals[vertexIndex];
+    const tang = projectToTangent(rawDelta, nrm);
+    if (len3(tang) > 1e-5) {
+      rawDelta = tang;
+    }
+  }
+
+  if (len3(rawDelta) < 1e-5) {
+    return {
+      mesh,
+      movedPosition: [oldStart[0], oldStart[1], oldStart[2]],
+      pushedCount: 0,
+    };
+  }
+
+  const newStart = liftAboveSurface(add3(oldStart, rawDelta));
+  positions[vertexIndex] = newStart;
+  const startMove = sub3(newStart, oldStart);
+  const startMoveLen = len3(startMove);
+  if (startMoveLen < 1e-5) {
+    return {
+      mesh,
+      movedPosition: [oldStart[0], oldStart[1], oldStart[2]],
+      pushedCount: 0,
+    };
+  }
+
+  const visited = new Set<number>([vertexIndex]);
+  const movedSet = new Set<number>([vertexIndex]);
+  const parent = new Map<number, number>();
+  const queue: Array<{ idx: number; oldPos: Vec3; dir: Vec3; depth: number }> = [
+    { idx: vertexIndex, oldPos: oldStart, dir: scale3(startMove, 1 / startMoveLen), depth: 0 },
+  ];
+  let pushedCount = 0;
+
+  while (queue.length > 0 && visited.size <= n) {
+    const curr = queue.shift()!;
+    if (curr.depth >= maxPushDepth) continue;
+    const uNew = positions[curr.idx];
+    const uDir = curr.dir;
+
+    for (const w of adj[curr.idx]) {
+      if (w === parent.get(curr.idx) || visited.has(w)) continue;
+      const wOld = positions[w];
+      const rOld = sub3(wOld, curr.oldPos);
+      const rNew = sub3(wOld, uNew);
+      const projOld = dot3(rOld, uDir);
+      const projNew = dot3(rNew, uDir);
+      const distOldSq = dot3(rOld, rOld);
+      const distNewSq = dot3(rNew, rNew);
+      const distNew = Math.sqrt(distNewSq);
+
+      const wouldCross = projOld >= -1e-4 && projNew < minGap;
+      const tooClose = distNew < minGap && distNewSq < distOldSq;
+      if (!wouldCross && !tooClose) continue;
+
+      let pushVec: Vec3;
+      if (wouldCross) {
+        const pushDist = Math.max(0, minGap - projNew);
+        pushVec = scale3(uDir, pushDist);
+      } else {
+        const outDir: Vec3 = distNew > 1e-5 ? scale3(rNew, 1 / distNew) : uDir;
+        pushVec = scale3(outDir, Math.max(0, minGap - distNew));
+      }
+
+      if (constraint === 'surface') {
+        const wNorm =
+          surfaceTris.length > 0
+            ? findClosestSurfaceHit(surfaceTris, wOld).normal
+            : normals[w];
+        const tangPush = projectToTangent(pushVec, wNorm);
+        if (len3(tangPush) > 1e-5) pushVec = tangPush;
+      }
+
+      let wNew = add3(wOld, pushVec);
+      if (wouldCross) {
+        const rem = minGap - dot3(sub3(wNew, uNew), uDir);
+        if (rem > 1e-4) {
+          wNew = add3(wNew, scale3(uDir, rem));
+        }
+      }
+      wNew = liftAboveSurface(wNew);
+
+      const actualMove = sub3(wNew, wOld);
+      const actualLen = len3(actualMove);
+      if (actualLen < 1e-5) continue;
+
+      positions[w] = wNew;
+      visited.add(w);
+      movedSet.add(w);
+      parent.set(w, curr.idx);
+      pushedCount++;
+      queue.push({
+        idx: w,
+        oldPos: wOld,
+        dir: scale3(actualMove, 1 / actualLen),
+        depth: curr.depth + 1,
+      });
+    }
+  }
+
+  // Stabilization pass: maintain minimum gap on edges touching moved vertices
+  const minGapSq = minGap * minGap * 0.85;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const u of movedSet) {
+      const pu = positions[u];
+      for (const w of adj[u]) {
+        if (w === vertexIndex) continue;
+        const pw = positions[w];
+        const diff = sub3(pw, pu);
+        const d2 = dot3(diff, diff);
+        if (d2 >= minGapSq) continue;
+        const d = Math.sqrt(d2);
+        const dir: Vec3 = d > 1e-5 ? scale3(diff, 1 / d) : normals[u];
+        const push = minGap * 0.94 - d;
+        positions[w] = liftAboveSurface(add3(pw, scale3(dir, push)));
+      }
+    }
+  }
+
+  const nextVerts = mesh.vertices.map((v, i) =>
+    movedSet.has(i) ||
+    Math.abs(positions[i][0] - v.pos[0]) > 1e-6 ||
+    Math.abs(positions[i][1] - v.pos[1]) > 1e-6 ||
+    Math.abs(positions[i][2] - v.pos[2]) > 1e-6
+      ? { ...v, pos: positions[i] }
+      : v
+  );
+
+  return {
+    mesh: {
+      ...mesh,
+      vertices: nextVerts,
+    },
+    movedPosition: [positions[vertexIndex][0], positions[vertexIndex][1], positions[vertexIndex][2]],
+    pushedCount,
+  };
+}
+
 function fitSurfaceTangentHandles(
   pts: CurvePoint[],
   tris: SurfaceTri[],
@@ -3779,8 +4207,31 @@ function realizeCurveBundle(bundle: CurveBundle, radSegsOverride?: number, capBo
 
 // ---------- Graph Evaluator ----------
 
+export type GeometryEvalProgressCallback = (info: {
+  progress: number;
+  label: string;
+  detail?: string;
+}) => void;
+
+interface PrecomputedRepeatResult {
+  outputs: Record<string, EvalValue | undefined>;
+  previewCurves: PreviewCurveEntry[];
+}
+
+interface CapturedRepeatZoneInput {
+  node: GeometryNode;
+  items: RepeatZoneItem[];
+  iterations: number;
+  runCount: number;
+  state: Record<string, EvalValue | undefined>;
+}
+
 export interface GeometryEvalContext {
   faceGroups?: FaceGroup[];
+  /** Optional progress callback for UI progress bars (0..100). */
+  onProgress?: GeometryEvalProgressCallback;
+  /** Skip reading/writing the top-level reference evaluation cache. */
+  skipCache?: boolean;
   /** Internal Repeat Zone state passed across iterations. */
   repeatState?: Record<string, EvalValue | undefined>;
   repeatIteration?: number;
@@ -3788,6 +4239,82 @@ export interface GeometryEvalContext {
   repeatOutputItems?: RepeatZoneItem[];
   repeatOutputsCollector?: Record<string, EvalValue | undefined>;
   isRepeatPass?: boolean;
+  /** Internal precomputed Repeat Zone outputs used by evaluateGeometryNodeGraphAsync. */
+  precomputedRepeatOutputs?: Map<string, PrecomputedRepeatResult>;
+  /** Internal pause target so async evaluator can capture upstream Repeat Zone inputs. */
+  repeatZonePauseId?: string;
+  capturedRepeatInput?: CapturedRepeatZoneInput;
+}
+
+interface GeoEvalCacheEntry {
+  nodes: GeometryNode[];
+  links: GeometryLink[];
+  baseMesh: MeshData | undefined;
+  faceGroups: FaceGroup[] | undefined;
+  result: GeometryEvalResult;
+}
+
+const MAX_GEO_EVAL_CACHE = 4;
+const topLevelEvalCache: GeoEvalCacheEntry[] = [];
+
+export function getCachedGeometryEval(
+  nodes: GeometryNode[],
+  links: GeometryLink[],
+  baseMesh?: MeshData,
+  faceGroups?: FaceGroup[]
+): GeometryEvalResult | null {
+  for (let i = topLevelEvalCache.length - 1; i >= 0; i--) {
+    const entry = topLevelEvalCache[i];
+    if (
+      entry.nodes === nodes &&
+      entry.links === links &&
+      entry.baseMesh === baseMesh &&
+      entry.faceGroups === faceGroups
+    ) {
+      return entry.result;
+    }
+  }
+  return null;
+}
+
+function storeCachedGeometryEval(
+  nodes: GeometryNode[],
+  links: GeometryLink[],
+  baseMesh: MeshData | undefined,
+  faceGroups: FaceGroup[] | undefined,
+  result: GeometryEvalResult
+): void {
+  const existingIdx = topLevelEvalCache.findIndex(
+    (entry) =>
+      entry.nodes === nodes &&
+      entry.links === links &&
+      entry.baseMesh === baseMesh &&
+      entry.faceGroups === faceGroups
+  );
+  if (existingIdx >= 0) {
+    topLevelEvalCache.splice(existingIdx, 1);
+  }
+  topLevelEvalCache.push({ nodes, links, baseMesh, faceGroups, result });
+  if (topLevelEvalCache.length > MAX_GEO_EVAL_CACHE) {
+    topLevelEvalCache.shift();
+  }
+}
+
+/** Returns true for graphs likely to take noticeable time on mobile devices. */
+export function isHeavyGeometryGraph(nodes: GeometryNode[] | undefined): boolean {
+  if (!nodes || nodes.length === 0) return false;
+  if (nodes.length >= 10) return true;
+  for (const n of nodes) {
+    if (
+      n.type === 'repeatZone' ||
+      n.type === 'resolveCurveOverlap' ||
+      n.type === 'recursiveBranches' ||
+      n.type === 'pineTiers'
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const MAX_REPEAT_ITERATIONS = 64;
@@ -3886,6 +4413,17 @@ export function evaluateGeometryNodeGraph(
   baseMesh?: MeshData,
   context?: GeometryEvalContext
 ): GeometryEvalResult {
+  const canUseCache =
+    !context?.isRepeatPass &&
+    !context?.skipCache &&
+    !context?.onProgress &&
+    !context?.repeatZonePauseId &&
+    !context?.precomputedRepeatOutputs;
+  if (canUseCache) {
+    const cached = getCachedGeometryEval(nodes, links, baseMesh, context?.faceGroups);
+    if (cached) return cached;
+  }
+
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const nodeMap = new Map<string, GeometryNode>();
   nodes.forEach((n) => nodeMap.set(n.id, n));
@@ -4420,7 +4958,26 @@ export function evaluateGeometryNodeGraph(
           const childLinks = node.childLinks ?? [];
           const hasChildOut = childNodes.some((c) => c.type === 'repeatZoneOutput');
 
-          if (hasChildOut && runCount > 0) {
+          const precomputed = context?.precomputedRepeatOutputs?.get(nodeId);
+          if (precomputed) {
+            cachedOutputs = precomputed.outputs;
+            if (precomputed.previewCurves.length > 0) {
+              for (const entry of precomputed.previewCurves) {
+                nestedPreviewCurves.push(entry);
+              }
+            }
+            repeatOutputsMap.set(outCacheKey, cachedOutputs);
+          } else if (context?.repeatZonePauseId === nodeId) {
+            context.capturedRepeatInput = {
+              node,
+              items,
+              iterations,
+              runCount,
+              state,
+            };
+            cachedOutputs = {};
+            repeatOutputsMap.set(outCacheKey, cachedOutputs);
+          } else if (hasChildOut && runCount > 0) {
             for (let iter = 0; iter < runCount; iter++) {
               const collector: Record<string, EvalValue | undefined> = {};
               const passRes = evaluateGeometryNodeGraph(childNodes, childLinks, baseMesh, {
@@ -4457,10 +5014,12 @@ export function evaluateGeometryNodeGraph(
             }
           }
 
-          cachedOutputs = state;
-          repeatOutputsMap.set(outCacheKey, cachedOutputs);
+          if (!repeatOutputsMap.has(outCacheKey)) {
+            cachedOutputs = state;
+            repeatOutputsMap.set(outCacheKey, cachedOutputs);
+          }
         }
-        result = cachedOutputs[socketId];
+        result = cachedOutputs![socketId];
         break;
       }
       case 'curveLine': {
@@ -5090,6 +5649,114 @@ export function evaluateGeometryNodeGraph(
         }
         break;
       }
+      case 'duplicateFaces': {
+        const src = getGeo('geometry');
+        const scale = getNum('scale', node.value ?? 1.04);
+        const offset = getNum('normalOffset', node.normalOffset ?? 0.025);
+        result = { kind: 'geometry', value: duplicateMeshFaces(src, scale, offset) };
+        break;
+      }
+      case 'getCurveAtIndex': {
+        const src = getCurve('curves');
+        const list = src?.curves ?? [];
+        if (socketId === 'count') {
+          result = { kind: 'number', value: list.length };
+          break;
+        }
+        if (list.length === 0) {
+          result = {
+            kind: 'curve',
+            value: { spine: makeEmptySpine(), roots: null, branches: null, curves: [] },
+          };
+          break;
+        }
+        const rawIdx = Math.round(getNum('index', node.pointIndex ?? 0));
+        const idx =
+          (node.indexWrapMode ?? 'wrap') === 'clamp'
+            ? Math.max(0, Math.min(list.length - 1, rawIdx))
+            : ((rawIdx % list.length) + list.length) % list.length;
+        result = {
+          kind: 'curve',
+          value: {
+            spine: makeEmptySpine(),
+            roots: null,
+            branches: null,
+            curves: [list[idx]],
+          },
+        };
+        break;
+      }
+      case 'findNearestVertex': {
+        const mesh = getGeo('geometry');
+        const targetPts = getPts('point');
+        const targetPos: Vec3 =
+          targetPts.length > 0
+            ? targetPts[0].pos
+            : getVec('position', node.vectorA ?? [0, 0, 0]);
+        const excludePts = getPts('excludePoints');
+        const excluded = new Set<number>();
+        for (const p of excludePts) {
+          if (typeof p.vertexIndex === 'number' && p.vertexIndex >= 0) {
+            excluded.add(p.vertexIndex);
+          }
+        }
+        const nearest = findNearestMeshVertex(mesh, targetPos, excluded.size > 0 ? excluded : undefined);
+        if (socketId === 'index') {
+          result = { kind: 'number', value: nearest.index };
+        } else if (socketId === 'vertexId') {
+          result = { kind: 'number', value: nearest.vertexId };
+        } else if (socketId === 'distance') {
+          result = { kind: 'number', value: nearest.distance };
+        } else if (socketId === 'point') {
+          result = {
+            kind: 'points',
+            value:
+              nearest.index >= 0
+                ? [
+                    {
+                      pos: nearest.pos,
+                      normal: nearest.normal,
+                      scale: 1,
+                      sun: 0,
+                      vertexIndex: nearest.index,
+                    },
+                  ]
+                : [],
+          };
+        } else {
+          result = { kind: 'vector', value: nearest.pos };
+        }
+        break;
+      }
+      case 'slideVertex': {
+        const mesh = getGeo('geometry');
+        const vIdx = Math.round(getNum('vertexIndex', node.pointIndex ?? 0));
+        const targetPts = getPts('point');
+        const targetPos: Vec3 =
+          targetPts.length > 0
+            ? targetPts[0].pos
+            : getVec('target', node.vectorA ?? [0, 0, 0]);
+        const factor = getNum('factor', node.slideFactor ?? 1.0);
+        const minGap = getNum('minGap', node.minDistance ?? 0.025);
+        const surface = getGeo('surface');
+        const surfOff = getNum('surfaceOffset', node.surfaceOffset ?? 0.02);
+        const slid = slideMeshVertexNoPass(mesh, vIdx, targetPos, {
+          factor,
+          minGap,
+          maxPushDepth: node.iterations ?? 6,
+          constraint: node.slideConstraint ?? 'surface',
+          surfaceMesh: surface.faces.length > 0 ? surface : undefined,
+          surfaceOffset: surfOff,
+        });
+        if (socketId === 'movedPosition') {
+          result = { kind: 'vector', value: slid.movedPosition };
+        } else if (socketId === 'pushedCount') {
+          result = { kind: 'number', value: slid.pushedCount };
+        } else {
+          result = { kind: 'geometry', value: slid.mesh };
+        }
+        break;
+      }
       case 'groupOutput':
         result = { kind: 'geometry', value: getGeo(socketId) };
         break;
@@ -5165,7 +5832,7 @@ export function evaluateGeometryNodeGraph(
   }
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  return {
+  const evalResult: GeometryEvalResult = {
     primary,
     secondary,
     previewCurves,
@@ -5178,6 +5845,139 @@ export function evaluateGeometryNodeGraph(
       evalMs: Math.max(0, t1 - t0),
     },
   };
+  if (!context?.isRepeatPass && !context?.repeatZonePauseId && !context?.skipCache) {
+    storeCachedGeometryEval(nodes, links, baseMesh, context?.faceGroups, evalResult);
+  }
+  return evalResult;
+}
+
+function yieldFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+/**
+ * Asynchronous Geometry Node evaluator that yields to the browser between Repeat Zone
+ * iterations, reports real 0..100 progress via `context.onProgress`, and warms the
+ * top-level reference cache so subsequent React/Viewport renders are instant.
+ */
+export async function evaluateGeometryNodeGraphAsync(
+  nodes: GeometryNode[],
+  links: GeometryLink[],
+  baseMesh?: MeshData,
+  context?: Omit<GeometryEvalContext, 'precomputedRepeatOutputs' | 'repeatZonePauseId' | 'capturedRepeatInput'>
+): Promise<GeometryEvalResult> {
+  const onProgress = context?.onProgress;
+  if (!context?.skipCache) {
+    const cached = getCachedGeometryEval(nodes, links, baseMesh, context?.faceGroups);
+    if (cached) {
+      onProgress?.({ progress: 100, label: 'Evaluasi selesai', detail: `${cached.stats.primaryVerts} verts` });
+      return cached;
+    }
+  }
+
+  onProgress?.({
+    progress: 5,
+    label: 'Evaluasi Geometry Nodes',
+    detail: `Menyiapkan ${nodes.length} node…`,
+  });
+  await yieldFrame();
+
+  const repeatZones = nodes.filter((n) => n.type === 'repeatZone');
+  const precomputed = new Map<string, PrecomputedRepeatResult>();
+
+  if (repeatZones.length > 0) {
+    for (let zIdx = 0; zIdx < repeatZones.length; zIdx++) {
+      const rz = repeatZones[zIdx];
+      const probeCtx: GeometryEvalContext = {
+        faceGroups: context?.faceGroups,
+        precomputedRepeatOutputs: precomputed,
+        repeatZonePauseId: rz.id,
+        skipCache: true,
+      };
+      evaluateGeometryNodeGraph(nodes, links, baseMesh, probeCtx);
+
+      const captured = probeCtx.capturedRepeatInput;
+      if (!captured) continue;
+
+      const { items, iterations, runCount, state } = captured;
+      const childNodes = rz.childNodes ?? [];
+      const childLinks = rz.childLinks ?? [];
+      const hasChildOut = childNodes.some((c) => c.type === 'repeatZoneOutput');
+      const rzPreviews: PreviewCurveEntry[] = [];
+
+      const zoneBase = 10 + (80 * zIdx) / repeatZones.length;
+      const zoneSpan = 80 / repeatZones.length;
+
+      if (hasChildOut && runCount > 0) {
+        for (let iter = 0; iter < runCount; iter++) {
+          const iterPct = zoneBase + zoneSpan * ((iter + 1) / runCount);
+          onProgress?.({
+            progress: iterPct,
+            label: 'Evaluasi Geometry Nodes',
+            detail: `${rz.name} (${iter + 1}/${runCount})`,
+          });
+          await yieldFrame();
+
+          const collector: Record<string, EvalValue | undefined> = {};
+          const passRes = evaluateGeometryNodeGraph(childNodes, childLinks, baseMesh, {
+            faceGroups: context?.faceGroups,
+            repeatState: state,
+            repeatIteration: iter,
+            repeatTotal: iterations,
+            repeatOutputItems: items,
+            repeatOutputsCollector: collector,
+            isRepeatPass: true,
+            skipCache: true,
+          });
+          let exceededCap = false;
+          for (const item of items) {
+            const nextVal = collector[item.id];
+            if (nextVal !== undefined) {
+              if (nextVal.kind === 'geometry' && nextVal.value.vertices.length > MAX_REPEAT_VERTS) {
+                exceededCap = true;
+              }
+              state[item.id] = nextVal;
+            } else {
+              state[item.id] = getDefaultValueForKind(item.kind);
+            }
+          }
+          if (passRes.previewCurves.length > 0) {
+            for (const entry of passRes.previewCurves) {
+              rzPreviews.push({
+                ...entry,
+                nodeId: `${entry.nodeId}__i${iter}`,
+              });
+            }
+          }
+          if (exceededCap) break;
+        }
+      }
+
+      precomputed.set(rz.id, { outputs: state, previewCurves: rzPreviews });
+    }
+  }
+
+  onProgress?.({
+    progress: 92,
+    label: 'Evaluasi Geometry Nodes',
+    detail: 'Menggabungkan mesh akhir…',
+  });
+  await yieldFrame();
+
+  const finalResult = evaluateGeometryNodeGraph(nodes, links, baseMesh, {
+    faceGroups: context?.faceGroups,
+    precomputedRepeatOutputs: precomputed.size > 0 ? precomputed : undefined,
+    skipCache: context?.skipCache,
+  });
+
+  onProgress?.({
+    progress: 100,
+    label: 'Evaluasi selesai',
+    detail: `${finalResult.stats.primaryVerts} verts`,
+  });
+  return finalResult;
 }
 
 // ---------- Tree Decomposition into General Geometry Nodes ----------
@@ -5790,5 +6590,377 @@ export function createBlankGeometryNodeGraph(): GeometryNodeGraphData {
       { id: 'gl-t-o', fromNodeId: 'geo-transform', fromSocket: 'geometry', toNodeId: 'geo-output', toSocket: 'geometry' },
     ],
     label: 'Blank Graph',
+  };
+}
+
+/**
+ * Procedural Anime Hair Preset v2 (no Curve to Mesh):
+ * 1. Generate parting curve & 8–10 non-overlapping hair curves (same as v1, curves only).
+ * 2. Duplicate the selected Face Group with a uniform gap (scale + normal offset).
+ * 3. Outer Repeat Zone iterates through the array of curves (`getCurveAtIndex`).
+ * 4. Inner Repeat Zone iterates through ordered points of each curve (`curveToPoints` -> `getPointAtIndex`),
+ *    finds the nearest unclaimed vertex (`findNearestVertex`), and slides it toward the point
+ *    without crossing surrounding neighbors (`slideVertex` pushes neighbors ahead with `minGap`).
+ */
+export function createAnimeHairV2GeometryNodeGraph(options?: {
+  seed?: number;
+  faceGroupId?: string;
+  faceGroupName?: string;
+  strandLength?: number;
+  pointsPerCurve?: number;
+}): GeometryNodeGraphData {
+  const seed = options?.seed ?? 1042;
+  const strandLength = options?.strandLength ?? 0.95;
+  const pointsPerCurve = Math.max(2, Math.min(16, Math.round(options?.pointsPerCurve ?? 6)));
+  const curveGenRzId = 'hair2-repeat-curves';
+  const outerRzId = 'hair2-curve-loop';
+  const innerRzId = 'hair2-point-loop';
+
+  const nodes: GeometryNode[] = [
+    {
+      id: 'hair2-seed',
+      type: 'geoSeed',
+      name: 'Seed (Global)',
+      seed,
+    },
+    {
+      id: 'hair2-rand-count',
+      type: 'geoRandomValue',
+      name: 'Random Count (8–10)',
+      randomDataType: 'int',
+      value: 8,
+      valueB: 10,
+      randomId: 0,
+      seed,
+    },
+    {
+      id: 'hair2-base',
+      type: 'geometryInput',
+      name: 'Base Geometry (Kepala)',
+    },
+    {
+      id: 'hair2-face-group',
+      type: 'selectFaceGroup',
+      name: 'Select Face Group (Area Rambut)',
+      faceGroupId: options?.faceGroupId ?? '',
+      faceGroupName: options?.faceGroupName ?? '',
+    },
+    {
+      id: 'hair2-parting',
+      type: 'curveSurfacePath',
+      name: 'Belahan Rambut (Bezier)',
+      seed,
+      segments: 5,
+      surfaceOffset: 0.015,
+      reach: 0.85,
+      jitter: 0.3,
+    },
+    {
+      id: 'hair2-preview-parting',
+      type: 'curvePreview',
+      name: 'Viewer: Belahan (Cyan)',
+      previewColor: '#22d3ee',
+      showPreviewPoints: true,
+      showPreviewHandles: true,
+      previewEnabled: true,
+      previewOnTop: true,
+    },
+    {
+      id: 'hair2-starts',
+      type: 'curveToPoints',
+      name: 'Curve to Points (Start Helai)',
+      count: 10,
+      startT: 0,
+      endT: 1,
+      radialOffset: 0,
+      radialCount: 1,
+      includeTip: false,
+    },
+    {
+      id: curveGenRzId,
+      type: 'repeatZone',
+      name: 'Repeat Zone (Generate Hair Curves)',
+      iterations: 9,
+      repeatItems: [
+        { id: 'startPoints', name: 'Start Points', kind: 'points' },
+        { id: 'surface', name: 'Surface (FG)', kind: 'geometry' },
+        { id: 'seed', name: 'Seed', kind: 'number' },
+        { id: 'curves', name: 'Curves (Array)', kind: 'curve' },
+      ],
+      childNodes: [
+        { id: `${curveGenRzId}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+        {
+          id: `${curveGenRzId}-start`,
+          type: 'getPointAtIndex',
+          name: 'Get Start Point (Loop Index)',
+          pointIndex: 0,
+          indexWrapMode: 'wrap',
+        },
+        {
+          id: `${curveGenRzId}-rand-seed`,
+          type: 'geoRandomValue',
+          name: 'Random Strand Seed',
+          randomDataType: 'int',
+          value: 1,
+          valueB: 9999,
+          randomId: 0,
+          seed,
+        },
+        {
+          id: `${curveGenRzId}-wave`,
+          type: 'wave1D',
+          name: 'Wave 1D (Random)',
+          count: 5,
+          waveAxis: 'random',
+          waveAmplitude: 0.08,
+          waveFrequency: 1.4,
+          wavePhase: 0,
+          waveOctaves: 2,
+          waveEnvelope: 'endsPinned',
+          seed,
+        },
+        {
+          id: `${curveGenRzId}-arr-1`,
+          type: 'vectorArray',
+          name: 'Array of Vector (Start + Wave)',
+          vectorArrayMode: 'append',
+        },
+        {
+          id: `${curveGenRzId}-end`,
+          type: 'surfaceEndPoint',
+          name: 'Surface End Point (No-Clip)',
+          direction: [0, -1, 0],
+          height: strandLength,
+          segments: 8,
+          surfaceOffset: 0.02,
+          jitter: 0.2,
+          seed,
+        },
+        {
+          id: `${curveGenRzId}-arr-2`,
+          type: 'vectorArray',
+          name: 'Array of Vector (+ End Point)',
+          vectorArrayMode: 'bridgeEnd',
+        },
+        {
+          id: `${curveGenRzId}-curve`,
+          type: 'curveFromVectors',
+          name: 'Bezier Curve (Editor API)',
+          editorCurveType: 'bezier',
+          curveResolution: 10,
+          curveCyclic: false,
+        },
+        {
+          id: `${curveGenRzId}-overlap`,
+          type: 'resolveCurveOverlap',
+          name: 'Curve Non-Overlap (Face Normal)',
+          overlapMode: 'push',
+          minDistance: 0.095,
+          surfaceOffset: 0.02,
+          iterations: 10,
+          overlapPinStart: true,
+          overlapPinEnd: false,
+          overlapNormalDot: 0.15,
+        },
+        {
+          id: `${curveGenRzId}-preview`,
+          type: 'curvePreview',
+          name: 'Viewer: Helai (Kuning)',
+          previewColor: '#facc15',
+          showPreviewPoints: true,
+          showPreviewHandles: false,
+          previewEnabled: true,
+          previewOnTop: true,
+        },
+        { id: `${curveGenRzId}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+      ],
+      childLinks: [
+        { id: 'h2g-1', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'startPoints', toNodeId: `${curveGenRzId}-start`, toSocket: 'points' },
+        { id: 'h2g-2', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'iteration', toNodeId: `${curveGenRzId}-start`, toSocket: 'index' },
+        { id: 'h2g-3', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'seed', toNodeId: `${curveGenRzId}-rand-seed`, toSocket: 'seed' },
+        { id: 'h2g-4', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'iteration', toNodeId: `${curveGenRzId}-rand-seed`, toSocket: 'id' },
+        { id: 'h2g-5', fromNodeId: `${curveGenRzId}-rand-seed`, fromSocket: 'value', toNodeId: `${curveGenRzId}-wave`, toSocket: 'seed' },
+        { id: 'h2g-6', fromNodeId: `${curveGenRzId}-start`, fromSocket: 'point', toNodeId: `${curveGenRzId}-arr-1`, toSocket: 'a' },
+        { id: 'h2g-7', fromNodeId: `${curveGenRzId}-wave`, fromSocket: 'points', toNodeId: `${curveGenRzId}-arr-1`, toSocket: 'b' },
+        { id: 'h2g-8', fromNodeId: `${curveGenRzId}-start`, fromSocket: 'point', toNodeId: `${curveGenRzId}-end`, toSocket: 'startPoint' },
+        { id: 'h2g-9', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'surface', toNodeId: `${curveGenRzId}-end`, toSocket: 'surface' },
+        { id: 'h2g-10', fromNodeId: `${curveGenRzId}-rand-seed`, fromSocket: 'value', toNodeId: `${curveGenRzId}-end`, toSocket: 'seed' },
+        { id: 'h2g-11', fromNodeId: `${curveGenRzId}-arr-1`, fromSocket: 'points', toNodeId: `${curveGenRzId}-arr-2`, toSocket: 'a' },
+        { id: 'h2g-12', fromNodeId: `${curveGenRzId}-end`, fromSocket: 'endPoint', toNodeId: `${curveGenRzId}-arr-2`, toSocket: 'b' },
+        { id: 'h2g-13', fromNodeId: `${curveGenRzId}-arr-2`, fromSocket: 'points', toNodeId: `${curveGenRzId}-curve`, toSocket: 'points' },
+        { id: 'h2g-14', fromNodeId: `${curveGenRzId}-curve`, fromSocket: 'curve', toNodeId: `${curveGenRzId}-overlap`, toSocket: 'curve' },
+        { id: 'h2g-15', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'curves', toNodeId: `${curveGenRzId}-overlap`, toSocket: 'existingCurves' },
+        { id: 'h2g-16', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'surface', toNodeId: `${curveGenRzId}-overlap`, toSocket: 'surface' },
+        { id: 'h2g-17', fromNodeId: `${curveGenRzId}-overlap`, fromSocket: 'curve', toNodeId: `${curveGenRzId}-preview`, toSocket: 'curve' },
+        { id: 'h2g-18', fromNodeId: `${curveGenRzId}-overlap`, fromSocket: 'allCurves', toNodeId: `${curveGenRzId}-out`, toSocket: 'curves' },
+        { id: 'h2g-19', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'startPoints', toNodeId: `${curveGenRzId}-out`, toSocket: 'startPoints' },
+        { id: 'h2g-20', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'surface', toNodeId: `${curveGenRzId}-out`, toSocket: 'surface' },
+        { id: 'h2g-21', fromNodeId: `${curveGenRzId}-in`, fromSocket: 'seed', toNodeId: `${curveGenRzId}-out`, toSocket: 'seed' },
+      ],
+    },
+    {
+      id: 'hair2-dup-faces',
+      type: 'duplicateFaces',
+      name: 'Duplicate Face Group (Gap)',
+      value: 1.04,
+      normalOffset: 0.025,
+    },
+    {
+      id: 'hair2-curve-count',
+      type: 'getCurveAtIndex',
+      name: 'Curve Array Count',
+      pointIndex: 0,
+      indexWrapMode: 'clamp',
+    },
+    {
+      id: outerRzId,
+      type: 'repeatZone',
+      name: 'Repeat Zone (Curves → Shell)',
+      iterations: 9,
+      repeatItems: [
+        { id: 'geometry', name: 'Shell Geometry', kind: 'geometry' },
+        { id: 'curves', name: 'Curves (Array)', kind: 'curve' },
+        { id: 'surface', name: 'Surface (FG)', kind: 'geometry' },
+        { id: 'usedVertices', name: 'Used Vertices', kind: 'points' },
+      ],
+      childNodes: [
+        { id: `${outerRzId}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+        {
+          id: `${outerRzId}-pick`,
+          type: 'getCurveAtIndex',
+          name: 'Get Curve by Index',
+          pointIndex: 0,
+          indexWrapMode: 'wrap',
+        },
+        {
+          id: `${outerRzId}-pts`,
+          type: 'curveToPoints',
+          name: 'Curve to Points (Helai)',
+          count: pointsPerCurve,
+          startT: 0,
+          endT: 1,
+          radialOffset: 0,
+          radialCount: 1,
+          includeTip: false,
+        },
+        {
+          id: innerRzId,
+          type: 'repeatZone',
+          name: 'Repeat Zone (Curve Points)',
+          iterations: pointsPerCurve,
+          repeatItems: [
+            { id: 'geometry', name: 'Shell Geometry', kind: 'geometry' },
+            { id: 'points', name: 'Curve Points', kind: 'points' },
+            { id: 'surface', name: 'Surface (FG)', kind: 'geometry' },
+            { id: 'usedVertices', name: 'Used Vertices', kind: 'points' },
+          ],
+          childNodes: [
+            { id: `${innerRzId}-in`, type: 'repeatZoneInput', name: 'Repeat Input' },
+            {
+              id: `${innerRzId}-pt`,
+              type: 'getPointAtIndex',
+              name: 'Get Point by Index',
+              pointIndex: 0,
+              indexWrapMode: 'clamp',
+            },
+            {
+              id: `${innerRzId}-nearest`,
+              type: 'findNearestVertex',
+              name: 'Find Nearest Vertex',
+              vectorA: [0, 0, 0],
+            },
+            {
+              id: `${innerRzId}-claim`,
+              type: 'vectorArray',
+              name: 'Track Used Vertices',
+              vectorArrayMode: 'append',
+            },
+            {
+              id: `${innerRzId}-slide`,
+              type: 'slideVertex',
+              name: 'Slide Vertex (No-Pass)',
+              pointIndex: 0,
+              vectorA: [0, 0, 0],
+              slideFactor: 1.0,
+              minDistance: 0.025,
+              iterations: 6,
+              slideConstraint: 'surface',
+              surfaceOffset: 0.02,
+            },
+            { id: `${innerRzId}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+          ],
+          childLinks: [
+            { id: 'h2p-1', fromNodeId: `${innerRzId}-in`, fromSocket: 'points', toNodeId: `${innerRzId}-pt`, toSocket: 'points' },
+            { id: 'h2p-2', fromNodeId: `${innerRzId}-in`, fromSocket: 'iteration', toNodeId: `${innerRzId}-pt`, toSocket: 'index' },
+            { id: 'h2p-3', fromNodeId: `${innerRzId}-in`, fromSocket: 'geometry', toNodeId: `${innerRzId}-nearest`, toSocket: 'geometry' },
+            { id: 'h2p-4', fromNodeId: `${innerRzId}-pt`, fromSocket: 'position', toNodeId: `${innerRzId}-nearest`, toSocket: 'position' },
+            { id: 'h2p-5', fromNodeId: `${innerRzId}-in`, fromSocket: 'usedVertices', toNodeId: `${innerRzId}-nearest`, toSocket: 'excludePoints' },
+            { id: 'h2p-6', fromNodeId: `${innerRzId}-in`, fromSocket: 'usedVertices', toNodeId: `${innerRzId}-claim`, toSocket: 'a' },
+            { id: 'h2p-7', fromNodeId: `${innerRzId}-nearest`, fromSocket: 'point', toNodeId: `${innerRzId}-claim`, toSocket: 'b' },
+            { id: 'h2p-8', fromNodeId: `${innerRzId}-in`, fromSocket: 'geometry', toNodeId: `${innerRzId}-slide`, toSocket: 'geometry' },
+            { id: 'h2p-9', fromNodeId: `${innerRzId}-nearest`, fromSocket: 'index', toNodeId: `${innerRzId}-slide`, toSocket: 'vertexIndex' },
+            { id: 'h2p-10', fromNodeId: `${innerRzId}-pt`, fromSocket: 'position', toNodeId: `${innerRzId}-slide`, toSocket: 'target' },
+            { id: 'h2p-11', fromNodeId: `${innerRzId}-in`, fromSocket: 'surface', toNodeId: `${innerRzId}-slide`, toSocket: 'surface' },
+            { id: 'h2p-12', fromNodeId: `${innerRzId}-slide`, fromSocket: 'geometry', toNodeId: `${innerRzId}-out`, toSocket: 'geometry' },
+            { id: 'h2p-13', fromNodeId: `${innerRzId}-in`, fromSocket: 'points', toNodeId: `${innerRzId}-out`, toSocket: 'points' },
+            { id: 'h2p-14', fromNodeId: `${innerRzId}-in`, fromSocket: 'surface', toNodeId: `${innerRzId}-out`, toSocket: 'surface' },
+            { id: 'h2p-15', fromNodeId: `${innerRzId}-claim`, fromSocket: 'points', toNodeId: `${innerRzId}-out`, toSocket: 'usedVertices' },
+          ],
+        },
+        { id: `${outerRzId}-out`, type: 'repeatZoneOutput', name: 'Repeat Output' },
+      ],
+      childLinks: [
+        { id: 'h2c-1', fromNodeId: `${outerRzId}-in`, fromSocket: 'curves', toNodeId: `${outerRzId}-pick`, toSocket: 'curves' },
+        { id: 'h2c-2', fromNodeId: `${outerRzId}-in`, fromSocket: 'iteration', toNodeId: `${outerRzId}-pick`, toSocket: 'index' },
+        { id: 'h2c-3', fromNodeId: `${outerRzId}-pick`, fromSocket: 'curve', toNodeId: `${outerRzId}-pts`, toSocket: 'curve' },
+        { id: 'h2c-4', fromNodeId: `${outerRzId}-in`, fromSocket: 'geometry', toNodeId: innerRzId, toSocket: 'geometry' },
+        { id: 'h2c-5', fromNodeId: `${outerRzId}-pts`, fromSocket: 'points', toNodeId: innerRzId, toSocket: 'points' },
+        { id: 'h2c-6', fromNodeId: `${outerRzId}-in`, fromSocket: 'surface', toNodeId: innerRzId, toSocket: 'surface' },
+        { id: 'h2c-7', fromNodeId: `${outerRzId}-in`, fromSocket: 'usedVertices', toNodeId: innerRzId, toSocket: 'usedVertices' },
+        { id: 'h2c-8', fromNodeId: innerRzId, fromSocket: 'geometry', toNodeId: `${outerRzId}-out`, toSocket: 'geometry' },
+        { id: 'h2c-9', fromNodeId: `${outerRzId}-in`, fromSocket: 'curves', toNodeId: `${outerRzId}-out`, toSocket: 'curves' },
+        { id: 'h2c-10', fromNodeId: `${outerRzId}-in`, fromSocket: 'surface', toNodeId: `${outerRzId}-out`, toSocket: 'surface' },
+        { id: 'h2c-11', fromNodeId: innerRzId, fromSocket: 'usedVertices', toNodeId: `${outerRzId}-out`, toSocket: 'usedVertices' },
+      ],
+    },
+    {
+      id: 'hair2-join',
+      type: 'joinGeometry',
+      name: 'Join Geometry (Kepala + Shell Rambut)',
+    },
+    {
+      id: 'hair2-output',
+      type: 'groupOutput',
+      name: 'Group Output',
+    },
+  ];
+
+  const links: GeometryLink[] = [
+    { id: 'h2l-rc-s', fromNodeId: 'hair2-seed', fromSocket: 'seed', toNodeId: 'hair2-rand-count', toSocket: 'seed' },
+    { id: 'h2l-fg', fromNodeId: 'hair2-base', fromSocket: 'geometry', toNodeId: 'hair2-face-group', toSocket: 'geometry' },
+    { id: 'h2l-pt', fromNodeId: 'hair2-face-group', fromSocket: 'geometry', toNodeId: 'hair2-parting', toSocket: 'geometry' },
+    { id: 'h2l-pt-s', fromNodeId: 'hair2-seed', fromSocket: 'seed', toNodeId: 'hair2-parting', toSocket: 'seed' },
+    { id: 'h2l-pv-pt', fromNodeId: 'hair2-parting', fromSocket: 'curve', toNodeId: 'hair2-preview-parting', toSocket: 'curve' },
+    { id: 'h2l-st', fromNodeId: 'hair2-preview-parting', fromSocket: 'curve', toNodeId: 'hair2-starts', toSocket: 'curve' },
+    { id: 'h2l-cg-it', fromNodeId: 'hair2-rand-count', fromSocket: 'value', toNodeId: curveGenRzId, toSocket: 'iterations' },
+    { id: 'h2l-cg-sp', fromNodeId: 'hair2-starts', fromSocket: 'points', toNodeId: curveGenRzId, toSocket: 'startPoints' },
+    { id: 'h2l-cg-sf', fromNodeId: 'hair2-face-group', fromSocket: 'geometry', toNodeId: curveGenRzId, toSocket: 'surface' },
+    { id: 'h2l-cg-sd', fromNodeId: 'hair2-seed', fromSocket: 'seed', toNodeId: curveGenRzId, toSocket: 'seed' },
+    { id: 'h2l-dup', fromNodeId: 'hair2-face-group', fromSocket: 'geometry', toNodeId: 'hair2-dup-faces', toSocket: 'geometry' },
+    { id: 'h2l-cc', fromNodeId: curveGenRzId, fromSocket: 'curves', toNodeId: 'hair2-curve-count', toSocket: 'curves' },
+    { id: 'h2l-ol-it', fromNodeId: 'hair2-curve-count', fromSocket: 'count', toNodeId: outerRzId, toSocket: 'iterations' },
+    { id: 'h2l-ol-g', fromNodeId: 'hair2-dup-faces', fromSocket: 'geometry', toNodeId: outerRzId, toSocket: 'geometry' },
+    { id: 'h2l-ol-c', fromNodeId: curveGenRzId, fromSocket: 'curves', toNodeId: outerRzId, toSocket: 'curves' },
+    { id: 'h2l-ol-s', fromNodeId: 'hair2-face-group', fromSocket: 'geometry', toNodeId: outerRzId, toSocket: 'surface' },
+    { id: 'h2l-jn-a', fromNodeId: 'hair2-base', fromSocket: 'geometry', toNodeId: 'hair2-join', toSocket: 'geometryA' },
+    { id: 'h2l-jn-b', fromNodeId: outerRzId, fromSocket: 'geometry', toNodeId: 'hair2-join', toSocket: 'geometryB' },
+    { id: 'h2l-out-p', fromNodeId: 'hair2-join', fromSocket: 'geometry', toNodeId: 'hair2-output', toSocket: 'geometry' },
+    { id: 'h2l-out-s', fromNodeId: outerRzId, fromSocket: 'geometry', toNodeId: 'hair2-output', toSocket: 'secondary' },
+  ];
+
+  return {
+    nodes,
+    links,
+    label: 'Prosedural Anime Hair v2',
   };
 }

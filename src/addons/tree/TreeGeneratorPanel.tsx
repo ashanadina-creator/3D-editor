@@ -12,10 +12,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { AnimatableColor, AnimatableSlider } from '../../components/AnimatableValue';
+import { useGlobalLoading } from '../../components/GlobalLoadingOverlay';
 import { useDataBlockActions, useDataBlocks, useImageDataBlocks } from '../../engine/dataBlocks';
 import {
   createTreeGeometryNodeGraph,
-  evaluateGeometryNodeGraph,
+  evaluateGeometryNodeGraphAsync,
 } from '../../engine/geometryNodes';
 import {
   createBarkMaterialGraph,
@@ -53,6 +54,7 @@ const CHECKER_STYLE: React.CSSProperties = {
 };
 
 export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) => {
+  const { runWithLoading } = useGlobalLoading();
   const dataBlockActions = useDataBlockActions();
   const allBlocks = useDataBlocks();
   const [imageBlocks] = useImageDataBlocks();
@@ -314,7 +316,17 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
       const geoBlockId = mode === 'update' && current.linkedObjectId
         ? ctx.objects.find((o) => o.id === current.linkedObjectId)?.geometryNodeBlockId || `geonodes-${current.id}`
         : `geonodes-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-      const evaluated = evaluateGeometryNodeGraph(geoGraph.nodes, geoGraph.links);
+      const evaluated = await runWithLoading(
+        {
+          label: 'Evaluasi Geometry Nodes (Pohon)',
+          detail: `Menyiapkan ${geoGraph.nodes.length} node…`,
+          progress: 10,
+        },
+        (report) =>
+          evaluateGeometryNodeGraphAsync(geoGraph.nodes, geoGraph.links, undefined, {
+            onProgress: ({ progress, label, detail }) => report(progress, detail, label),
+          })
+      );
       const trunkMesh = evaluated.primary;
       const leavesMesh = evaluated.secondary;
 
@@ -453,7 +465,7 @@ export const TreeGeneratorPanel: React.FC<TreeGeneratorPanelProps> = ({ ctx }) =
       setDoc(updatedDoc);
       ctx.setSettings({ activeTree: updatedDoc });
     },
-    [ctx, dataBlockActions, ensureSampleLeafImage, imageBlocks]
+    [ctx, dataBlockActions, ensureSampleLeafImage, imageBlocks, runWithLoading]
   );
 
   const handleSaveDataBlock = useCallback(async () => {

@@ -62,7 +62,30 @@ export interface CursorSelectionSettings {
   hideMouse: boolean;
 }
 export type SelectionHighlightMode = 'edges' | 'outline' | 'screenOutline';
-export type GizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
+export type BuiltInGizmoOrientation = 'default' | 'world' | 'local' | 'normal' | 'gimbal' | 'view' | 'parent';
+export type GizmoOrientation = BuiltInGizmoOrientation | `custom:${string}`;
+
+export type CustomOrientationSource =
+  | { kind: 'object'; objectId: string; objectName?: string }
+  | { kind: 'faces'; objectId: string; faceIds: number[]; objectName?: string }
+  | {
+      kind: 'faceGroup';
+      objectId: string;
+      faceGroupId: string;
+      faceGroupName?: string;
+      objectName?: string;
+    };
+
+export interface CustomTransformOrientation {
+  id: string;
+  name: string;
+  /** Orthonormal basis quaternion [x, y, z, w] saved as snapshot/fallback. */
+  quaternion: [number, number, number, number];
+  /** Source entity so the orientation can track live updates cleanly. */
+  source: CustomOrientationSource;
+  /** When true (default), recompute live from the source object/faces/faceGroup. */
+  live?: boolean;
+}
 
 export type BasicTransformMode = 'translate' | 'rotate' | 'scale';
 export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale' | 'extrude' | 'pie' | 'smear';
@@ -927,6 +950,10 @@ export type GeometryNodeType =
   | 'vectorArray'
   | 'curveFromVectors'
   | 'resolveCurveOverlap'
+  | 'duplicateFaces'
+  | 'getCurveAtIndex'
+  | 'findNearestVertex'
+  | 'slideVertex'
   | 'groupOutput';
 
 export interface GeometryNode {
@@ -1065,6 +1092,10 @@ export interface GeometryNode {
   overlapPinEnd?: boolean;
   /** Minimum dot(nP, nQ) threshold so curves on opposite sides of a mesh are ignored. */
   overlapNormalDot?: number;
+  /** Vertex slide constraint mode for slideVertex. */
+  slideConstraint?: 'surface' | 'free';
+  /** Vertex slide interpolation factor (0..1) for slideVertex. */
+  slideFactor?: number;
   /** Species hint used by pine/willow defaults (purely optional). */
   speciesHint?: string;
   /** General mesh primitive shape for meshPrimitive node. */

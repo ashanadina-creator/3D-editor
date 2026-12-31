@@ -112,10 +112,15 @@ import {
   SmearSettings,
   SnapSettings,
   TransformMode,
+  CustomTransformOrientation,
   GizmoOrientation,
   Vec3,
   VertexDisplaySettings,
 } from '../engine/types';
+import {
+  getCustomOrientationId,
+  resolveCustomOrientationQuaternion,
+} from '../engine/transformOrientation';
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
 import { isCurveObject, isEmptyObject } from '../engine/objectCore';
 import {
@@ -260,6 +265,7 @@ interface Viewport3DProps {
   pendingTransformMode?: 'translate' | 'rotate' | 'scale' | 'extrude' | null;
   onConfirmPendingTransform?: () => void;
   gizmoOrientation: GizmoOrientation;
+  customOrientations?: CustomTransformOrientation[];
   shadingMode: ShadingMode;
   cameraProjection: CameraProjection;
   fixedViewportController?: boolean;
@@ -10767,7 +10773,16 @@ latestObjScale: undefined,
               : 'world'
             : props.gizmoOrientation;
 
-          if (orientation === 'normal') {
+          const customId = getCustomOrientationId(orientation);
+          const customOrientation = customId
+            ? (props.customOrientations ?? []).find((o) => o.id === customId)
+            : undefined;
+
+          if (customOrientation) {
+            const q = resolveCustomOrientationQuaternion(customOrientation, props.objects);
+            rt.anchor.quaternion.set(q[0], q[1], q[2], q[3]);
+            rt.transform.setSpace('local');
+          } else if (orientation === 'normal') {
             if (_upVec.dot(selectionNormal) < -0.9999) {
               rt.anchor.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
             } else {
@@ -10971,6 +10986,7 @@ latestObjScale: undefined,
       props.comboTransformModes,
       props.fixedViewportController,
       props.gizmoOrientation,
+      props.customOrientations,
       props.shadingMode,
       props.editMirrorPlane,
       props.editTransformPoint,

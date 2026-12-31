@@ -18,7 +18,17 @@ import {
   Minimize,
   PenTool,
 } from 'lucide-react';
-import { GizmoOrientation, SelectionMode, ShadingMode } from '../engine/types';
+import {
+  CustomTransformOrientation,
+  GizmoOrientation,
+  SceneObject,
+  SelectionMode,
+  ShadingMode,
+} from '../engine/types';
+import {
+  CreateCustomOrientationRequest,
+  TransformOrientationMenu,
+} from './TransformOrientationMenu';
 
 interface TopBarProps {
   selectionMode: SelectionMode;
@@ -31,7 +41,14 @@ interface TopBarProps {
   onCurveModeAction?: (mode: 'object' | 'edit' | 'draw') => void;
   shadingMode: ShadingMode;
   gizmoOrientation: GizmoOrientation;
+  customOrientations: CustomTransformOrientation[];
+  activeObject: SceneObject | null;
+  selectedFaces: number[];
   onChangeGizmoOrientation: (orientation: GizmoOrientation) => void;
+  onCreateCustomOrientation: (req: CreateCustomOrientationRequest) => void;
+  onDeleteCustomOrientation: (id: string) => void;
+  onRenameCustomOrientation: (id: string, name: string) => void;
+  onToggleCustomOrientationLive: (id: string) => void;
   canUndo: boolean;
   canRedo: boolean;
   onChangeSelectionMode: (mode: SelectionMode) => void;
@@ -73,7 +90,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCurveModeAction,
   shadingMode,
   gizmoOrientation,
+  customOrientations,
+  activeObject,
+  selectedFaces,
   onChangeGizmoOrientation,
+  onCreateCustomOrientation,
+  onDeleteCustomOrientation,
+  onRenameCustomOrientation,
+  onToggleCustomOrientationLive,
   canUndo,
   canRedo,
   onChangeSelectionMode,
@@ -258,25 +282,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </div>
 
-      {/* Gizmo orientation */}
-      <label className="relative flex items-center shrink-0">
-        <span className="sr-only">Gizmo orientation</span>
-        <select
-          value={gizmoOrientation}
-          onChange={(event) => onChangeGizmoOrientation(event.target.value as GizmoOrientation)}
-          aria-label="Gizmo orientation"
-          title="Gizmo Orientation"
-          className="min-h-[40px] max-w-[118px] rounded-lg border border-white/10 bg-[#222630] px-2 text-[11px] font-semibold text-slate-200 outline-none focus:border-amber-400"
-        >
-          <option value="default">Default</option>
-          <option value="world">World</option>
-          <option value="local">Local</option>
-          <option value="normal">Normal</option>
-          <option value="gimbal">Gimbal</option>
-          <option value="view">View</option>
-          <option value="parent">Parent</option>
-        </select>
-      </label>
+      {/* Transform Orientation (Blender-style menu with Object / Face / Face Group custom orientations) */}
+      <TransformOrientationMenu
+        gizmoOrientation={gizmoOrientation}
+        customOrientations={customOrientations}
+        activeObject={activeObject}
+        selectionMode={selectionMode}
+        selectedFaces={selectedFaces}
+        onChangeGizmoOrientation={onChangeGizmoOrientation}
+        onCreateCustomOrientation={onCreateCustomOrientation}
+        onDeleteCustomOrientation={onDeleteCustomOrientation}
+        onRenameCustomOrientation={onRenameCustomOrientation}
+        onToggleCustomOrientationLive={onToggleCustomOrientationLive}
+      />
 
       {/* Zone 3: Shading & Export */}
       <div className="flex items-center gap-1 shrink-0">

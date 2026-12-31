@@ -168,6 +168,7 @@ import {
   SubdivideModifierConfig,
   SubdivideToolSettings,
   TransformMode,
+  CustomTransformOrientation,
   GizmoOrientation,
   Vec3,
   VertexDisplaySettings,
@@ -176,6 +177,15 @@ import {
   EdgeGroup,
   FaceGroup,
 } from './engine/types';
+import {
+  createCustomOrientationFromFaceGroup,
+  createCustomOrientationFromFaces,
+  createCustomOrientationFromObject,
+  getCustomOrientationId,
+  makeCustomOrientationKey,
+  resolveCustomOrientationQuaternion,
+} from './engine/transformOrientation';
+import type { CreateCustomOrientationRequest } from './components/TransformOrientationMenu';
 import {
   DEFAULT_AUTO_MERGE_SETTINGS,
   DEFAULT_SNAP_SETTINGS,
@@ -212,7 +222,13 @@ import {
 } from './engine/pieTool';
 import { createDefaultMaterialGraph, createTexturedMaterialGraph } from './engine/materialGraph';
 import { evaluateShapeKeys } from './engine/shapeKeys';
-import { createBlankGeometryNodeGraph, evaluateGeometryNodeGraph } from './engine/geometryNodes';
+import {
+  createBlankGeometryNodeGraph,
+  evaluateGeometryNodeGraph,
+  evaluateGeometryNodeGraphAsync,
+  isHeavyGeometryGraph,
+} from './engine/geometryNodes';
+import { useGlobalLoading } from './components/GlobalLoadingOverlay';
 import {
   autoHealTreeParentLinks,
   getArmatureCollectionIds,
@@ -636,6 +652,7 @@ function parseOBJProject(source: string): SceneObject[] {
 }
 
 export default function App() {
+  const { runWithLoading } = useGlobalLoading();
   const dataBlocks = useDataBlocks();
   const dataBlocksReady = isDataBlockStoreReady();
   const [startupEntered, setStartupEntered] = useState(false);
@@ -747,6 +764,7 @@ export default function App() {
   const [vertexGroupNewVertexTarget, setVertexGroupNewVertexTarget] = useState('__auto__');
   const [transformMode, setTransformMode] = useState<TransformMode>('translate');
   const [gizmoOrientation, setGizmoOrientation] = useState<GizmoOrientation>('default');
+  const [customOrientations, setCustomOrientations] = useState<CustomTransformOrientation[]>([]);
   const [fixedViewportController, setFixedViewportController] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(SELECTION_SETTINGS_STORAGE_KEY);
@@ -1328,6 +1346,8 @@ export default function App() {
       setDrawMode(Boolean(state.drawMode));
       if (state.drawPrimitiveType) setDrawPrimitiveType(state.drawPrimitiveType);
       if (state.drawOrientation === 'camera' || state.drawOrientation === 'world') setDrawOrientation(state.drawOrientation);
+      if (Array.isArray(state.customOrientations)) setCustomOrientations(state.customOrientations);
+      if (typeof state.gizmoOrientation === 'string') setGizmoOrientation(state.gizmoOrientation as GizmoOrientation);
       setActiveDrawer(state.activeDrawer || null);
       setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen));
       setGeometryWorkspaceOpen(Boolean(state.geometryWorkspaceOpen));
@@ -1432,7 +1452,7 @@ export default function App() {
           camera: viewportRef.current?.getCameraState() ?? null,
           orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
           selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-          drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+          drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
           bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
           openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
           armatures, activeArmatureId, collections, objectGroups, constraints, sceneAnimation, addonsState,
@@ -1463,7 +1483,7 @@ export default function App() {
   }, [autoSaveReady, objects, activeObjectId, selectionMode, transformMode, selectionToolMode,
     selectionOnlyVisible, fixedViewportController, shadingMode, cameraProjection, orbitLocked,
     navigationOnly, deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces,
-    multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
+    multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen,
     referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings, loopCutSettings, subdivSettings,
     bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode,
     loopCutSession, editMirrorPlane, armatures, activeArmatureId, collections, objectGroups, constraints, sceneAnimation, sceneCustomProperties, addonsState, history, armatureHistory, collectionHistory, objectGroupHistory, historyIndex, dataBlocks, persistSuppressed]);
@@ -1541,13 +1561,13 @@ export default function App() {
     selectionOnlyVisible, shadingMode, cameraProjection,
     orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
     selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
+    drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, addonsState, dataBlocks,
   }), [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     shadingMode, cameraProjection, orbitLocked, navigationOnly, deleteBrushMode,
     pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
+    drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings, proportionalEditing, bridgeSettings,
     loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay, openToolSettings, bridgeSession,
     loopCutPickMode, loopCutSession, editMirrorPlane, armatures, activeArmatureId, constraints, sceneAnimation, sceneCustomProperties, addonsState, dataBlocks]);
   useEffect(() => {
@@ -7930,6 +7950,7 @@ export default function App() {
     setSelectionMode('face');
     setTransformMode('translate');
     setGizmoOrientation('default');
+    setCustomOrientations([]);
     setFixedViewportController(true);
     setPendingTransformMode(null);
     setComboTransformModes([]);
@@ -8090,6 +8111,8 @@ export default function App() {
         setMultiSelect(Boolean(state.multiSelect)); setLoopSelect(Boolean(state.loopSelect)); setAddIntoActiveMesh(Boolean(state.addIntoActiveMesh));
         setDrawMode(Boolean(state.drawMode));
          if (state.drawOrientation === 'camera' || state.drawOrientation === 'world') setDrawOrientation(state.drawOrientation);
+         if (Array.isArray(state.customOrientations)) setCustomOrientations(state.customOrientations);
+         if (typeof state.gizmoOrientation === 'string') setGizmoOrientation(state.gizmoOrientation as GizmoOrientation);
          if (state.drawPrimitiveType) setDrawPrimitiveType(state.drawPrimitiveType);
          setActiveDrawer(state.activeDrawer || null); setMaterialWorkspaceOpen(Boolean(state.materialWorkspaceOpen)); setGeometryWorkspaceOpen(Boolean(state.geometryWorkspaceOpen));
         setReferenceImages(state.referenceImages || []);
@@ -8170,7 +8193,7 @@ export default function App() {
         camera: viewportRef.current?.getCameraState() ?? null,
         orbitLocked, navigationOnly, deleteBrushMode, pendingTransformMode,
         selectedVerts, selectedEdges, selectedFaces,
-        multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, activeDrawer,
+        multiSelect, loopSelect, addIntoActiveMesh, drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer,
         materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
         bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount,
         vertexDisplay, openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
@@ -8194,7 +8217,7 @@ export default function App() {
   }, [objects, activeObjectId, selectionMode, transformMode, selectionToolMode, selectionOnlyVisible,
     shadingMode, cameraProjection, orbitLocked, navigationOnly,
     deleteBrushMode, pendingTransformMode, selectedVerts, selectedEdges, selectedFaces, multiSelect, loopSelect, addIntoActiveMesh,
-    drawMode, drawPrimitiveType, drawOrientation, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
+    drawMode, drawPrimitiveType, drawOrientation, gizmoOrientation, customOrientations, activeDrawer, materialWorkspaceOpen, geometryWorkspaceOpen, referenceImages, paintSettings, smearSettings,
     bridgeSettings, loopCutSettings, subdivSettings, bevelAmount, insetAmount, vertexDisplay,
     openToolSettings, bridgeSession, loopCutPickMode, loopCutSession, editMirrorPlane,
     armatures, activeArmatureId, constraints, sceneAnimation, addonsState, history, historyIndex, projectFingerprint, showToast]);
@@ -8514,50 +8537,68 @@ export default function App() {
       const baseInput = bakeMirror
         ? applyMirrorModifier(targetObj.mesh, targetObj.mirror, origin)
         : targetObj.mesh;
-      const baked = applyGeometryNodesModifier(
-        baseInput,
-        targetObj.geometryNodes,
-        targetObj.geometryLinks,
-        targetObj.geometryOutputRole ?? 'primary',
-        origin,
-        currCfg.baseOrigin,
-        targetObj.faceGroups
-      );
-      if (!baked || baked.vertices.length === 0) {
-        showToast('Output Geometry Nodes kosong — sambungkan ke Group Output');
-        return;
-      }
+      const geoNodes = targetObj.geometryNodes;
+      const geoLinks = targetObj.geometryLinks ?? [];
+      const heavy = isHeavyGeometryGraph(geoNodes);
 
-      const next = objects.map((o) =>
-        o.id === targetId
-          ? {
-              ...o,
-              mesh: baked,
-              origin: computeMeshOrigin(baked),
-              ...(bakeMirror
-                ? {
-                    mirror: {
-                      ...o.mirror,
-                      enabled: false,
-                      offsetX: 0,
-                      offsetY: 0,
-                      offsetZ: 0,
-                    },
-                  }
-                : {}),
-              geometryNodesMod: { enabled: false },
-              geometryNodeBlockId: undefined,
-              geometryOutputRole: undefined,
-            }
-          : o
+      void runWithLoading(
+        {
+          label: 'Menerapkan Geometry Nodes',
+          detail: `Menyiapkan ${geoNodes.length} node…`,
+          progress: 5,
+          delayMs: heavy ? 0 : 120,
+        },
+        async (report) => {
+          await evaluateGeometryNodeGraphAsync(geoNodes, geoLinks, baseInput, {
+            faceGroups: targetObj.faceGroups,
+            onProgress: ({ progress, label, detail }) => report(progress, detail, label),
+          });
+          const baked = applyGeometryNodesModifier(
+            baseInput,
+            geoNodes,
+            geoLinks,
+            targetObj.geometryOutputRole ?? 'primary',
+            origin,
+            currCfg.baseOrigin,
+            targetObj.faceGroups
+          );
+          if (!baked || baked.vertices.length === 0) {
+            showToast('Output Geometry Nodes kosong — sambungkan ke Group Output');
+            return;
+          }
+
+          const next = objects.map((o) =>
+            o.id === targetId
+              ? {
+                  ...o,
+                  mesh: baked,
+                  origin: computeMeshOrigin(baked),
+                  ...(bakeMirror
+                    ? {
+                        mirror: {
+                          ...o.mirror,
+                          enabled: false,
+                          offsetX: 0,
+                          offsetY: 0,
+                          offsetZ: 0,
+                        },
+                      }
+                    : {}),
+                  geometryNodesMod: { enabled: false },
+                  geometryNodeBlockId: undefined,
+                  geometryOutputRole: undefined,
+                }
+              : o
+          );
+          pushHistory(next);
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+          showToast('Geometry Nodes Modifier diterapkan permanen');
+        }
       );
-      pushHistory(next);
-      setSelectedVerts([]);
-      setSelectedEdges([]);
-      setSelectedFaces([]);
-      showToast('Geometry Nodes Modifier diterapkan permanen');
     },
-    [activeObject, objects, pushHistory, showToast]
+    [activeObject, objects, pushHistory, runWithLoading, showToast]
   );
 
   const handleRemoveGeometryNodesMod = useCallback(
@@ -8852,7 +8893,53 @@ export default function App() {
         }}
         shadingMode={shadingMode}
         gizmoOrientation={gizmoOrientation}
+        customOrientations={customOrientations}
+        activeObject={activeObject}
+        selectedFaces={selectedFaces}
         onChangeGizmoOrientation={setGizmoOrientation}
+        onCreateCustomOrientation={(req: CreateCustomOrientationRequest) => {
+          const targetObj = objects.find((o) => o.id === req.objectId);
+          if (!targetObj) return;
+          let created: CustomTransformOrientation | null = null;
+          if (req.kind === 'object') {
+            created = createCustomOrientationFromObject(targetObj, req.name);
+          } else if (req.kind === 'faces') {
+            created = createCustomOrientationFromFaces(targetObj, req.faceIds, req.name);
+          } else if (req.kind === 'faceGroup') {
+            created = createCustomOrientationFromFaceGroup(targetObj, req.faceGroupId, req.name);
+          }
+          if (!created) {
+            showToast('Gagal membuat Transform Orientation dari sumber yang dipilih');
+            return;
+          }
+          setCustomOrientations((prev) => [...prev, created!]);
+          setGizmoOrientation(makeCustomOrientationKey(created.id));
+          showToast(`Orientasi "${created.name}" dibuat & diaktifkan`);
+        }}
+        onDeleteCustomOrientation={(id: string) => {
+          setCustomOrientations((prev) => prev.filter((o) => o.id !== id));
+          if (getCustomOrientationId(gizmoOrientation) === id) {
+            setGizmoOrientation('default');
+          }
+          showToast('Transform Orientation dihapus');
+        }}
+        onRenameCustomOrientation={(id: string, name: string) => {
+          setCustomOrientations((prev) =>
+            prev.map((o) => (o.id === id ? { ...o, name } : o))
+          );
+        }}
+        onToggleCustomOrientationLive={(id: string) => {
+          setCustomOrientations((prev) =>
+            prev.map((o) => {
+              if (o.id !== id) return o;
+              const nextLive = o.live === false;
+              const snapshot = nextLive
+                ? o.quaternion
+                : resolveCustomOrientationQuaternion(o, objects);
+              return { ...o, live: nextLive, quaternion: snapshot };
+            })
+          );
+        }}
         canUndo={historyIndex > 0}
         canRedo={historyIndex < history.length - 1}
         onChangeSelectionMode={handleChangeSelectionMode}
@@ -8886,6 +8973,7 @@ export default function App() {
           pendingTransformMode={pendingTransformMode}
           onConfirmPendingTransform={handleConfirmPendingTransform}
           gizmoOrientation={gizmoOrientation}
+          customOrientations={customOrientations}
           shadingMode={shadingMode}
           cameraProjection={cameraProjection}
           fixedViewportController={fixedViewportController}
