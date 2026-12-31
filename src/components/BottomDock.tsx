@@ -41,6 +41,7 @@ import {
   Spline,
   SplitSquareVertical,
   Trash2,
+  Terminal,
   Users,
   Lock,
   Unlock,
@@ -500,6 +501,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onExitCurveEdit,
   children,
 }) => {
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleEntries, setConsoleEntries] = useState<Array<{ id: number; level: string; message: string; time: string }>>(
+    () => ((window as any).__zeliyaConsoleEntries || []).slice(-150)
+  );
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const entry = (event as CustomEvent).detail;
+      if (entry) setConsoleEntries((previous) => [...previous, entry].slice(-150));
+    };
+    window.addEventListener('zeliya-console-entry', receive);
+    return () => window.removeEventListener('zeliya-console-entry', receive);
+  }, []);
   const [limitedDissolveAngle, setLimitedDissolveAngle] = useState(5);
   const [limitedDissolveVerts, setLimitedDissolveVerts] = useState(true);
   const [limitedDissolveSeam, setLimitedDissolveSeam] = useState(false);
@@ -3051,6 +3064,36 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </button>
         </div>
 
+        {consoleOpen && (
+          <section className="w-full max-w-5xl mx-auto mb-2 rounded-xl border border-emerald-500/30 bg-[#0b1017] shadow-2xl overflow-hidden">
+            <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10">
+              <Terminal className="w-4 h-4 text-emerald-300" />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-bold text-emerald-200">Runtime Console</div>
+                <div className="text-[10px] text-slate-500">Log, warning, dan error dari sesi editor ini</div>
+              </div>
+              <button type="button" onClick={() => {
+                const report = consoleEntries.map((entry) => `[${entry.time}] [${entry.level}] ${entry.message}`).join('\n');
+                void navigator.clipboard?.writeText(report);
+              }} className="min-h-8 px-2 rounded-md bg-white/5 text-[10px] text-slate-300">Salin</button>
+              <button type="button" onClick={() => {
+                setConsoleEntries([]);
+                (window as any).__zeliyaConsoleEntries = [];
+              }} className="min-h-8 px-2 rounded-md bg-white/5 text-[10px] text-slate-300">Bersihkan</button>
+              <button type="button" aria-label="Tutup console" onClick={() => setConsoleOpen(false)} className="min-w-8 min-h-8 rounded-md bg-white/5 text-slate-300">×</button>
+            </div>
+            <div className="max-h-[min(42vh,320px)] overflow-auto p-2 font-mono text-[10px] sm:text-[11px] space-y-1">
+              {consoleEntries.length === 0 ? (
+                <div className="py-6 text-center text-slate-500">Belum ada log. Aktivitas runtime akan muncul di sini.</div>
+              ) : consoleEntries.map((entry) => (
+                <div key={entry.id} className={`rounded-md px-2 py-1.5 break-words whitespace-pre-wrap ${entry.level === 'error' ? 'bg-red-950/40 text-red-200' : entry.level === 'warn' ? 'bg-amber-950/30 text-amber-200' : 'text-slate-300'}`}>
+                  <span className="text-slate-500">[{entry.time}]</span> <span className="font-bold uppercase">{entry.level}</span> {entry.message}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Drawer Tab Row */}
         <div
           className={`flex items-stretch justify-between gap-1 w-full min-w-0 max-w-5xl mx-auto ${
@@ -3161,6 +3204,22 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </React.Fragment>
               );
             })}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={consoleOpen}
+              onClick={() => setConsoleOpen((open) => !open)}
+              title="Buka console debugging"
+              className={`shrink-0 min-h-[40px] px-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap border rounded-b-lg transition-colors ${
+                consoleOpen
+                  ? 'bg-[#181c24] border-x-white/15 border-t-transparent border-b-2 border-b-emerald-400 text-emerald-300'
+                  : 'bg-[#12161e] border-x-white/10 border-b-white/10 border-t-transparent text-emerald-300 hover:bg-[#191f2a]'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5 shrink-0" />
+              <span>Console</span>
+              {consoleEntries.length > 0 && <span className="text-[9px] rounded-full px-1.5 py-0.5 bg-emerald-500/15">{consoleEntries.length}</span>}
+            </button>
             <span
               aria-hidden="true"
               className={`flex-1 min-w-[4px] ${
