@@ -1,5 +1,5 @@
-import { createAnimeBaseGeometry } from './animeBaseMesh';
-import { MeshData } from '../../engine/types';
+import { createAnimeBaseMesh } from './animeBaseMesh';
+import type { MeshData } from '../../engine/types';
 
 export interface AnimeGirlV2Options {
   color?: string;
@@ -8,7 +8,8 @@ export interface AnimeGirlV2Options {
 export function generateAnimeGirlParts(options: AnimeGirlV2Options = {}): Array<{
   name: string; color: string; mesh: MeshData;
 }> {
-  const geometry=createAnimeBaseGeometry();
+  const baseMesh=createAnimeBaseMesh({toon:true,color:options.color??'#f7dacb'});
+  const geometry=baseMesh.geometry;
   const position=geometry.getAttribute('position');
   const index=geometry.getIndex();
   const vertices=Array.from({length:position.count},(_,id)=>({
@@ -20,6 +21,9 @@ export function generateAnimeGirlParts(options: AnimeGirlV2Options = {}): Array<
     vertIds:[index!.getX(id*3),index!.getX(id*3+1),index!.getX(id*3+2)],
   }));
   geometry.dispose();
+  const material=baseMesh.material;
+  if(Array.isArray(material)) material.forEach(item=>item.dispose());
+  else material.dispose();
   return [{
     name:'body',
     color:options.color??'#f7dacb',
