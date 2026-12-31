@@ -41,12 +41,6 @@ function latheProfile(profile:Ring[], segments=24, frontDetail=false) {
   g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   g.setIndex(indices); g.computeVertexNormals(); return g;
 }
-function addEllipsoid(g:THREE.BufferGeometry, x:number,y:number,z:number,sx:number,sy:number,sz:number) {
-  const e=new THREE.SphereGeometry(1,16,12);
-  e.scale(sx,sy,sz); e.translate(x,y,z); g.computeBoundingBox();
-  const merged=THREE.BufferGeometryUtils?.mergeGeometries;
-  return e;
-}
 function capsuleBetween(a:THREE.Vector3,b:THREE.Vector3,r:number,radial=10) {
   const d=new THREE.Vector3().subVectors(b,a), len=d.length();
   const g=new THREE.CapsuleGeometry(r,Math.max(.001,len-2*r),4,radial);
@@ -81,7 +75,6 @@ export function createAnimeBaseGeometry(): THREE.BufferGeometry {
   // Bust, hip and shoes.
   sphere(-.052,1.12,.035,.052,.05,.05); sphere(.052,1.12,.035,.052,.05,.05);
   sphere(-.06,.04,.045,.045,.04,.09); sphere(.06,.04,.045,.045,.04,.09);
-  const merged=THREE.BufferGeometryUtils?.mergeGeometries;
   // BufferGeometryUtils is not part of the core namespace; combine manually.
   const positions:number[]=[], indices:number[]=[]; let offset=0;
   for(const g of geometries){
