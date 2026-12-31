@@ -32,11 +32,27 @@ export class RuntimeErrorMonitor extends React.Component<Props, State> {
   componentDidMount() {
     window.addEventListener('error', this.handleWindowError);
     window.addEventListener('unhandledrejection', this.handleRejection);
+    (['log', 'info', 'warn', 'error', 'debug'] as const).forEach((level) => {
+      const original = console[level].bind(console);
+      (this as any)[`originalConsole_${level}`] = original;
+      console[level] = ((...args: unknown[]) => {
+        original(...args);
+        const message = args.map((value) => describeError(value)).join(' ');
+        const entry = { id: Date.now() + Math.random(), level, message, time: new Date().toLocaleTimeString() };
+        const entries = [...(((window as any).__zeliyaConsoleEntries as any[]) || []), entry].slice(-150);
+        (window as any).__zeliyaConsoleEntries = entries;
+        window.dispatchEvent(new CustomEvent('zeliya-console-entry', { detail: entry }));
+      }) as typeof console[typeof level];
+    });
   }
 
   componentWillUnmount() {
     window.removeEventListener('error', this.handleWindowError);
     window.removeEventListener('unhandledrejection', this.handleRejection);
+    (['log', 'info', 'warn', 'error', 'debug'] as const).forEach((level) => {
+      const original = (this as any)[`originalConsole_${level}`];
+      if (original) (console as any)[level] = original;
+    });
     if (this.copyTimer) clearTimeout(this.copyTimer);
   }
 
@@ -59,6 +75,15 @@ export class RuntimeErrorMonitor extends React.Component<Props, State> {
       details,
       time: new Date().toISOString(),
     };
+    const consoleEntry = {
+      id: issue.id,
+      level: 'error',
+      message: `${type}: ${issue.message}${details ? '\n' + details : ''}`,
+      time: new Date().toLocaleTimeString(),
+    };
+    const entries = [...(((window as any).__zeliyaConsoleEntries as any[]) || []), consoleEntry].slice(-150);
+    (window as any).__zeliyaConsoleEntries = entries;
+    window.dispatchEvent(new CustomEvent('zeliya-console-entry', { detail: consoleEntry }));
     this.setState((previous) => ({
       issues: [...previous.issues, issue].slice(-8),
       copied: false,
