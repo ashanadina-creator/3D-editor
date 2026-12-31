@@ -18,10 +18,10 @@ export const BUILTIN_ADDONS: EditorAddonManifest[] = [
   {
     id: ANIME_GIRL_ADDON_ID,
     name: 'Anime Girl Generator',
-    version: '1.0.0',
+    version: '2.0.0',
     author: 'Zeliya3D',
     category: 'modeling',
-    description: 'Generator karakter anime 3D berbasis SDF dengan mesh hasil marching tetrahedra.',
+    description: 'Generator base mesh karakter anime 3D berbasis profil torso, kepala, dan anggota tubuh dengan geometri native editor.',
     accent: 'violet',
   },
   {
