@@ -44,8 +44,13 @@ function latheProfile(profile:Ring[], segments=24, frontDetail=false) {
 function capsuleBetween(a:THREE.Vector3,b:THREE.Vector3,r:number,radial=10) {
   const d=new THREE.Vector3().subVectors(b,a), len=d.length();
   const g=new THREE.CapsuleGeometry(r,Math.max(.001,len-2*r),4,radial);
-  g.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());
-  g.position.copy(a).add(b).multiplyScalar(.5); return g;
+  // CapsuleGeometry is a BufferGeometry (not an Object3D), so transform
+  // its vertices directly instead of accessing mesh-only position/quaternion.
+  const rotation=new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());
+  g.applyQuaternion(rotation);
+  const center=new THREE.Vector3().addVectors(a,b).multiplyScalar(.5);
+  g.translate(center.x,center.y,center.z);
+  return g;
 }
 function makeGradient() {
   const data=new Uint8Array([138,130,145,255,218,206,208,255,255,252,250,255]);
