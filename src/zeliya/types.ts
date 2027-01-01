@@ -28,5 +28,4 @@ export interface ZeliyaModelingApi {
   cylinder(name: string, radius?: number, height?: number): ZeliyaObject;
   torus(name: string, radius?: number, tube?: number): ZeliyaObject;
   plane(name: string, size?: number): ZeliyaObject;
-  add(...objects: ZeliyaObject[]): void;
 }
