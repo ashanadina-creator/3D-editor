@@ -530,6 +530,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   children,
 }) => {
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [scriptPanelOpen, setScriptPanelOpen] = useState(false);
   const [consoleEntries, setConsoleEntries] = useState<Array<{ id: number; level: string; message: string; time: string }>>(
     () => ((window as any).__zeliyaConsoleEntries || []).slice(-150)
   );
@@ -3395,6 +3396,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </button>
         </div>
 
+        {scriptPanelOpen && (
+          <section className="w-full max-w-5xl mx-auto mb-2 rounded-xl border border-sky-500/30 bg-[#0b1017] shadow-2xl overflow-hidden">
+            <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10">
+              <Terminal className="w-4 h-4 text-sky-300" />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-bold text-sky-200">Script</div>
+                <div className="text-[10px] text-slate-500">Contoh script yang tersedia untuk dijalankan</div>
+              </div>
+              <button type="button" aria-label="Tutup panel script" onClick={() => setScriptPanelOpen(false)} className="min-w-8 min-h-8 rounded-md bg-white/5 text-slate-300">×</button>
+            </div>
+            <div className="p-3">
+              <button
+                type="button"
+                onClick={onRunCubeExtrudeScript}
+                className="w-full sm:w-auto min-h-11 px-4 rounded-lg border border-sky-400/30 bg-sky-500/15 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/30"
+              >
+                make extruded cube on top
+              </button>
+            </div>
+          </section>
+        )}
+
         {consoleOpen && (
           <section className="w-full max-w-5xl mx-auto mb-2 rounded-xl border border-emerald-500/30 bg-[#0b1017] shadow-2xl overflow-hidden">
             <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10">
@@ -3538,10 +3561,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <button
               type="button"
               role="tab"
-              aria-selected={false}
-              onClick={onRunCubeExtrudeScript}
-              title="Jalankan contoh script: buat kubus lalu extrude sisi atas"
-              className="shrink-0 min-h-[40px] px-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap border rounded-b-lg bg-[#12161e] border-x-white/10 border-b-white/10 border-t-transparent text-sky-300 hover:bg-[#191f2a]"
+              aria-selected={scriptPanelOpen}
+              onClick={() => {
+                setScriptPanelOpen((open) => !open);
+                setConsoleOpen(false);
+              }}
+              title="Buka panel script"
+              className={`shrink-0 min-h-[40px] px-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap border rounded-b-lg transition-colors ${
+                scriptPanelOpen
+                  ? 'bg-[#181c24] border-x-white/15 border-t-transparent border-b-2 border-b-sky-400 text-sky-300'
+                  : 'bg-[#12161e] border-x-white/10 border-b-white/10 border-t-transparent text-sky-300 hover:bg-[#191f2a]'
+              }`}
             >
               <Terminal className="w-3.5 h-3.5 shrink-0" />
               <span>Script</span>
