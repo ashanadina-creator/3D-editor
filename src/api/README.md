@@ -5,7 +5,8 @@ the **existing editor instance** without rendering or interacting with its UI.
 
 ## Documentation
 
-- [API reference](./API.md): bridge contract, tool schemas, behavior, examples, and error handling.
+- [Public TypeScript API reference](./PUBLIC_API.md): Javadoc-style reference for direct programmatic use, types, methods, parameters, return values, side effects, and examples.
+- [MCP adapter reference](./API.md): bridge contract, MCP tool schemas, behavior, examples, and error handling.
 - [Agent skill](./skill.md): operating procedure and constraints for agents using the modeling API.
 
 ## Architecture
