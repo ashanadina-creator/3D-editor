@@ -226,26 +226,37 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
     },
     cube(name, size = 1.4) {
       const object = makeSceneObject('cube', name, '#cbd5e1');
-      const handle = new ZeliyaObjectHandle(object, requirePending());
+      const target = requirePending();
+      target.push(object);
+      const handle = new ZeliyaObjectHandle(object, target);
       const factors: Vec3 = typeof size === 'number' ? [size / 1.4, size / 1.4, size / 1.4] : [size[0] / 1.4, size[1] / 1.4, size[2] / 1.4];
       handle.scale(factors);
       handles.push(handle);
       return handle;
     },
     sphere(name, radius = 0.85) {
-      const handle = new ZeliyaObjectHandle(makeSceneObject('sphere', name, '#cbd5e1'), requirePending());
+      const target = requirePending();
+      const object = makeSceneObject('sphere', name, '#cbd5e1');
+      target.push(object);
+      const handle = new ZeliyaObjectHandle(object, target);
       handle.scale(radius / 0.85);
       handles.push(handle);
       return handle;
     },
     cylinder(name, radius = 0.7, height = 1.5) {
-      const handle = new ZeliyaObjectHandle(makeSceneObject('cylinder', name, '#cbd5e1'), requirePending());
+      const target = requirePending();
+      const object = makeSceneObject('cylinder', name, '#cbd5e1');
+      target.push(object);
+      const handle = new ZeliyaObjectHandle(object, target);
       handle.scale([radius / 0.7, height / 1.5, radius / 0.7]);
       handles.push(handle);
       return handle;
     },
     torus(name, radius = 0.85, tube = 0.28) {
-      const handle = new ZeliyaObjectHandle(makeSceneObject('torus', name, '#cbd5e1'), requirePending());
+      const target = requirePending();
+      const object = makeSceneObject('torus', name, '#cbd5e1');
+      target.push(object);
+      const handle = new ZeliyaObjectHandle(object, target);
       handle.scale(radius / 0.85);
       // Tube thickness is controlled independently from the major radius.
       handle.scale([1, tube / 0.28, 1]);
@@ -253,7 +264,10 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       return handle;
     },
     plane(name, size = 2.2) {
-      const handle = new ZeliyaObjectHandle(makeSceneObject('plane', name, '#cbd5e1'), requirePending());
+      const target = requirePending();
+      const object = makeSceneObject('plane', name, '#cbd5e1');
+      target.push(object);
+      const handle = new ZeliyaObjectHandle(object, target);
       handle.scale(size / 2.2);
       handles.push(handle);
       return handle;
