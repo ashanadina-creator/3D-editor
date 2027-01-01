@@ -1,9 +1,11 @@
 import { createDefaultMaterialGraph } from './materialGraph';
 import {
   computeMeshOrigin,
+  createDefaultLaplacianSmooth,
   createDefaultShrinkwrap,
   createDefaultSmoothModifier,
   createDefaultSubdivide,
+  getLaplacianSmoothConfig,
   getObjectOrigin,
   getShrinkwrapConfig,
   getSmoothModifierConfig,
@@ -82,6 +84,7 @@ export function createCurveObject(input: {
     mirror: createDefaultMirrorConfig(),
     subdivide: createDefaultSubdivide(),
     smoothMod: createDefaultSmoothModifier(),
+    laplacianSmooth: createDefaultLaplacianSmooth(),
     shrinkwrap: createDefaultShrinkwrap(),
     smoothShading: input.smoothShading ?? true,
     visible: input.visible ?? true,
@@ -428,6 +431,7 @@ export interface CreateSceneObjectInput {
   mirror?: Partial<MirrorConfig>;
   subdivide?: SceneObject['subdivide'];
   smoothMod?: SceneObject['smoothMod'];
+  laplacianSmooth?: SceneObject['laplacianSmooth'];
   shrinkwrap?: SceneObject['shrinkwrap'];
   geometryNodesMod?: SceneObject['geometryNodesMod'];
   geometryNodes?: SceneObject['geometryNodes'];
@@ -471,6 +475,9 @@ export function createSceneObject(input: CreateSceneObjectInput): SceneObject {
       : createDefaultMirrorConfig(),
     subdivide: input.subdivide ? { ...input.subdivide } : createDefaultSubdivide(),
     smoothMod: input.smoothMod ? { ...input.smoothMod } : createDefaultSmoothModifier(),
+    laplacianSmooth: input.laplacianSmooth
+      ? { ...input.laplacianSmooth }
+      : createDefaultLaplacianSmooth(),
     shrinkwrap: input.shrinkwrap ? { ...input.shrinkwrap } : createDefaultShrinkwrap(),
     ...(input.geometryNodesMod ? { geometryNodesMod: { ...input.geometryNodesMod } } : {}),
     ...(input.geometryNodes ? { geometryNodes: input.geometryNodes } : {}),
@@ -547,6 +554,7 @@ export function cloneSceneObject(
       : undefined,
     subdivide: getSubdivideConfig(source),
     smoothMod: getSmoothModifierConfig(source),
+    laplacianSmooth: getLaplacianSmoothConfig(source),
     shrinkwrap: getShrinkwrapConfig(source),
     ...(source.curveData ? { curveData: deepCloneJson(source.curveData) } : {}),
     ...(source.curveMod ? { curveMod: getCurveModifierConfig(source) } : {}),

@@ -28,6 +28,7 @@ import {
   MousePointer,
   Move,
   MoveHorizontal,
+  PenTool,
   PieChart,
   Plus,
   PlusCircle,
@@ -84,6 +85,7 @@ import {
   LoopToolsAction,
   LoopToolsSettings,
 } from '../engine/loopTools';
+import { SmoothToolOptions } from '../engine/meshModifiers';
 import { BezierPenTool, CurveLoftOptions } from '../engine/curveEngine';
 import { HideVolumeMode } from '../engine/hideVolume';
 import {
@@ -103,8 +105,10 @@ import { FaceGroupsPanel } from './FaceGroupsPanel';
 import { DrawerTab } from './DrawerPanels';
 import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
+import { GestureEditorPanel } from './GestureEditorPanel';
+import { GestureTemplate } from '../engine/gestureEngine';
 
-export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'extrude' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'vertex' | 'delete' | 'more';
+export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'extrude' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'gesture' | 'vertex' | 'delete' | 'more';
 
 const LONG_PRESS_MS = 420;
 const MOVE_CANCEL_PX = 8;
@@ -257,7 +261,9 @@ interface BottomDockProps {
   onUpdateBevelSegments: (value: number) => void;
   onUpdateInsetAmount: (value: number) => void;
   onBevel: () => void;
+  onCancelBevel?: () => void;
   onInset: () => void;
+  onApplySmoothTool?: (options: SmoothToolOptions) => void;
   slideSession: SlideSession | null;
   onStartSlide: () => void;
   onUpdateSlide: (patch: Partial<Pick<SlideSession, 'factor' | 'clamp' | 'even' | 'railIndex'>>) => void;
@@ -305,6 +311,15 @@ interface BottomDockProps {
   onChangeBezierPenTool?: (tool: BezierPenTool) => void;
   onConvertActiveCurveToBezier?: () => void;
   onExitCurveEdit?: () => void;
+  gestureModeActive?: boolean;
+  onToggleGestureMode?: () => void;
+  gestureTemplates?: GestureTemplate[];
+  gestureSmartSnap?: boolean;
+  onToggleGestureSmartSnap?: () => void;
+  onSaveGestureTemplate?: (template: GestureTemplate) => void;
+  onToggleGestureTemplateEnabled?: (id: string) => void;
+  onDeleteGestureTemplate?: (id: string) => void;
+  onResetGestureTemplates?: () => void;
   children?: React.ReactNode;
 }
 
@@ -352,7 +367,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateBevelSegments,
   onUpdateInsetAmount,
   onBevel,
+  onCancelBevel,
   onInset,
+  onApplySmoothTool,
   slideSession,
   onStartSlide,
   onUpdateSlide,
@@ -499,6 +516,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onChangeBezierPenTool,
   onConvertActiveCurveToBezier,
   onExitCurveEdit,
+  gestureModeActive = false,
+  onToggleGestureMode,
+  gestureTemplates = [],
+  gestureSmartSnap = true,
+  onToggleGestureSmartSnap,
+  onSaveGestureTemplate,
+  onToggleGestureTemplateEnabled,
+  onDeleteGestureTemplate,
+  onResetGestureTemplates,
   children,
 }) => {
   const [consoleOpen, setConsoleOpen] = useState(false);
@@ -517,6 +543,50 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [limitedDissolveVerts, setLimitedDissolveVerts] = useState(true);
   const [limitedDissolveSeam, setLimitedDissolveSeam] = useState(false);
   const [limitedDissolveCrease, setLimitedDissolveCrease] = useState(false);
+  const [smoothToolMode, setSmoothToolMode] = useState<'standard' | 'laplacian'>('laplacian');
+  const [smoothToolFactor, setSmoothToolFactor] = useState(0.5);
+  const [smoothToolIterations, setSmoothToolIterations] = useState(3);
+  const [smoothToolPreserveVolume, setSmoothToolPreserveVolume] = useState(true);
+  const [toolPulseId, setToolPulseId] = useState<string | null>(null);
+  const toolPulseTimerRef = useRef<number | null>(null);
+  const triggerToolPulse = (id: string) => {
+    if (toolPulseTimerRef.current !== null) {
+      window.clearTimeout(toolPulseTimerRef.current);
+    }
+    setToolPulseId(id);
+    toolPulseTimerRef.current = window.setTimeout(() => {
+      toolPulseTimerRef.current = null;
+      setToolPulseId((cur) => (cur === id ? null : cur));
+    }, 390);
+  };
+  useEffect(() => {
+    return () => {
+      if (toolPulseTimerRef.current !== null) {
+        window.clearTimeout(toolPulseTimerRef.current);
+      }
+    };
+  }, []);
+  const getToolBtnClass = (
+    id: string,
+    state: 'inactive' | 'ready' | 'active' | 'setup' | 'danger-active',
+    opts?: { customActiveCls?: string; extra?: string }
+  ) => {
+    const base =
+      'relative tool-btn-tap select-none min-h-[48px] px-2.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 shrink-0 disabled:bg-[#1a1e26] disabled:border-white/[0.04] disabled:text-slate-500 disabled:opacity-45 disabled:cursor-not-allowed';
+    const pulse = toolPulseId === id ? 'tool-btn-pulse' : '';
+    const stateCls =
+      state === 'setup'
+        ? 'bg-amber-500/20 border-2 border-amber-300 text-amber-100 font-semibold tool-btn-setup'
+        : state === 'danger-active'
+        ? 'bg-rose-500 border-rose-300 text-white font-semibold shadow-[0_2px_12px_-2px_rgba(244,63,94,0.5)]'
+        : state === 'active'
+        ? opts?.customActiveCls ??
+          'bg-amber-400 border-amber-200 text-slate-950 font-semibold tool-btn-active'
+        : state === 'ready'
+        ? 'bg-[#252a35] border-white/15 text-slate-100 hover:bg-[#2e3442]'
+        : 'bg-[#222630] border-white/[0.07] text-slate-300 hover:bg-[#2b303d] hover:text-slate-100';
+    return `${base} ${stateCls} ${pulse} ${opts?.extra ?? ''}`;
+  };
   const [collectionSubTab, setCollectionSubTab] = useState<'collections' | 'vertexGroups' | 'edgeGroups' | 'faceGroups'>('collections');
   const canShowVertexGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
   const canShowEdgeGroupSubTab = Boolean(activeObjectId) && selectionMode !== 'bone';
@@ -1057,7 +1127,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="max-w-3xl mx-auto space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-cyan-300">
-                Lainnya · LoopTools, Fill Holes, Flip & Duplicate
+                Lainnya · Smooth, LoopTools, Fill Holes &amp; Duplicate
               </span>
               <button
                 type="button"
@@ -1606,6 +1676,125 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   >
                     <Eraser className="w-3.5 h-3.5" />
                     <span>Terapkan Limited Dissolve</span>
+                  </button>
+                </div>
+              );
+            })()}
+
+            {onApplySmoothTool && (() => {
+              const activeObj = objects.find((o) => o.id === activeObjectId);
+              const isMeshTarget = Boolean(
+                activeObj &&
+                  activeObj.objectType !== 'empty' &&
+                  activeObj.objectType !== 'curve' &&
+                  selectionMode !== 'bone'
+              );
+              const scopeLabel =
+                selectionMode === 'face' && selectedFaceCount > 0
+                  ? `${selectedFaceCount} face terpilih`
+                  : selectionMode === 'edge' && selectedEdgeCount > 0
+                  ? `${selectedEdgeCount} edge terpilih`
+                  : selectionMode === 'vertex' && selectedVertexCount > 0
+                  ? `${selectedVertexCount} vertex terpilih`
+                  : 'Seluruh mesh';
+              return (
+                <div className="border-t border-white/10 pt-2.5 space-y-2 pb-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                      <Waves className="w-3.5 h-3.5" />
+                      <span>Smooth Tool</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">{scopeLabel}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      { id: 'laplacian' as const, label: 'Laplacian' },
+                      { id: 'standard' as const, label: 'Relax (Taubin)' },
+                    ]).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={smoothToolMode === m.id}
+                        onClick={() => setSmoothToolMode(m.id)}
+                        className={`min-h-[36px] px-2 rounded-lg border text-xs font-semibold transition-colors ${
+                          smoothToolMode === m.id
+                            ? 'bg-amber-400/20 border-amber-300/80 text-amber-100'
+                            : 'bg-[#222630] border-white/10 text-slate-300 hover:bg-[#2a2f3b]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1">
+                    <label className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="w-16 shrink-0 text-[11px]">Faktor</span>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={smoothToolFactor}
+                        onChange={(e) => setSmoothToolFactor(parseFloat(e.target.value))}
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-10 text-right font-mono-num text-[11px] text-amber-200">
+                        {smoothToolFactor.toFixed(2)}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="w-16 shrink-0 text-[11px]">Iterasi</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={20}
+                        step={1}
+                        value={smoothToolIterations}
+                        onChange={(e) => setSmoothToolIterations(parseInt(e.target.value, 10))}
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-10 text-right font-mono-num text-[11px] text-amber-200">
+                        {smoothToolIterations}×
+                      </span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-pressed={smoothToolPreserveVolume}
+                    onClick={() => setSmoothToolPreserveVolume((v) => !v)}
+                    className={`w-full min-h-[36px] px-3 rounded-lg border text-[11px] font-semibold flex items-center justify-between transition-colors ${
+                      smoothToolPreserveVolume
+                        ? 'bg-[#252b38] border-amber-400/50 text-amber-100'
+                        : 'bg-[#181c24] border-white/10 text-slate-400'
+                    }`}
+                  >
+                    <span>Jaga Volume</span>
+                    <span>{smoothToolPreserveVolume ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!isMeshTarget}
+                    onClick={() => {
+                      triggerToolPulse('smooth-tool');
+                      onApplySmoothTool({
+                        mode: smoothToolMode,
+                        factor: smoothToolFactor,
+                        iterations: smoothToolIterations,
+                        preserveVolume: smoothToolPreserveVolume,
+                      });
+                    }}
+                    className={`tool-btn-tap w-full min-h-[42px] px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed ${
+                      toolPulseId === 'smooth-tool'
+                        ? 'bg-amber-400 border-amber-100 text-slate-950 tool-btn-pulse'
+                        : 'border-amber-400/60 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100'
+                    }`}
+                  >
+                    <Waves className="w-3.5 h-3.5" />
+                    <span>Terapkan Smooth</span>
                   </button>
                 </div>
               );
@@ -2261,6 +2450,23 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         </div>
       )}
 
+      {openToolSettings === 'gesture' && !activeDrawer && !paintEnabled && (
+        <GestureEditorPanel
+          templates={gestureTemplates}
+          smartSnapAxis={gestureSmartSnap}
+          onToggleSmartSnapAxis={() => onToggleGestureSmartSnap?.()}
+          onSaveTemplate={(tpl) => onSaveGestureTemplate?.(tpl)}
+          onToggleTemplateEnabled={(id) => onToggleGestureTemplateEnabled?.(id)}
+          onDeleteTemplate={(id) => onDeleteGestureTemplate?.(id)}
+          onResetDefaults={() => onResetGestureTemplates?.()}
+          onStartGestureMode={() => {
+            onOpenToolSettings(null);
+            if (!gestureModeActive) onToggleGestureMode?.();
+          }}
+          onClose={() => onOpenToolSettings(null)}
+        />
+      )}
+
       {openToolSettings === 'bevel' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-orange-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
@@ -2275,7 +2481,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     : 'Cubit / renggangkan 2 jari atau geser slider Segments'}
                 </div>
               </div>
-              <button type="button" onClick={() => onOpenToolSettings(null)} aria-label="Batalkan Bevel" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => (onCancelBevel ? onCancelBevel() : onOpenToolSettings(null))} aria-label="Batalkan Bevel" className="min-w-[34px] min-h-[34px] rounded-lg bg-[#262b38] text-slate-300 flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-200">
               <span className="w-16 shrink-0">Width</span>
@@ -2304,8 +2510,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <span className="w-12 text-right font-mono-num">{bevelSegments}</span>
             </label>
             <div className="flex gap-2">
-              <button type="button" onClick={() => onOpenToolSettings(null)} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
-              <button type="button" onClick={onBevel} className="flex-1 min-h-[38px] rounded-lg bg-orange-500 text-slate-950 text-xs font-bold">Terapkan Bevel</button>
+              <button type="button" onClick={() => (onCancelBevel ? onCancelBevel() : onOpenToolSettings(null))} className="flex-1 min-h-[38px] rounded-lg bg-[#262b38] text-slate-200 text-xs font-semibold">Batal</button>
+              <button type="button" onClick={onBevel} className="flex-1 min-h-[38px] rounded-lg bg-amber-400 text-slate-950 text-xs font-bold">Terapkan Bevel</button>
             </div>
           </div>
         </div>
@@ -2627,7 +2833,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
       {/* Primary Thumb-Friendly Tool Bar */}
       <div className="w-full bg-[#161920] px-2 pb-0.5 pt-0.5 border-t border-white/10">
-        <div className="flex items-center gap-1.5 w-full min-w-0 py-1.5 px-1 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
+        <div className="flex items-center gap-1.5 w-full min-w-0 py-2 px-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
           {curveEditActive ? (
             <>
               {activeCurveType === 'bezier' ? (
@@ -2747,17 +2953,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               transformMode === tool.id || (comboTransformModes.length >= 2 && inCombo);
             const waitingForSelection = pendingTransformMode === tool.id;
             const activeStyle =
-              tool.id === 'extrude'
-                ? 'bg-amber-500 text-slate-950 font-semibold'
-                : tool.id === 'smear'
-                ? 'bg-cyan-400 text-slate-950 font-semibold'
-                : tool.id === 'rotate' && comboTransformModes.length >= 2
-                ? 'bg-orange-400 text-slate-950 font-semibold ring-2 ring-orange-200/70'
+              tool.id === 'rotate' && comboTransformModes.length >= 2
+                ? 'bg-orange-400 border-orange-200 text-slate-950 font-semibold ring-2 ring-orange-200/60'
                 : tool.id === 'scale' && comboTransformModes.length >= 2
-                ? 'bg-violet-400 text-slate-950 font-semibold ring-2 ring-violet-200/70'
+                ? 'bg-violet-400 border-violet-200 text-slate-950 font-semibold ring-2 ring-violet-200/60'
                 : tool.id === 'translate' && comboTransformModes.length >= 2
-                ? 'bg-sky-400 text-slate-950 font-semibold ring-2 ring-sky-200/70'
-                : 'bg-sky-500 text-slate-950 font-semibold';
+                ? 'bg-sky-400 border-sky-200 text-slate-950 font-semibold ring-2 ring-sky-200/60'
+                : undefined;
             const handleToolTap = () => {
               if (!isBasicTool) {
                 lastBasicTapRef.current = null;
@@ -2812,6 +3014,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             const hasExtrudeBounds =
               tool.id === 'extrude' &&
               Boolean(extrudeCurveBounds?.enabled && countAssignedBoundCurves(extrudeCurveBounds) > 0);
+            const btnVisualState: 'inactive' | 'active' | 'setup' = waitingForSelection
+              ? 'setup'
+              : active || (tool.id === 'extrude' && openToolSettings === 'extrude') || (tool.id === 'smear' && openToolSettings === 'smear') || (tool.id === 'select' && openToolSettings === 'select')
+              ? 'active'
+              : 'inactive';
             const btn = (
               <button
                 key={tool.id}
@@ -2831,15 +3038,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 }
                 aria-pressed={active || waitingForSelection}
                 {...holdHandlers}
-                className={`relative select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  waitingForSelection
-                    ? 'border-2 border-amber-300 text-amber-200 motion-safe:animate-pulse'
-                    : active
-                    ? activeStyle
-                    : tool.id === 'extrude' && openToolSettings === 'extrude'
-                    ? 'bg-amber-500/25 border border-amber-400/60 text-amber-200 font-semibold'
-                    : 'bg-[#222630] text-slate-300 hover:bg-[#2a2f3b]'
-                }`}
+                className={getToolBtnClass(tool.id, btnVisualState, {
+                  customActiveCls: activeStyle,
+                  extra: 'min-w-[54px]',
+                })}
               >
                 {comboTransformModes.length >= 2 && inCombo && (
                   <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-slate-950/75" />
@@ -2854,29 +3056,32 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             );
             if (tool.id === 'extrude' && selectionMode !== 'bone' && onStartPie) {
+              const pieActive = Boolean(pieSession || openToolSettings === 'pie');
+              const pieReady = selectionMode === 'face' && hasSelection;
               return (
                 <React.Fragment key="extrude-pie-pair">
                   {btn}
                   <button
                     type="button"
                     title="Ketuk untuk Pie Tool langsung di viewport · Tahan untuk opsi & batas curve"
+                    aria-pressed={pieActive}
                     {...makeHoldHandlers(
                       () => {
                         if (selectionMode !== 'face' || (!hasSelection && !pieSession)) {
+                          triggerToolPulse('pie');
                           onOpenToolSettings('pie');
                           return;
                         }
+                        triggerToolPulse('pie');
                         onStartPie();
                       },
                       () => onOpenToolSettings('pie')
                     )}
-                    className={`relative select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                      pieSession || openToolSettings === 'pie'
-                        ? 'bg-fuchsia-400 text-slate-950 font-semibold'
-                        : selectionMode !== 'face' || (!hasSelection && !pieSession)
-                        ? 'bg-[#222630] text-fuchsia-200/55 hover:bg-fuchsia-500/15'
-                        : 'bg-[#222630] hover:bg-fuchsia-500/20 text-fuchsia-200'
-                    }`}
+                    className={getToolBtnClass(
+                      'pie',
+                      pieActive ? 'active' : pieReady ? 'ready' : 'inactive',
+                      { extra: 'min-w-[52px]' }
+                    )}
                   >
                     {Boolean(pieSettings?.curveBounds?.enabled && countAssignedBoundCurves(pieSettings.curveBounds) > 0) && (
                       <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-300" />
@@ -2898,8 +3103,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   type="button"
                   title="Tambah child bone pada ujung bone terpilih"
                   disabled={!hasSelection}
-                  onClick={onAddChildBone}
-                  className="select-none min-w-[60px] min-h-[48px] px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+                  onClick={() => {
+                    triggerToolPulse('add-child-bone');
+                    onAddChildBone();
+                  }}
+                  className={getToolBtnClass('add-child-bone', hasSelection ? 'ready' : 'inactive', {
+                    extra: 'min-w-[60px] px-3',
+                  })}
                 >
                   <Bone className="w-4 h-4" />
                   <span className="text-[10px] leading-tight whitespace-nowrap">+ Child</span>
@@ -2909,8 +3119,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 type="button"
                 title="Hapus bone terpilih"
                 disabled={!hasSelection}
-                onClick={onDeleteSelected}
-                className="select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 text-red-300 disabled:opacity-35 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+                onClick={() => {
+                  triggerToolPulse('delete-bone');
+                  onDeleteSelected();
+                }}
+                className={getToolBtnClass('delete-bone', 'inactive', {
+                  extra: 'min-w-[54px] hover:text-rose-200 hover:bg-rose-500/15',
+                })}
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
@@ -2920,12 +3135,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <>
               <div className="w-px h-8 bg-white/10 shrink-0 mx-0.5" />
 
-              {/* Bridge Edge Loop Tool (Tap to run · Long-press for settings) */}
+              {/* Bridge Edge Loop Tool (Neutral when inactive · Pulse flash on one-click apply · Long-press for settings) */}
               <button
                 type="button"
                 title="Ketuk untuk Bridge · Tahan lama untuk pengaturan"
+                aria-pressed={Boolean(openToolSettings === 'bridge' || bridgeSession)}
                 {...makeHoldHandlers(
                   () => {
+                    triggerToolPulse('bridge');
                     if (bridgeSession || openToolSettings === 'bridge') {
                       onStartBridge();
                       onChangeTransformMode('select');
@@ -2935,24 +3152,28 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   },
                   () => onOpenToolSettings('bridge')
                 )}
-                className={`select-none min-w-[58px] min-h-[48px] px-3 rounded-xl font-semibold flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                className={getToolBtnClass(
+                  'bridge',
                   openToolSettings === 'bridge' || bridgeSession
-                    ? 'bg-sky-500 text-slate-950'
+                    ? 'active'
                     : bridgeReady
-                    ? 'bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200'
-                    : 'bg-[#222630] text-slate-400 hover:bg-[#2a2f3b]'
-                }`}
+                    ? 'ready'
+                    : 'inactive',
+                  { extra: 'min-w-[58px] px-3' }
+                )}
               >
                 <GitCompareArrows className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Bridge</span>
               </button>
 
-              {/* Loop Cut Tool (Tap to run/pick · Long-press for settings) */}
+              {/* Loop Cut Tool (Neutral when inactive · Pulse flash when pre-selected edge cuts immediately · Setup pulse in pick mode) */}
               <button
                 type="button"
                 title="Ketuk untuk Loop Cut · Ketuk lagi untuk kembali ke Pilih · Tahan lama untuk pengaturan"
+                aria-pressed={Boolean(loopCutPickMode || loopCutSession || openToolSettings === 'loopCut')}
                 {...makeHoldHandlers(
                   () => {
+                    triggerToolPulse('loopCut');
                     if (loopCutPickMode || loopCutSession || openToolSettings === 'loopCut') {
                       onStartLoopCut();
                       onChangeTransformMode('select');
@@ -2962,55 +3183,139 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   },
                   () => onOpenToolSettings('loopCut')
                 )}
-                className={`select-none min-w-[60px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  loopCutPickMode || loopCutSession || openToolSettings === 'loopCut'
-                    ? 'bg-emerald-500 text-slate-950 font-semibold'
-                    : 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold'
-                }`}
+                className={getToolBtnClass(
+                  'loopCut',
+                  loopCutPickMode
+                    ? 'setup'
+                    : loopCutSession || openToolSettings === 'loopCut'
+                    ? 'active'
+                    : selectionMode === 'edge' && hasSelection
+                    ? 'ready'
+                    : 'inactive',
+                  { extra: 'min-w-[60px]' }
+                )}
               >
                 <Scissors className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Loop Cut</span>
               </button>
 
-              {/* Subdivide (Tap to run · Long-press for settings) */}
+              {/* Subdivide (Neutral when inactive · Pulse flash on one-click · Long-press for settings) */}
               <button
                 type="button"
                 title="Ketuk untuk Subdivide · Tahan lama untuk pengaturan"
-                {...makeHoldHandlers(onSubdivide, () => onOpenToolSettings('subdivide'))}
-                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  openToolSettings === 'subdivide'
-                    ? 'bg-amber-500 text-slate-950 font-semibold'
-                    : 'bg-[#222630] hover:bg-[#2a2f3b] text-slate-200'
-                }`}
+                aria-pressed={openToolSettings === 'subdivide'}
+                {...makeHoldHandlers(
+                  () => {
+                    triggerToolPulse('subdivide');
+                    onSubdivide();
+                  },
+                  () => onOpenToolSettings('subdivide')
+                )}
+                className={getToolBtnClass(
+                  'subdivide',
+                  openToolSettings === 'subdivide' ? 'active' : 'inactive',
+                  { extra: 'min-w-[52px]' }
+                )}
               >
                 <SplitSquareVertical className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Subdiv</span>
               </button>
 
+              {/* Slide */}
               <button
                 type="button"
                 title="Ketuk untuk Slide langsung di viewport · Tahan untuk pengaturan"
-                {...makeHoldHandlers(onStartSlide, () => onOpenToolSettings('slide'))}
+                aria-pressed={Boolean(slideSession || openToolSettings === 'slide')}
+                {...makeHoldHandlers(
+                  () => {
+                    triggerToolPulse('slide');
+                    onStartSlide();
+                  },
+                  () => onOpenToolSettings('slide')
+                )}
                 disabled={(selectionMode !== 'vertex' && selectionMode !== 'edge') || (!hasSelection && !slideSession)}
-                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${
-                  slideSession || openToolSettings === 'slide' ? 'bg-teal-500 text-slate-950 font-semibold' : 'bg-[#222630] text-teal-200 hover:bg-[#2a2f3b]'
-                }`}
+                className={getToolBtnClass(
+                  'slide',
+                  slideSession || openToolSettings === 'slide' ? 'active' : 'inactive',
+                  { extra: 'min-w-[54px]' }
+                )}
               >
                 <MoveHorizontal className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Slide</span>
               </button>
 
-              <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="tool-button" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction=""><button type="button" title="Bevel · Pinch untuk Width dan Segments" onClick={() => onOpenToolSettings('bevel')} disabled={selectionMode !== 'edge' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'bevel' ? 'bg-orange-500 text-slate-950' : 'bg-[#222630] text-orange-200'}`}><Scissors className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span></button></SequenceStepEdit>
-              <button type="button" title="Ketuk untuk Inset · Tahan untuk mengatur jumlah" {...makeHoldHandlers(onInset, () => onOpenToolSettings('inset'))} disabled={selectionMode !== 'face' || !hasSelection} className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors disabled:opacity-35 ${openToolSettings === 'inset' ? 'bg-violet-500 text-white' : 'bg-[#222630] text-violet-200'}`}><SplitSquareVertical className="w-4 h-4" /><span className="text-[10px] leading-tight whitespace-nowrap">Inset</span></button>
+              {/* Bevel (Sequence Step Edit — active animation whenever bevel mode is open!) */}
+              <SequenceStepEdit
+                active={openToolSettings === 'bevel'}
+                variant="tool-button"
+                step={bevelGesturePhase === 'segments' ? 2 : 1}
+                steps={2}
+                title="Bevel"
+                instruction=""
+              >
+                <button
+                  type="button"
+                  title="Bevel · Pinch untuk Width dan Segments"
+                  aria-pressed={openToolSettings === 'bevel'}
+                  onClick={() => {
+                    onOpenToolSettings('bevel');
+                  }}
+                  disabled={(selectionMode !== 'edge' || !hasSelection) && openToolSettings !== 'bevel'}
+                  className={getToolBtnClass(
+                    'bevel',
+                    openToolSettings === 'bevel'
+                      ? 'setup'
+                      : selectionMode === 'edge' && hasSelection
+                      ? 'ready'
+                      : 'inactive',
+                    { extra: 'min-w-[54px]' }
+                  )}
+                >
+                  <Scissors className="w-4 h-4" />
+                  <span className="text-[10px] leading-tight whitespace-nowrap">Bevel</span>
+                </button>
+              </SequenceStepEdit>
+
+              {/* Inset */}
+              <button
+                type="button"
+                title="Ketuk untuk Inset · Tahan untuk mengatur jumlah"
+                aria-pressed={openToolSettings === 'inset'}
+                {...makeHoldHandlers(
+                  () => {
+                    triggerToolPulse('inset');
+                    onInset();
+                  },
+                  () => onOpenToolSettings('inset')
+                )}
+                disabled={selectionMode !== 'face' || !hasSelection}
+                className={getToolBtnClass(
+                  'inset',
+                  openToolSettings === 'inset' ? 'active' : 'inactive',
+                  { extra: 'min-w-[54px]' }
+                )}
+              >
+                <SplitSquareVertical className="w-4 h-4" />
+                <span className="text-[10px] leading-tight whitespace-nowrap">Inset</span>
+              </button>
 
               {/* Tap to delete · long-press for dissolve/brush tools */}
               <button
                 type="button"
                 title="Ketuk untuk menghapus · Tahan lama untuk Delete Tools"
-                {...makeHoldHandlers(onDeleteSelected, () => onOpenToolSettings('delete'))}
-                className={`select-none min-w-[52px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-                  openToolSettings === 'delete' ? 'bg-red-500 text-white' : 'bg-[#222630] hover:bg-red-500/20 text-red-300'
-                }`}
+                aria-pressed={openToolSettings === 'delete' || deleteBrushMode}
+                {...makeHoldHandlers(
+                  () => {
+                    triggerToolPulse('delete');
+                    onDeleteSelected();
+                  },
+                  () => onOpenToolSettings('delete')
+                )}
+                className={getToolBtnClass(
+                  'delete',
+                  openToolSettings === 'delete' || deleteBrushMode ? 'danger-active' : 'inactive',
+                  { extra: 'min-w-[52px] hover:text-rose-200 hover:bg-rose-500/15' }
+                )}
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Hapus</span>
@@ -3024,20 +3329,23 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 aria-pressed={multiSelect}
                 onClick={onToggleMultiSelect}
                 title="Pilih lebih dari satu objek (pilihan #1 menjadi Parent pada Jadikan Anak)"
-                className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors border ${
-                  multiSelect
-                    ? 'bg-amber-400 text-slate-950 border-amber-200 font-semibold'
-                    : 'bg-[#222630] text-slate-200 border-white/10 hover:bg-[#2a2f3b]'
-                }`}
+                className={getToolBtnClass('multi', multiSelect ? 'active' : 'inactive', {
+                  extra: 'min-w-[54px]',
+                })}
               >
                 <Plus className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Multi</span>
               </button>
               <button
                 type="button"
-                onClick={onDeleteObject}
+                onClick={() => {
+                  triggerToolPulse('delete-object');
+                  onDeleteObject();
+                }}
                 disabled={!canDeleteObject}
-                className="select-none min-w-[64px] min-h-[48px] px-2.5 rounded-xl bg-[#222630] hover:bg-red-500/20 disabled:opacity-40 text-red-300 flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors"
+                className={getToolBtnClass('delete-object', 'inactive', {
+                  extra: 'min-w-[64px] hover:text-rose-200 hover:bg-rose-500/15',
+                })}
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="text-[10px] leading-tight whitespace-nowrap">Hapus Objek</span>
@@ -3050,14 +3358,35 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <div className="w-px h-8 bg-white/15 shrink-0 mx-0.5" />
           <button
             type="button"
-            title="Lainnya: Flip / Mirror & Duplicate"
+            title="Ketuk untuk Gesture Tool · Tahan lama untuk Gesture Editor"
+            aria-pressed={gestureModeActive || openToolSettings === 'gesture'}
+            {...makeHoldHandlers(
+              () => {
+                onToggleGestureMode?.();
+              },
+              () => onOpenToolSettings('gesture')
+            )}
+            className={getToolBtnClass(
+              'gesture',
+              gestureModeActive
+                ? 'setup'
+                : openToolSettings === 'gesture'
+                ? 'active'
+                : 'inactive',
+              { extra: 'min-w-[54px]' }
+            )}
+          >
+            <PenTool className="w-4 h-4" />
+            <span className="text-[10px] leading-tight whitespace-nowrap">Gesture</span>
+          </button>
+          <button
+            type="button"
+            title="Lainnya: Smooth, LoopTools, Flip / Mirror & Duplicate"
             aria-pressed={openToolSettings === 'more'}
             onClick={() => onOpenToolSettings(openToolSettings === 'more' ? null : 'more')}
-            className={`select-none min-w-[54px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
-              openToolSettings === 'more'
-                ? 'bg-cyan-400 text-slate-950 font-semibold'
-                : 'bg-[#222630] hover:bg-[#2a2f3b] text-cyan-200'
-            }`}
+            className={getToolBtnClass('more', openToolSettings === 'more' ? 'active' : 'inactive', {
+              extra: 'min-w-[54px]',
+            })}
           >
             <MoreHorizontal className="w-4 h-4" />
             <span className="text-[10px] leading-tight whitespace-nowrap">Lainnya</span>

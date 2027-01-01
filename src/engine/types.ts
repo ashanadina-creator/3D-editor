@@ -203,6 +203,15 @@ export interface SmoothModifierConfig {
   preserveVolume: boolean;
 }
 
+export interface LaplacianSmoothModifierConfig {
+  enabled: boolean;
+  lambdaFactor: number;
+  lambdaBorder: number;
+  iterations: number;
+  preserveVolume: boolean;
+  normalized: boolean;
+}
+
 export type ShrinkwrapMode = 'outside' | 'outsideSurface' | 'onSurface';
 
 export interface ShrinkwrapModifierConfig {
@@ -1253,6 +1262,7 @@ export interface SceneObject {
   geometryNodesMod?: GeometryNodesModifierConfig;
   subdivide?: SubdivideModifierConfig;
   smoothMod?: SmoothModifierConfig;
+  laplacianSmooth?: LaplacianSmoothModifierConfig;
   shrinkwrap?: ShrinkwrapModifierConfig;
   displace?: DisplaceModifierConfig;
   armature?: ArmatureModifierConfig;

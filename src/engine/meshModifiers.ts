@@ -11,6 +11,7 @@ import {
   GeometryLink,
   GeometryNode,
   GeometryNodesModifierConfig,
+  LaplacianSmoothModifierConfig,
   MeshData,
   MeshFace,
   MeshVertex,
@@ -36,6 +37,17 @@ export function createDefaultSmoothModifier(): SmoothModifierConfig {
     factor: 0.5,
     iterations: 2,
     preserveVolume: true,
+  };
+}
+
+export function createDefaultLaplacianSmooth(): LaplacianSmoothModifierConfig {
+  return {
+    enabled: false,
+    lambdaFactor: 0.5,
+    lambdaBorder: 0.25,
+    iterations: 4,
+    preserveVolume: true,
+    normalized: true,
   };
 }
 
@@ -74,6 +86,14 @@ export function getSmoothModifierConfig(obj?: Pick<SceneObject, 'smoothMod'>): S
   return obj?.smoothMod
     ? { ...createDefaultSmoothModifier(), ...obj.smoothMod }
     : createDefaultSmoothModifier();
+}
+
+export function getLaplacianSmoothConfig(
+  obj?: Pick<SceneObject, 'laplacianSmooth'>
+): LaplacianSmoothModifierConfig {
+  return obj?.laplacianSmooth
+    ? { ...createDefaultLaplacianSmooth(), ...obj.laplacianSmooth }
+    : createDefaultLaplacianSmooth();
 }
 
 export function getShrinkwrapConfig(obj?: Pick<SceneObject, 'shrinkwrap'>): ShrinkwrapModifierConfig {
@@ -660,6 +680,449 @@ export function applySmoothModifier(
   } else {
     for (let it = 0; it < iterations; it++) {
       laplacianPass(positions, adjArrays, boundaryNeighbors, factor);
+    }
+  }
+
+  for (const v of working.vertices) {
+    v.pos = positions.get(v.id) ?? v.pos;
+  }
+  return working;
+}
+
+function computeSignedMeshVolume(
+  mesh: MeshData,
+  positions: Map<number, Vec3>,
+  center: Vec3
+): number {
+  let vol = 0;
+  const cx = center[0];
+  const cy = center[1];
+  const cz = center[2];
+  for (const f of mesh.faces) {
+    const ids = f.vertIds;
+    if (ids.length < 3) continue;
+    const p0 = positions.get(ids[0]);
+    if (!p0) continue;
+    const ax = p0[0] - cx;
+    const ay = p0[1] - cy;
+    const az = p0[2] - cz;
+    for (let i = 1; i + 1 < ids.length; i++) {
+      const p1 = positions.get(ids[i]);
+      const p2 = positions.get(ids[i + 1]);
+      if (!p1 || !p2) continue;
+      const bx = p1[0] - cx;
+      const by = p1[1] - cy;
+      const bz = p1[2] - cz;
+      const dx = p2[0] - cx;
+      const dy = p2[1] - cy;
+      const dz = p2[2] - cz;
+      vol +=
+        ax * (by * dz - bz * dy) +
+        ay * (bz * dx - bx * dz) +
+        az * (bx * dy - by * dx);
+    }
+  }
+  return Math.abs(vol / 6);
+}
+
+function computeCentroidOfPositions(positions: Map<number, Vec3>): Vec3 {
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let count = 0;
+  for (const p of positions.values()) {
+    sx += p[0];
+    sy += p[1];
+    sz += p[2];
+    count++;
+  }
+  if (count === 0) return [0, 0, 0];
+  const inv = 1 / count;
+  return [sx * inv, sy * inv, sz * inv];
+}
+
+function addCotanWeight(
+  weights: Map<number, Map<number, number>>,
+  a: number,
+  b: number,
+  w: number
+): void {
+  if (!Number.isFinite(w) || w <= 0) return;
+  let rowA = weights.get(a);
+  if (!rowA) {
+    rowA = new Map();
+    weights.set(a, rowA);
+  }
+  rowA.set(b, (rowA.get(b) ?? 0) + w);
+
+  let rowB = weights.get(b);
+  if (!rowB) {
+    rowB = new Map();
+    weights.set(b, rowB);
+  }
+  rowB.set(a, (rowB.get(a) ?? 0) + w);
+}
+
+function computeTriCotan(pCorner: Vec3, p1: Vec3, p2: Vec3): number {
+  const ux = p1[0] - pCorner[0];
+  const uy = p1[1] - pCorner[1];
+  const uz = p1[2] - pCorner[2];
+  const vx = p2[0] - pCorner[0];
+  const vy = p2[1] - pCorner[1];
+  const vz = p2[2] - pCorner[2];
+  const dot = ux * vx + uy * vy + uz * vz;
+  const cx = uy * vz - uz * vy;
+  const cy = uz * vx - ux * vz;
+  const cz = ux * vy - uy * vx;
+  const sinArea = Math.hypot(cx, cy, cz);
+  if (sinArea < 1e-8) return 0;
+  // Clamp cotangent for degenerate/skinny triangles to match Blender stability
+  return Math.max(0.05, Math.min(8, dot / sinArea));
+}
+
+function buildCotangentWeights(
+  mesh: MeshData,
+  positions: Map<number, Vec3>
+): Map<number, Map<number, number>> {
+  const weights = new Map<number, Map<number, number>>();
+  for (const v of mesh.vertices) weights.set(v.id, new Map());
+
+  for (const f of mesh.faces) {
+    const ids = f.vertIds;
+    if (ids.length < 3) continue;
+    // Fan-triangulate polygon consistently
+    const id0 = ids[0];
+    const p0 = positions.get(id0);
+    if (!p0) continue;
+    for (let i = 1; i + 1 < ids.length; i++) {
+      const id1 = ids[i];
+      const id2 = ids[i + 1];
+      const p1 = positions.get(id1);
+      const p2 = positions.get(id2);
+      if (!p1 || !p2) continue;
+      const w01 = 0.5 * computeTriCotan(p2, p0, p1);
+      const w12 = 0.5 * computeTriCotan(p0, p1, p2);
+      const w20 = 0.5 * computeTriCotan(p1, p2, p0);
+      addCotanWeight(weights, id0, id1, w01);
+      addCotanWeight(weights, id1, id2, w12);
+      addCotanWeight(weights, id2, id0, w20);
+    }
+  }
+  return weights;
+}
+
+/**
+ * Blender-style Laplacian Smooth supporting cotangent-weighted normalized
+ * smoothing, separate interior/border lambda factors, volume preservation,
+ * and optional vertex subset targeting (for the Edit Mode Smooth Tool).
+ */
+export function applyLaplacianSmoothToVertices(
+  mesh: MeshData,
+  config?: LaplacianSmoothModifierConfig,
+  targetVertexIds?: Set<number>
+): MeshData {
+  if (!config || !config.enabled || config.iterations <= 0) {
+    return mesh;
+  }
+  if (config.lambdaFactor <= 0 && config.lambdaBorder <= 0) {
+    return mesh;
+  }
+
+  const working = cloneMeshData(mesh);
+  if (working.vertices.length === 0 || working.faces.length === 0) return working;
+
+  const adjacency = new Map<number, Set<number>>();
+  for (const v of working.vertices) adjacency.set(v.id, new Set());
+
+  const edgeMap = getEdgeMap(working);
+  const boundaryNeighbors = new Map<number, number[]>();
+  for (const edge of edgeMap.values()) {
+    adjacency.get(edge.a)?.add(edge.b);
+    adjacency.get(edge.b)?.add(edge.a);
+    if (edge.faceIds.length === 1) {
+      if (!boundaryNeighbors.has(edge.a)) boundaryNeighbors.set(edge.a, []);
+      if (!boundaryNeighbors.has(edge.b)) boundaryNeighbors.set(edge.b, []);
+      boundaryNeighbors.get(edge.a)!.push(edge.b);
+      boundaryNeighbors.get(edge.b)!.push(edge.a);
+    }
+  }
+
+  const positions = new Map<number, Vec3>();
+  for (const v of working.vertices) {
+    positions.set(v.id, [v.pos[0], v.pos[1], v.pos[2]]);
+  }
+
+  const canPreserveFullVolume =
+    config.preserveVolume && (!targetVertexIds || targetVertexIds.size >= working.vertices.length);
+  const initialCenter = computeCentroidOfPositions(positions);
+  const initialVolume = canPreserveFullVolume
+    ? computeSignedMeshVolume(working, positions, initialCenter)
+    : 0;
+
+  const iterations = Math.max(1, Math.min(20, Math.round(config.iterations)));
+  const rawLambda = Math.max(0, Math.min(5, config.lambdaFactor));
+  const rawBorder = Math.max(0, Math.min(5, config.lambdaBorder));
+  // Explicit Euler stability sub-stepping for higher lambda values
+  const maxLambda = Math.max(rawLambda, rawBorder);
+  const substeps = Math.max(1, Math.ceil(maxLambda / 0.65));
+  const stepLambda = rawLambda / substeps;
+  const stepBorder = rawBorder / substeps;
+
+  const adjArrays = new Map<number, number[]>();
+  for (const [vid, set] of adjacency.entries()) {
+    adjArrays.set(vid, Array.from(set));
+  }
+
+  const totalSteps = iterations * substeps;
+  for (let step = 0; step < totalSteps; step++) {
+    const cotWeights = config.normalized ? buildCotangentWeights(working, positions) : null;
+    const nextPositions = new Map<number, Vec3>();
+
+    for (const [vid, pos] of positions.entries()) {
+      if (targetVertexIds && !targetVertexIds.has(vid)) {
+        nextPositions.set(vid, pos);
+        continue;
+      }
+
+      const bNeigh = boundaryNeighbors.get(vid);
+      const isBorder = Boolean(bNeigh && bNeigh.length >= 2);
+      const lambda = isBorder ? stepBorder : stepLambda;
+      if (lambda <= 0) {
+        nextPositions.set(vid, pos);
+        continue;
+      }
+
+      let wx = 0;
+      let wy = 0;
+      let wz = 0;
+      let wSum = 0;
+
+      if (isBorder && bNeigh) {
+        for (const nid of bNeigh) {
+          const np = positions.get(nid);
+          if (!np) continue;
+          const dist = config.normalized
+            ? Math.max(1e-5, Math.hypot(np[0] - pos[0], np[1] - pos[1], np[2] - pos[2]))
+            : 1;
+          const w = config.normalized ? 1 / dist : 1;
+          wx += np[0] * w;
+          wy += np[1] * w;
+          wz += np[2] * w;
+          wSum += w;
+        }
+      } else if (cotWeights) {
+        const row = cotWeights.get(vid);
+        if (row && row.size > 0) {
+          for (const [nid, w] of row.entries()) {
+            const np = positions.get(nid);
+            if (!np || w <= 0) continue;
+            wx += np[0] * w;
+            wy += np[1] * w;
+            wz += np[2] * w;
+            wSum += w;
+          }
+        }
+      } else {
+        const neigh = adjArrays.get(vid);
+        if (neigh) {
+          for (const nid of neigh) {
+            const np = positions.get(nid);
+            if (!np) continue;
+            wx += np[0];
+            wy += np[1];
+            wz += np[2];
+            wSum += 1;
+          }
+        }
+      }
+
+      if (wSum <= 1e-8) {
+        nextPositions.set(vid, pos);
+        continue;
+      }
+
+      const ax = wx / wSum;
+      const ay = wy / wSum;
+      const az = wz / wSum;
+      nextPositions.set(vid, [
+        pos[0] + (ax - pos[0]) * lambda,
+        pos[1] + (ay - pos[1]) * lambda,
+        pos[2] + (az - pos[2]) * lambda,
+      ]);
+    }
+
+    for (const [vid, pos] of nextPositions.entries()) {
+      positions.set(vid, pos);
+    }
+
+    // Taubin anti-shrink pass on full/partial smoothing when preserveVolume is enabled
+    if (config.preserveVolume && !canPreserveFullVolume) {
+      const mu = -stepLambda * 0.92;
+      const inflate = new Map<number, Vec3>();
+      for (const [vid, pos] of positions.entries()) {
+        if (targetVertexIds && !targetVertexIds.has(vid)) {
+          inflate.set(vid, pos);
+          continue;
+        }
+        const bNeigh = boundaryNeighbors.get(vid);
+        const neigh = bNeigh && bNeigh.length >= 2 ? bNeigh : adjArrays.get(vid);
+        if (!neigh || neigh.length === 0) {
+          inflate.set(vid, pos);
+          continue;
+        }
+        let ax = 0;
+        let ay = 0;
+        let az = 0;
+        for (const nid of neigh) {
+          const np = positions.get(nid)!;
+          ax += np[0];
+          ay += np[1];
+          az += np[2];
+        }
+        const inv = 1 / neigh.length;
+        const w = bNeigh && bNeigh.length >= 2 ? -stepBorder * 0.92 : mu;
+        inflate.set(vid, [
+          pos[0] + (ax * inv - pos[0]) * w,
+          pos[1] + (ay * inv - pos[1]) * w,
+          pos[2] + (az * inv - pos[2]) * w,
+        ]);
+      }
+      for (const [vid, pos] of inflate.entries()) {
+        positions.set(vid, pos);
+      }
+    }
+    if (canPreserveFullVolume && initialVolume > 1e-8) {
+      const stepCenter = computeCentroidOfPositions(positions);
+      const stepVolume = computeSignedMeshVolume(working, positions, stepCenter);
+      if (stepVolume > 1e-8) {
+        const scale = Math.max(0.5, Math.min(2.0, Math.cbrt(initialVolume / stepVolume)));
+        for (const [vid, pos] of positions.entries()) {
+          positions.set(vid, [
+            initialCenter[0] + (pos[0] - stepCenter[0]) * scale,
+            initialCenter[1] + (pos[1] - stepCenter[1]) * scale,
+            initialCenter[2] + (pos[2] - stepCenter[2]) * scale,
+          ]);
+        }
+      }
+    }
+  }
+
+  for (const v of working.vertices) {
+    v.pos = positions.get(v.id) ?? v.pos;
+  }
+  return working;
+}
+
+export function applyLaplacianSmoothModifier(
+  mesh: MeshData,
+  config?: LaplacianSmoothModifierConfig
+): MeshData {
+  return applyLaplacianSmoothToVertices(mesh, config);
+}
+
+export interface SmoothToolOptions {
+  mode: 'standard' | 'laplacian';
+  factor: number;
+  iterations: number;
+  preserveVolume: boolean;
+}
+
+/**
+ * Interactive one-shot Smooth Tool (for "Lainnya" panel).
+ * Applies smoothing to `targetVertexIds` when provided, or the entire mesh otherwise.
+ */
+export function applySmoothToolToMesh(
+  mesh: MeshData,
+  options: SmoothToolOptions,
+  targetVertexIds?: Set<number>
+): MeshData {
+  const iterations = Math.max(1, Math.min(20, Math.round(options.iterations)));
+  const factor = Math.max(0, Math.min(1, options.factor));
+  if (factor <= 0) return mesh;
+
+  if (options.mode === 'laplacian') {
+    return applyLaplacianSmoothToVertices(
+      mesh,
+      {
+        enabled: true,
+        lambdaFactor: factor * 1.2,
+        lambdaBorder: factor * 0.6,
+        iterations,
+        preserveVolume: options.preserveVolume,
+        normalized: true,
+      },
+      targetVertexIds
+    );
+  }
+
+  // Standard (Uniform / Taubin fairing) supporting optional vertex subset
+  const working = cloneMeshData(mesh);
+  if (working.vertices.length === 0 || working.faces.length === 0) return working;
+
+  const adjacency = new Map<number, Set<number>>();
+  for (const v of working.vertices) adjacency.set(v.id, new Set());
+
+  const edgeMap = getEdgeMap(working);
+  const boundaryNeighbors = new Map<number, number[]>();
+  for (const edge of edgeMap.values()) {
+    adjacency.get(edge.a)?.add(edge.b);
+    adjacency.get(edge.b)?.add(edge.a);
+    if (edge.faceIds.length === 1) {
+      if (!boundaryNeighbors.has(edge.a)) boundaryNeighbors.set(edge.a, []);
+      if (!boundaryNeighbors.has(edge.b)) boundaryNeighbors.set(edge.b, []);
+      boundaryNeighbors.get(edge.a)!.push(edge.b);
+      boundaryNeighbors.get(edge.b)!.push(edge.a);
+    }
+  }
+
+  const adjArrays = new Map<number, number[]>();
+  for (const [vid, set] of adjacency.entries()) adjArrays.set(vid, Array.from(set));
+
+  const positions = new Map<number, Vec3>();
+  for (const v of working.vertices) positions.set(v.id, [v.pos[0], v.pos[1], v.pos[2]]);
+
+  const maskedPass = (weight: number) => {
+    const nextPositions = new Map<number, Vec3>();
+    for (const [vid, pos] of positions.entries()) {
+      if (targetVertexIds && !targetVertexIds.has(vid)) {
+        nextPositions.set(vid, pos);
+        continue;
+      }
+      const bNeigh = boundaryNeighbors.get(vid);
+      const neigh = bNeigh && bNeigh.length >= 2 ? bNeigh : adjArrays.get(vid);
+      if (!neigh || neigh.length === 0) {
+        nextPositions.set(vid, pos);
+        continue;
+      }
+      let ax = 0;
+      let ay = 0;
+      let az = 0;
+      for (const nid of neigh) {
+        const np = positions.get(nid)!;
+        ax += np[0];
+        ay += np[1];
+        az += np[2];
+      }
+      const inv = 1 / neigh.length;
+      nextPositions.set(vid, [
+        pos[0] + (ax * inv - pos[0]) * weight,
+        pos[1] + (ay * inv - pos[1]) * weight,
+        pos[2] + (az * inv - pos[2]) * weight,
+      ]);
+    }
+    for (const [vid, pos] of nextPositions.entries()) positions.set(vid, pos);
+  };
+
+  if (options.preserveVolume) {
+    const lambda = factor * 0.6;
+    const mu = -lambda * 1.03;
+    for (let it = 0; it < iterations; it++) {
+      maskedPass(lambda);
+      maskedPass(mu);
+    }
+  } else {
+    for (let it = 0; it < iterations; it++) {
+      maskedPass(factor);
     }
   }
 
@@ -1460,6 +1923,7 @@ export interface EvaluatedModifierStack {
   hasGeometryNodes: boolean;
   hasSubdivide: boolean;
   hasSmooth: boolean;
+  hasLaplacianSmooth: boolean;
   hasShrinkwrap: boolean;
   hasDisplace: boolean;
   hasCurve: boolean;
@@ -1518,6 +1982,15 @@ export function evaluateObjectModifiers(
     currentMesh = applySmoothModifier(currentMesh, smoothCfg);
   }
 
+  const laplacianCfg = getLaplacianSmoothConfig(obj);
+  const hasLaplacianSmooth =
+    laplacianCfg.enabled &&
+    laplacianCfg.iterations > 0 &&
+    (laplacianCfg.lambdaFactor > 0 || laplacianCfg.lambdaBorder > 0);
+  if (hasLaplacianSmooth) {
+    currentMesh = applyLaplacianSmoothModifier(currentMesh, laplacianCfg);
+  }
+
   const shrinkCfg = getShrinkwrapConfig(obj);
   let hasShrinkwrap = false;
   let shrinkwrapCageMesh: MeshData | null = null;
@@ -1538,7 +2011,7 @@ export function evaluateObjectModifiers(
         shrinkwrapTargetMesh = targetEval.mesh;
         currentMesh = applyShrinkwrapModifier(currentMesh, targetEval.mesh, shrinkCfg);
         shrinkwrapCageMesh =
-          hasGeometryNodes || hasSubdivide || hasSmooth
+          hasGeometryNodes || hasSubdivide || hasSmooth || hasLaplacianSmooth
             ? applyShrinkwrapModifier(cageBaseMesh, targetEval.mesh, shrinkCfg)
             : currentMesh;
         hasShrinkwrap = true;
@@ -1589,6 +2062,7 @@ export function evaluateObjectModifiers(
     hasGeometryNodes,
     hasSubdivide,
     hasSmooth,
+    hasLaplacianSmooth,
     hasShrinkwrap,
     hasDisplace,
     hasCurve,
@@ -1598,6 +2072,7 @@ export function evaluateObjectModifiers(
       hasGeometryNodes ||
       hasSubdivide ||
       hasSmooth ||
+      hasLaplacianSmooth ||
       hasShrinkwrap ||
       hasDisplace ||
       hasCurve ||

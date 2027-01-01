@@ -41,17 +41,21 @@ import {
   limitedDissolveMesh,
   performBridgeEdgeLoops,
   startBridgeSession,
+  startExtrudeSession,
   subdivideMesh,
 } from './engine/meshOps';
 import {
   applyGeometryNodesModifier,
+  applyLaplacianSmoothModifier,
   applyShrinkwrapModifier,
   applySmoothModifier,
+  applySmoothToolToMesh,
   applySubdivideModifier,
   computeMeshOrigin,
   createDefaultShrinkwrap,
   createDefaultDisplace,
   getDisplaceConfig,
+  getLaplacianSmoothConfig,
   applyDisplaceModifier,
   createDefaultSmoothModifier,
   createDefaultSubdivide,
@@ -62,6 +66,7 @@ import {
   getSmoothModifierConfig,
   getSubdivideConfig,
   graphUsesBaseGeometry,
+  SmoothToolOptions,
 } from './engine/meshModifiers';
 import { applyMirrorModifier } from './engine/mirrorModifier';
 import {
@@ -159,6 +164,7 @@ import {
   CurvePoint,
   SkeletalAnimationClip,
   SmearSettings,
+  LaplacianSmoothModifierConfig,
   SmoothModifierConfig,
   SnapSettings,
   AutoMergeSettings,
@@ -207,6 +213,16 @@ import { autoUnwrapMesh, hasValidUVs } from './engine/uvUnwrap';
 import { evaluateCustomPropertyDrivers } from './engine/driverEngine';
 import { bevelEdgesFromMesh, insetFacesFromMesh } from './engine/bevelInset';
 import { SequenceStepEdit } from './components/SequenceStepEdit';
+import { GestureFaceHit, GestureOverlay } from './components/GestureOverlay';
+import {
+  GestureMatch,
+  GestureStroke,
+  GestureTemplate,
+  SmartSnapResult,
+  createDefaultGestureTemplates,
+  loadGestureTemplates,
+  saveGestureTemplates,
+} from './engine/gestureEngine';
 import { AnimationPropertyProvider } from './components/AnimatableValue';
 import {
   applySlideSession,
@@ -1111,6 +1127,14 @@ export default function App() {
   const [slideSession, setSlideSession] = useState<SlideSession | null>(null);
   const slideSessionRef = useRef<SlideSession | null>(slideSession);
   useEffect(() => { slideSessionRef.current = slideSession; }, [slideSession]);
+  const [gestureModeActive, setGestureModeActive] = useState(false);
+  const [gestureSmartSnap, setGestureSmartSnap] = useState(true);
+  const [gestureTemplates, setGestureTemplates] = useState<GestureTemplate[]>(() =>
+    loadGestureTemplates()
+  );
+  useEffect(() => {
+    saveGestureTemplates(gestureTemplates);
+  }, [gestureTemplates]);
   const [extrudeCurveBounds, setExtrudeCurveBounds] = useState<CurveBoundsConfig>(() => ({
     ...DEFAULT_CURVE_BOUNDS_CONFIG,
   }));
@@ -1152,8 +1176,19 @@ export default function App() {
   const [openToolSettings, setOpenToolSettings] = useState<ToolSettingsTab | null>(null);
 
   const [bridgeSession, setBridgeSession] = useState<ActiveBridgeSession | null>(null);
+  const bridgeSessionRef = useRef<ActiveBridgeSession | null>(null);
+  useEffect(() => {
+    bridgeSessionRef.current = bridgeSession;
+  }, [bridgeSession]);
   const [loopCutPickMode, setLoopCutPickMode] = useState<boolean>(false);
   const [loopCutSession, setLoopCutSession] = useState<ActiveLoopCutSession | null>(null);
+  const loopCutSessionRef = useRef<ActiveLoopCutSession | null>(null);
+  useEffect(() => {
+    loopCutSessionRef.current = loopCutSession;
+  }, [loopCutSession]);
+  const commitActiveToolSessionsRef = useRef<
+    (options?: { exclude?: 'bevel' | 'slide' | 'pie' | 'bridge' | 'loopCut'; silent?: boolean }) => SceneObject[] | null
+  >(() => null);
   const [editMirrorPlane, setEditMirrorPlane] = useState<boolean>(false);
   const [editTransformPoint, setEditTransformPoint] = useState<boolean>(false);
   const [addonsState, setAddonsState] = useState<EditorAddonsState>(() => {
@@ -2093,18 +2128,7 @@ export default function App() {
 
   const handleChangeSelectionMode = useCallback(
     (mode: SelectionMode) => {
-      setBridgeSession(null);
-      setLoopCutSession(null);
-      if (pieSessionRef.current) {
-        const curPie = pieSessionRef.current;
-        setObjects((prev) =>
-          prev.map((o) =>
-            o.id === curPie.objectId ? { ...o, mesh: cloneMeshData(curPie.baseMesh) } : o
-          )
-        );
-        pieSessionRef.current = null;
-        setPieSession(null);
-      }
+      commitActiveToolSessionsRef.current();
       if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
       setOpenToolSettings(null);
@@ -2301,6 +2325,7 @@ export default function App() {
 
   const handleChangeTransformMode = useCallback(
     (mode: TransformMode, opts?: { keepCombo?: boolean }) => {
+      commitActiveToolSessionsRef.current();
       if (deleteBrushMode) restoreSelectionToolModeAfterDeleteBrush();
       setDeleteBrushMode(false);
       if (!opts?.keepCombo && (mode === 'select' || mode === 'extrude' || mode === 'smear' || mode === 'translate' || mode === 'rotate' || mode === 'scale')) {
@@ -3146,17 +3171,21 @@ export default function App() {
     setOpenToolSettings(null);
     if (bridgeSession) {
       pushHistory(objects);
+      bridgeSessionRef.current = null;
       setBridgeSession(null);
       showToast('Bridge Edge Loop diterapkan');
       return;
     }
+    const committedObjs = commitActiveToolSessionsRef.current({ exclude: 'bridge' });
+    const sourceObjs = committedObjs ?? objects;
+    const sourceActive = sourceObjs.find((o) => o.id === activeObject.id) ?? activeObject;
     if (selectionMode !== 'edge' && selectionMode !== 'face') {
       showToast('Pilih 2 edge loop atau 2 face terlebih dahulu');
       return;
     }
     const res = startBridgeSession(
-      activeObject.id,
-      activeObject.mesh,
+      sourceActive.id,
+      sourceActive.mesh,
       selectionMode,
       selectedEdges,
       selectedFaces
@@ -3176,8 +3205,8 @@ export default function App() {
     const finalMesh = 'error' in customRes ? res.mesh : customRes.mesh;
     const finalFaces =
       'error' in customRes ? res.createdFaceIds : customRes.createdFaceIds;
-    const next = objects.map((o) =>
-      o.id === activeObject.id ? { ...o, mesh: finalMesh } : o
+    const next = sourceObjs.map((o) =>
+      o.id === sourceActive.id ? { ...o, mesh: finalMesh } : o
     );
     pushHistory(next);
     if (selectionMode === 'face') {
@@ -3250,7 +3279,7 @@ export default function App() {
         showToast(res.error);
         return false;
       }
-      const next = objects.map((o) =>
+      const next = objectsRef.current.map((o) =>
         o.id === objectId ? { ...o, mesh: res.mesh } : o
       );
       pushHistory(next);
@@ -3266,15 +3295,17 @@ export default function App() {
 
   const handleStartLoopCut = useCallback(() => {
     if (!activeObject) return;
-    setBridgeSession(null);
+    const committedObjs = commitActiveToolSessionsRef.current({ exclude: 'loopCut' });
     setOpenToolSettings(null);
     setEditMirrorPlane(false);
     setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
 
     if (loopCutSession) {
-      pushHistory(objects);
+      pushHistory(objectsRef.current);
+      loopCutSessionRef.current = null;
       setLoopCutSession(null);
       setLoopCutPickMode(false);
+      showToast('Loop Cut diterapkan');
       return;
     }
 
@@ -3284,7 +3315,9 @@ export default function App() {
     }
 
     if (selectionMode === 'edge' && selectedEdges.length > 0) {
-      const ok = commitLoopCutOnEdge(activeObject.id, activeObject.mesh, selectedEdges[0]);
+      const freshActive =
+        (committedObjs ?? objectsRef.current).find((o) => o.id === activeObject.id) ?? activeObject;
+      const ok = commitLoopCutOnEdge(freshActive.id, freshActive.mesh, selectedEdges[0]);
       if (ok) return;
     }
 
@@ -3542,10 +3575,7 @@ export default function App() {
       showToast('Pilih vertex atau edge terlebih dahulu untuk Slide');
       return;
     }
-    restoreBevelSession();
-    setBevelGesturePhase('idle');
-    setBridgeSession(null);
-    setLoopCutSession(null);
+    commitActiveToolSessionsRef.current({ exclude: 'slide' });
     setLoopCutPickMode(false);
     setActiveDrawer(null);
     setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
@@ -3721,11 +3751,7 @@ export default function App() {
       showToast('Pilih face terlebih dahulu untuk Pie');
       return;
     }
-    handleCancelSlide();
-    restoreBevelSession();
-    setBevelGesturePhase('idle');
-    setBridgeSession(null);
-    setLoopCutSession(null);
+    commitActiveToolSessionsRef.current({ exclude: 'pie' });
     setLoopCutPickMode(false);
     setActiveDrawer(null);
     setEditMirrorPlane(false);
@@ -3917,23 +3943,403 @@ export default function App() {
     showToast(`Pie diterapkan (${Math.round(cur.angleDeg)}°)`);
   }, [objects, pushHistory, getPieCurveBoundsOpts, showToast]);
 
+  const handleCancelBevel = useCallback(() => {
+    restoreBevelSession();
+    setBevelGesturePhase('idle');
+    setOpenToolSettings((cur) => (cur === 'bevel' ? null : cur));
+  }, [restoreBevelSession]);
+
+  const handleApplySmoothTool = useCallback(
+    (options: SmoothToolOptions) => {
+      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject)) {
+        showToast('Pilih objek mesh terlebih dahulu untuk Smooth');
+        return;
+      }
+      const committedObjs = commitActiveToolSessionsRef.current({ silent: true });
+      const baseObjs = committedObjs ?? objectsRef.current;
+      const targetObj = baseObjs.find((o) => o.id === activeObject.id) ?? activeObject;
+      let targetVerts: Set<number> | undefined;
+      if (selectionMode === 'vertex' && selectedVerts.length > 0) {
+        targetVerts = new Set(selectedVerts);
+      } else if (selectionMode === 'edge' && selectedEdges.length > 0) {
+        const s = new Set<number>();
+        const edgeKeys = new Set(selectedEdges);
+        for (const f of targetObj.mesh.faces) {
+          const ids = f.vertIds;
+          for (let i = 0; i < ids.length; i++) {
+            const a = ids[i];
+            const b = ids[(i + 1) % ids.length];
+            if (edgeKeys.has(makeEdgeKey(a, b))) {
+              s.add(a);
+              s.add(b);
+            }
+          }
+        }
+        if (s.size > 0) targetVerts = s;
+      } else if (selectionMode === 'face' && selectedFaces.length > 0) {
+        const s = new Set<number>();
+        const faceSet = new Set(selectedFaces);
+        for (const f of targetObj.mesh.faces) {
+          if (faceSet.has(f.id)) {
+            for (const vid of f.vertIds) s.add(vid);
+          }
+        }
+        if (s.size > 0) targetVerts = s;
+      }
+      const nextMesh = applySmoothToolToMesh(targetObj.mesh, options, targetVerts);
+      const next = baseObjs.map((o) =>
+        o.id === targetObj.id ? { ...o, mesh: nextMesh } : o
+      );
+      pushHistory(next);
+      const modeLabel = options.mode === 'laplacian' ? 'Laplacian Smooth' : 'Relax Smooth';
+      showToast(
+        targetVerts
+          ? `${modeLabel} diterapkan pada ${targetVerts.size} vertex`
+          : `${modeLabel} diterapkan pada seluruh mesh`
+      );
+    },
+    [activeObject, selectionMode, selectedVerts, selectedEdges, selectedFaces, pushHistory, showToast]
+  );
+
+  // Commits all pending live-preview edit sessions immediately when switching tools or modes
+  const commitActiveToolSessions = useCallback(
+    (options?: {
+      exclude?: 'bevel' | 'slide' | 'pie' | 'bridge' | 'loopCut';
+      silent?: boolean;
+    }): SceneObject[] | null => {
+      const exclude = options?.exclude;
+      let nextObjects = objectsRef.current;
+      let changed = false;
+      const messages: string[] = [];
+
+      if (exclude !== 'bevel' && bevelSessionRef.current) {
+        const sess = bevelSessionRef.current;
+        const finalMesh = bevelEdgesFromMesh(
+          sess.baseMesh,
+          sess.edgeKeys,
+          bevelAmountRef.current,
+          bevelSegmentsRef.current
+        );
+        bevelSessionRef.current = null;
+        setBevelGesturePhase('idle');
+        nextObjects = nextObjects.map((o) =>
+          o.id === sess.objectId ? { ...o, mesh: finalMesh } : o
+        );
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+        changed = true;
+        messages.push('Bevel');
+      }
+
+      if (exclude !== 'slide' && slideSessionRef.current) {
+        const sess = slideSessionRef.current;
+        slideSessionRef.current = null;
+        setSlideSession(null);
+        if (Math.abs(sess.factor) > 0.001) {
+          const finalMesh = applySlideSession(sess);
+          nextObjects = nextObjects.map((o) =>
+            o.id === sess.objectId ? { ...o, mesh: finalMesh } : o
+          );
+          changed = true;
+          messages.push('Slide');
+        } else {
+          nextObjects = nextObjects.map((o) =>
+            o.id === sess.objectId ? { ...o, mesh: cloneMeshData(sess.baseMesh) } : o
+          );
+          setObjects(nextObjects);
+        }
+      }
+
+      if (exclude !== 'pie' && pieSessionRef.current) {
+        const sess = pieSessionRef.current;
+        pieSessionRef.current = null;
+        setPieSession(null);
+        if (Math.abs(sess.angleDeg) > 0.5) {
+          const res = buildPieExtrudeMesh(sess, getPieCurveBoundsOpts(sess));
+          nextObjects = nextObjects.map((o) =>
+            o.id === sess.objectId ? { ...o, mesh: res.mesh } : o
+          );
+          if (res.endCapFaceId !== null) {
+            setSelectedFaces([res.endCapFaceId]);
+          }
+          changed = true;
+          messages.push('Pie');
+        } else {
+          nextObjects = nextObjects.map((o) =>
+            o.id === sess.objectId ? { ...o, mesh: cloneMeshData(sess.baseMesh) } : o
+          );
+          setObjects(nextObjects);
+        }
+      }
+
+      if (exclude !== 'bridge' && bridgeSessionRef.current) {
+        bridgeSessionRef.current = null;
+        setBridgeSession(null);
+        changed = true;
+        messages.push('Bridge');
+      }
+
+      if (exclude !== 'loopCut' && loopCutSessionRef.current) {
+        loopCutSessionRef.current = null;
+        setLoopCutSession(null);
+        setLoopCutPickMode(false);
+        changed = true;
+        messages.push('Loop Cut');
+      }
+
+      if (changed) {
+        objectsRef.current = nextObjects;
+        pushHistory(nextObjects);
+        if (!options?.silent && messages.length > 0) {
+          showToast(`${messages.join(' & ')} dikonfirmasi`);
+        }
+        return nextObjects;
+      }
+      return null;
+    },
+    [pushHistory, getPieCurveBoundsOpts, showToast]
+  );
+
+  useEffect(() => {
+    commitActiveToolSessionsRef.current = commitActiveToolSessions;
+  }, [commitActiveToolSessions]);
+
+  const handleToggleGestureMode = useCallback(() => {
+    setGestureModeActive((prev) => {
+      const next = !prev;
+      if (next) {
+        commitActiveToolSessionsRef.current();
+        setOpenToolSettings(null);
+        setActiveDrawer(null);
+        setEditMirrorPlane(false);
+        setLoopCutPickMode(false);
+        setPaintSettings((ps) => (ps.enabled ? { ...ps, enabled: false } : ps));
+        showToast('Mode Gesture aktif · Gambar garis lalu tekan Confirm');
+      }
+      return next;
+    });
+  }, [showToast]);
+
+  const handleSaveGestureTemplate = useCallback((tpl: GestureTemplate) => {
+    setGestureTemplates((prev) => {
+      const idx = prev.findIndex((t) => t.id === tpl.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = tpl;
+        return copy;
+      }
+      return [...prev, tpl];
+    });
+    showToast(`Gesture "${tpl.name}" disimpan`);
+  }, [showToast]);
+
+  const handleToggleGestureTemplateEnabled = useCallback((id: string) => {
+    setGestureTemplates((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, enabled: !t.enabled } : t))
+    );
+  }, []);
+
+  const handleDeleteGestureTemplate = useCallback((id: string) => {
+    setGestureTemplates((prev) => prev.filter((t) => t.id !== id));
+    showToast('Gesture dihapus');
+  }, [showToast]);
+
+  const handleResetGestureTemplates = useCallback(() => {
+    setGestureTemplates(createDefaultGestureTemplates());
+    showToast('Template gesture dikembalikan ke default');
+  }, [showToast]);
+
+  const handleDeleteSelectedRef = useRef<() => void>(() => {});
+  const handleConfirmGesture = useCallback(
+    (payload: {
+      match: GestureMatch;
+      strokes: GestureStroke[];
+      hitFace: GestureFaceHit | null;
+      snapResult: SmartSnapResult | null;
+    }) => {
+      const { match, hitFace, snapResult } = payload;
+      const action = match.template.action;
+      const vp = viewportRef.current;
+      const allObjs = objectsRef.current;
+
+      if (action === 'extrude') {
+        let targetObj = hitFace
+          ? allObjs.find((o) => o.id === hitFace.objectId && !isCurveObject(o) && !isEmptyObject(o))
+          : undefined;
+        let faceIds: number[] = [];
+        let refPoint: [number, number, number] = [0, 0, 0];
+
+        if (targetObj && hitFace) {
+          const exists = targetObj.mesh.faces.some((f) => f.id === hitFace.faceId);
+          if (exists) {
+            faceIds = [hitFace.faceId];
+            refPoint = hitFace.worldPoint;
+          }
+        }
+
+        // Fallback to currently selected face(s) if Stroke 1 started slightly outside the mesh
+        if (faceIds.length === 0 && activeObject && !isEmptyObject(activeObject) && !isCurveObject(activeObject) && selectedFaces.length > 0) {
+          targetObj = activeObject;
+          faceIds = [...selectedFaces];
+          const f = targetObj.mesh.faces.find((face) => face.id === faceIds[0]);
+          if (f) {
+            let sx = 0;
+            let sy = 0;
+            let sz = 0;
+            let cnt = 0;
+            for (const vid of f.vertIds) {
+              const v = targetObj.mesh.vertices.find((vert) => vert.id === vid);
+              if (v) {
+                sx += v.pos[0];
+                sy += v.pos[1];
+                sz += v.pos[2];
+                cnt++;
+              }
+            }
+            if (cnt > 0) refPoint = [sx / cnt, sy / cnt, sz / cnt];
+          }
+        }
+
+        if (!targetObj || faceIds.length === 0) {
+          showToast('Mulai garis pertama di atas face yang valid untuk Extrude');
+          return;
+        }
+
+        const startRes = startExtrudeSession(
+          targetObj.id,
+          targetObj.mesh,
+          'face',
+          [],
+          [],
+          faceIds,
+          0
+        );
+        if (!startRes) {
+          showToast('Gagal memulai extrude pada face tersebut');
+          return;
+        }
+
+        const deltaVec = vp
+          ? vp.screenDeltaToWorldVector(
+              match.startPoint,
+              match.endPoint,
+              refPoint,
+              snapResult?.worldDir
+            )
+          : ([0, 0.5, 0] as [number, number, number]);
+
+        const dLen = Math.hypot(deltaVec[0], deltaVec[1], deltaVec[2]);
+        const finalDelta: [number, number, number] =
+          dLen < 0.02
+            ? hitFace
+              ? [hitFace.worldNormal[0] * 0.35, hitFace.worldNormal[1] * 0.35, hitFace.worldNormal[2] * 0.35]
+              : [0, 0.35, 0]
+            : deltaVec;
+
+        const extrudedSet = new Set(startRes.session.extrudedVertIds);
+        const nextMesh = startRes.mesh;
+        for (const v of nextMesh.vertices) {
+          if (extrudedSet.has(v.id)) {
+            const basePos = startRes.session.initialPositions[v.id] ?? v.pos;
+            v.pos = [
+              basePos[0] + finalDelta[0],
+              basePos[1] + finalDelta[1],
+              basePos[2] + finalDelta[2],
+            ];
+          }
+        }
+
+        const nextObjects = allObjs.map((o) =>
+          o.id === targetObj!.id ? { ...o, mesh: nextMesh } : o
+        );
+        setActiveObjectId(targetObj.id);
+        setSelectionMode('face');
+        setSelectedVerts(startRes.nextSelectedVerts);
+        setSelectedEdges(startRes.nextSelectedEdges);
+        setSelectedFaces(startRes.nextSelectedFaces);
+        pushHistory(nextObjects);
+        const distVal = Math.hypot(finalDelta[0], finalDelta[1], finalDelta[2]);
+        showToast(
+          `Extrude ${distVal.toFixed(2)}m${snapResult ? ` · Snap ${snapResult.label}` : ''}`
+        );
+        return;
+      }
+
+      // Keep Gesture Mode active so user can chain multiple operations seamlessly
+      switch (action) {
+        case 'loopCut':
+          handleStartLoopCut();
+          break;
+        case 'bevel':
+          handleOpenToolSettings('bevel');
+          break;
+        case 'inset':
+          handleInset();
+          break;
+        case 'subdivide':
+          handleSubdivide();
+          break;
+        case 'smooth':
+          handleApplySmoothTool({
+            mode: 'laplacian',
+            factor: 0.5,
+            iterations: 3,
+            preserveVolume: true,
+          });
+          break;
+        case 'delete':
+          handleDeleteSelectedRef.current();
+          break;
+        case 'bridge':
+          handleStartBridge();
+          break;
+        case 'translate':
+          handleChangeTransformMode('translate');
+          break;
+        case 'rotate':
+          handleChangeTransformMode('rotate');
+          break;
+        case 'scale':
+          handleChangeTransformMode('scale');
+          break;
+      }
+    },
+    [
+      activeObject,
+      selectedFaces,
+      pushHistory,
+      showToast,
+      handleStartLoopCut,
+      handleInset,
+      handleSubdivide,
+      handleApplySmoothTool,
+      handleStartBridge,
+      handleChangeTransformMode,
+    ]
+  );
+
   // Long-press tool settings handler
   const handleOpenToolSettings = useCallback(
     (tab: ToolSettingsTab | null) => {
       if (tab === null) {
-        restoreBevelSession();
-        setBevelGesturePhase('idle');
+        commitActiveToolSessions();
         setOpenToolSettings(null);
         return;
       }
 
       if (tab === 'bevel') {
+        if (openToolSettings === 'bevel' && bevelSessionRef.current) {
+          commitActiveToolSessions();
+          setOpenToolSettings(null);
+          return;
+        }
         if (!activeObject || selectionMode !== 'edge' || !selectedEdges.length) {
           setTransformMode('select');
           showToast('Pilih edge terlebih dahulu untuk Bevel');
           return;
         }
-        handleCancelSlide();
+        commitActiveToolSessions({ exclude: 'bevel' });
         if (!bevelSessionRef.current) {
           bevelSessionRef.current = {
             objectId: activeObject.id,
@@ -3946,14 +4352,11 @@ export default function App() {
         setBevelGesturePhase('width');
         applyBevelPreview(bevelAmountRef.current, 1);
       } else {
-        restoreBevelSession();
-        setBevelGesturePhase('idle');
-      }
-      if (tab !== 'slide' && slideSessionRef.current) {
-        handleCancelSlide();
-      }
-      if (tab !== 'pie' && pieSessionRef.current) {
-        handleCancelPie();
+        const excludeTab =
+          tab === 'slide' || tab === 'pie' || tab === 'bridge' || tab === 'loopCut'
+            ? tab
+            : undefined;
+        commitActiveToolSessions({ exclude: excludeTab });
       }
       setActiveDrawer(null);
       setEditMirrorPlane(false);
@@ -4129,6 +4532,11 @@ export default function App() {
         return;
       }
 
+      if (tab === 'gesture') {
+        setOpenToolSettings('gesture');
+        return;
+      }
+
       if (tab === 'subdivide') {
         setOpenToolSettings('subdivide');
       }
@@ -4143,11 +4551,10 @@ export default function App() {
       selectedVerts,
       selectedEdges,
       selectedFaces,
-      restoreBevelSession,
+      openToolSettings,
+      commitActiveToolSessions,
       applyBevelPreview,
       applyPiePreview,
-      handleCancelSlide,
-      handleCancelPie,
       showToast,
     ]
   );
@@ -4416,6 +4823,9 @@ export default function App() {
     deleteBrushMode,
     restoreSelectionToolModeAfterDeleteBrush,
   ]);
+  useEffect(() => {
+    handleDeleteSelectedRef.current = handleDeleteSelected;
+  }, [handleDeleteSelected]);
 
   // Primitives
   const handleAddPrimitive = useCallback(
@@ -4836,6 +5246,66 @@ export default function App() {
     showToast('Smooth Modifier diterapkan permanen');
   }, [activeObject, objects, pushHistory, showToast]);
 
+  // Laplacian Smooth Modifier
+  const handleUpdateLaplacianSmooth = useCallback(
+    (patch: Partial<LaplacianSmoothModifierConfig>) => {
+      if (!activeObject) return;
+      const curr = getLaplacianSmoothConfig(activeObject);
+      const next = objects.map((o) =>
+        o.id === activeObject.id
+          ? { ...o, laplacianSmooth: { ...curr, ...patch } }
+          : o
+      );
+      pushHistory(next);
+    },
+    [activeObject, objects, pushHistory]
+  );
+
+  const handleUpdateLaplacianSmoothLive = useCallback(
+    (patch: Partial<LaplacianSmoothModifierConfig>) => {
+      if (!activeObject) return;
+      setObjects((prev) =>
+        prev.map((o) => {
+          if (o.id !== activeObject.id) return o;
+          const curr = getLaplacianSmoothConfig(o);
+          return { ...o, laplacianSmooth: { ...curr, ...patch } };
+        })
+      );
+    },
+    [activeObject]
+  );
+
+  const handleApplyLaplacianSmooth = useCallback(() => {
+    if (!activeObject) return;
+    const subCfg = getSubdivideConfig(activeObject);
+    const smoothCfg = getSmoothModifierConfig(activeObject);
+    const lapCfg = getLaplacianSmoothConfig(activeObject);
+    if (!lapCfg.enabled) return;
+    let baseInput = subCfg.enabled
+      ? applySubdivideModifier(activeObject.mesh, subCfg)
+      : activeObject.mesh;
+    if (smoothCfg.enabled) {
+      baseInput = applySmoothModifier(baseInput, smoothCfg);
+    }
+    const baked = applyLaplacianSmoothModifier(baseInput, lapCfg);
+    const next = objects.map((o) =>
+      o.id === activeObject.id
+        ? {
+            ...o,
+            mesh: baked,
+            subdivide: subCfg.enabled ? { ...subCfg, enabled: false } : o.subdivide,
+            smoothMod: smoothCfg.enabled ? { ...smoothCfg, enabled: false } : o.smoothMod,
+            laplacianSmooth: { ...lapCfg, enabled: false },
+          }
+        : o
+    );
+    pushHistory(next);
+    setSelectedVerts([]);
+    setSelectedEdges([]);
+    setSelectedFaces([]);
+    showToast('Laplacian Smooth Modifier diterapkan permanen');
+  }, [activeObject, objects, pushHistory, showToast]);
+
   // Shrinkwrap Modifier
   const handleUpdateShrinkwrap = useCallback(
     (patch: Partial<ShrinkwrapModifierConfig>) => {
@@ -4950,6 +5420,7 @@ export default function App() {
             },
             subdivide: { ...getSubdivideConfig(o), enabled: false },
             smoothMod: { ...getSmoothModifierConfig(o), enabled: false },
+            laplacianSmooth: { ...getLaplacianSmoothConfig(o), enabled: false },
             shrinkwrap: { ...getShrinkwrapConfig(o), enabled: false },
             displace: { ...getDisplaceConfig(o), enabled: false },
             armature: o.armature ? { ...o.armature, enabled: false } : undefined,
@@ -8676,6 +9147,7 @@ export default function App() {
       (getGeometryNodesModifierConfig(activeObject).enabled ? 1 : 0) +
       (getSubdivideConfig(activeObject).enabled ? 1 : 0) +
       (getSmoothModifierConfig(activeObject).enabled ? 1 : 0) +
+      (getLaplacianSmoothConfig(activeObject).enabled ? 1 : 0) +
       (getShrinkwrapConfig(activeObject).enabled ? 1 : 0) +
       (getCurveModifierConfig(activeObject).enabled && getCurveModifierConfig(activeObject).curveObjectId ? 1 : 0) +
       (getArmatureModifierConfig(activeObject).enabled ? 1 : 0)
@@ -9124,10 +9596,23 @@ export default function App() {
         )}
 
         <SequenceStepEdit active={drawMode && drawModeType === 'sequence'} variant="viewport" step={drawSequenceStep} steps={2} title="Draw" instruction={drawSequenceStep === 1 ? "Seret untuk menentukan lebar dan panjang alas objek." : "Seret ke atas atau bawah untuk menentukan tinggi objek."} />
-        <SequenceStepEdit active={openToolSettings === 'bevel' && bevelGesturePhase !== 'idle'} variant="viewport" step={bevelGesturePhase === 'width' ? 1 : 2} steps={2} title="Bevel" instruction={bevelGesturePhase === 'width' ? 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.' : 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.'} />
+        <SequenceStepEdit active={openToolSettings === 'bevel'} variant="viewport" step={bevelGesturePhase === 'segments' ? 2 : 1} steps={2} title="Bevel" instruction={bevelGesturePhase === 'segments' ? 'Cubit atau renggangkan dua jari untuk mengatur jumlah segmen.' : 'Cubit atau renggangkan dua jari untuk mengatur lebar bevel.'} />
         <SequenceStepEdit active={Boolean(addonGuidedStep)} variant="viewport" step={addonGuidedStep?.step ?? 1} steps={addonGuidedStep?.steps ?? 2} title={addonGuidedStep?.title ?? ''} instruction={addonGuidedStep?.instruction ?? ''} />
 
-        {!drawMode && !paintSettings.enabled && !curveDrawMode && !curveEditMode && (
+        <GestureOverlay
+          active={gestureModeActive && openToolSettings !== 'gesture'}
+          templates={gestureTemplates}
+          smartSnapAxis={gestureSmartSnap}
+          onToggleSmartSnapAxis={() => setGestureSmartSnap((v) => !v)}
+          onExit={() => setGestureModeActive(false)}
+          onHitFaceAtPoint={(x, y) => viewportRef.current?.hitFaceAtScreenPoint(x, y) ?? null}
+          onProjectAxisCandidates={(pt, normal) =>
+            viewportRef.current?.projectAxisCandidates(pt, normal) ?? []
+          }
+          onConfirm={handleConfirmGesture}
+        />
+
+        {!drawMode && !paintSettings.enabled && !curveDrawMode && !curveEditMode && !gestureModeActive && (
           <ViewportSnapBar
             snapSettings={snapSettings}
             onChangeSnap={(patch) => setSnapSettings((prev) => ({ ...prev, ...patch }))}
@@ -9376,7 +9861,9 @@ export default function App() {
         onUpdateBevelSegments={handleUpdateBevelSegments}
         onUpdateInsetAmount={setInsetAmount}
         onBevel={handleBevel}
+        onCancelBevel={handleCancelBevel}
         onInset={handleInset}
+        onApplySmoothTool={handleApplySmoothTool}
         slideSession={slideSession}
         onStartSlide={handleStartSlide}
         onUpdateSlide={handleUpdateSlide}
@@ -10005,6 +10492,15 @@ export default function App() {
         onUpdateLoopCut={handleUpdateLoopCut}
         onCommitLoopCut={handleCommitLoopCut}
         onCancelLoopCut={handleCancelLoopCut}
+        gestureModeActive={gestureModeActive}
+        onToggleGestureMode={handleToggleGestureMode}
+        gestureTemplates={gestureTemplates}
+        gestureSmartSnap={gestureSmartSnap}
+        onToggleGestureSmartSnap={() => setGestureSmartSnap((v) => !v)}
+        onSaveGestureTemplate={handleSaveGestureTemplate}
+        onToggleGestureTemplateEnabled={handleToggleGestureTemplateEnabled}
+        onDeleteGestureTemplate={handleDeleteGestureTemplate}
+        onResetGestureTemplates={handleResetGestureTemplates}
       >
         {activeDrawer && (
           <DrawerPanels
@@ -10074,6 +10570,9 @@ export default function App() {
             onUpdateSmoothMod={handleUpdateSmoothMod}
             onUpdateSmoothModLive={handleUpdateSmoothModLive}
             onApplySmoothMod={handleApplySmoothMod}
+            onUpdateLaplacianSmooth={handleUpdateLaplacianSmooth}
+            onUpdateLaplacianSmoothLive={handleUpdateLaplacianSmoothLive}
+            onApplyLaplacianSmooth={handleApplyLaplacianSmooth}
             onUpdateShrinkwrap={handleUpdateShrinkwrap}
             onUpdateShrinkwrapLive={handleUpdateShrinkwrapLive}
             onApplyShrinkwrap={handleApplyShrinkwrap}

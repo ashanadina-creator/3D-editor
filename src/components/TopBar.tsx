@@ -316,17 +316,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button type="button" onClick={() => setSaveMenuOpen(open => !open)} title="Save project or export OBJ" aria-expanded={saveMenuOpen} className="min-h-[40px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors">
             <Save className="w-4 h-4" /><span>Save</span>
           </button>
-          <button
-            type="button"
-            onClick={onToggleFullscreen}
-            aria-label={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
-            aria-pressed={isFullscreen}
-            title={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
-            className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg bg-[#222630] border border-white/10 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 hover:bg-[#2a2f3b] active:bg-white/10"
-          >
-            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
-          </button>
           {saveMenuOpen && <>
             <button type="button" aria-label="Close save menu" className="fixed inset-0 z-40 cursor-default" onClick={() => setSaveMenuOpen(false)} />
             <div className="fixed right-2 top-[3.75rem] z-50 min-w-44 rounded-xl border border-white/10 bg-[#202530] p-1.5 shadow-2xl">
@@ -335,6 +324,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           </>}
         </div>
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          aria-label={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
+          aria-pressed={isFullscreen}
+          title={isFullscreen ? 'Keluar dari Full Screen' : 'Masuk Full Screen'}
+          className="sm:hidden min-h-[40px] min-w-[40px] rounded-lg bg-[#222630] border border-white/10 text-slate-200 flex items-center justify-center shrink-0 hover:bg-[#2a2f3b] active:bg-white/10 transition-colors"
+        >
+          {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+        </button>
       </div>
         </div>
       </div>

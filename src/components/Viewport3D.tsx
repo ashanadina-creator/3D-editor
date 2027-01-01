@@ -247,6 +247,28 @@ export interface Viewport3DHandle {
   resetAnimationPreview: () => void;
   getCameraState: () => { position: [number, number, number]; target: [number, number, number]; quaternion: [number, number, number, number]; projection: CameraProjection; zoom: number } | null;
   setCameraState: (state: { position: [number, number, number]; target: [number, number, number]; quaternion: [number, number, number, number]; projection: CameraProjection; zoom: number }) => void;
+  hitFaceAtScreenPoint: (clientX: number, clientY: number) => {
+    objectId: string;
+    faceId: number;
+    worldPoint: [number, number, number];
+    worldNormal: [number, number, number];
+  } | null;
+  projectAxisCandidates: (
+    worldPoint: [number, number, number],
+    worldNormal?: [number, number, number]
+  ) => Array<{
+    id: string;
+    label: string;
+    color: string;
+    worldDir: [number, number, number];
+    screenDir: [number, number];
+  }>;
+  screenDeltaToWorldVector: (
+    startClient: { x: number; y: number },
+    endClient: { x: number; y: number },
+    refWorldPoint: [number, number, number],
+    snappedWorldDir?: [number, number, number]
+  ) => [number, number, number];
 }
 
 interface Viewport3DProps {
@@ -1011,6 +1033,217 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const rt = runtimeRef.current;
         if (!rt) return;
         rt.resetLiveAnimationPreview();
+      },
+      hitFaceAtScreenPoint(clientX: number, clientY: number) {
+        const rt = runtimeRef.current;
+        if (!rt) return null;
+        const rect = rt.renderer.domElement.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return null;
+        const ndc = new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(ndc, rt.activeCamera);
+
+        const candidates: Array<{
+          objectId: string;
+          entry: { mesh: THREE.Mesh; triToFaceId: number[] };
+        }> = [];
+        const p = propsRef.current;
+        const objById = new Map(p.objects.map((o) => [o.id, o]));
+        const sourceMaps = [rt.baseHitMeshes, rt.activeHitMeshes];
+        const seenObj = new Set<string>();
+        for (const map of sourceMaps) {
+          // Check active object first for precision
+          const activeEntry = map.get(p.activeObjectId);
+          if (activeEntry && !seenObj.has(p.activeObjectId)) {
+            candidates.push({ objectId: p.activeObjectId, entry: activeEntry });
+            seenObj.add(p.activeObjectId);
+          }
+          map.forEach((entry, objId) => {
+            if (seenObj.has(objId)) return;
+            const obj = objById.get(objId);
+            if (!obj || obj.visible === false || isCurveObject(obj) || isEmptyObject(obj)) return;
+            candidates.push({ objectId: objId, entry });
+            seenObj.add(objId);
+          });
+        }
+
+        const meshes = candidates.map((c) => c.entry.mesh);
+        if (meshes.length === 0) return null;
+        const hits = raycaster.intersectObjects(meshes, false);
+        if (hits.length === 0) return null;
+        const hit = hits[0];
+        const matched = candidates.find((c) => c.entry.mesh === hit.object);
+        if (!matched) return null;
+        const faceId = matched.entry.triToFaceId[hit.faceIndex ?? -1];
+        if (faceId === undefined || faceId === null) return null;
+
+        const worldNormal = new THREE.Vector3(0, 1, 0);
+        if (hit.face) {
+          worldNormal.copy(hit.face.normal);
+          const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+          worldNormal.applyMatrix3(normalMat).normalize();
+          if (worldNormal.dot(raycaster.ray.direction) > 0) {
+            worldNormal.negate();
+          }
+        }
+
+        return {
+          objectId: matched.objectId,
+          faceId,
+          worldPoint: [hit.point.x, hit.point.y, hit.point.z] as [number, number, number],
+          worldNormal: [worldNormal.x, worldNormal.y, worldNormal.z] as [number, number, number],
+        };
+      },
+      projectAxisCandidates(
+        worldPoint: [number, number, number],
+        worldNormal?: [number, number, number]
+      ) {
+        const rt = runtimeRef.current;
+        if (!rt) return [];
+        const rect = rt.renderer.domElement.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return [];
+        const cam = rt.activeCamera;
+        cam.updateMatrixWorld();
+
+        const origin = new THREE.Vector3(worldPoint[0], worldPoint[1], worldPoint[2]);
+        const projectPt = (v: THREE.Vector3) => {
+          const p = v.clone().project(cam);
+          return {
+            x: (p.x * 0.5 + 0.5) * rect.width,
+            y: (-p.y * 0.5 + 0.5) * rect.height,
+          };
+        };
+
+        const p0 = projectPt(origin);
+        const defs: Array<{
+          id: string;
+          label: string;
+          color: string;
+          dir: [number, number, number];
+        }> = [
+          { id: '+X', label: '+X', color: '#ef4444', dir: [1, 0, 0] },
+          { id: '-X', label: '-X', color: '#f87171', dir: [-1, 0, 0] },
+          { id: '+Y', label: '+Y', color: '#22c55e', dir: [0, 1, 0] },
+          { id: '-Y', label: '-Y', color: '#4ade80', dir: [0, -1, 0] },
+          { id: '+Z', label: '+Z', color: '#3b82f6', dir: [0, 0, 1] },
+          { id: '-Z', label: '-Z', color: '#60a5fa', dir: [0, 0, -1] },
+        ];
+
+        if (worldNormal) {
+          const nl = Math.hypot(worldNormal[0], worldNormal[1], worldNormal[2]);
+          if (nl > 1e-4) {
+            const nx = worldNormal[0] / nl;
+            const ny = worldNormal[1] / nl;
+            const nz = worldNormal[2] / nl;
+            defs.unshift({
+              id: '+N',
+              label: 'Normal',
+              color: '#facc15',
+              dir: [nx, ny, nz],
+            });
+            defs.push({
+              id: '-N',
+              label: '-Normal',
+              color: '#eab308',
+              dir: [-nx, -ny, -nz],
+            });
+          }
+        }
+
+        const out: Array<{
+          id: string;
+          label: string;
+          color: string;
+          worldDir: [number, number, number];
+          screenDir: [number, number];
+        }> = [];
+        for (const d of defs) {
+          const p1 = projectPt(
+            new THREE.Vector3(
+              origin.x + d.dir[0] * 0.5,
+              origin.y + d.dir[1] * 0.5,
+              origin.z + d.dir[2] * 0.5
+            )
+          );
+          const dx = p1.x - p0.x;
+          const dy = p1.y - p0.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 1.5) continue;
+          out.push({
+            id: d.id,
+            label: d.label,
+            color: d.color,
+            worldDir: d.dir,
+            screenDir: [dx / len, dy / len],
+          });
+        }
+        return out;
+      },
+      screenDeltaToWorldVector(
+        startClient: { x: number; y: number },
+        endClient: { x: number; y: number },
+        refWorldPoint: [number, number, number],
+        snappedWorldDir?: [number, number, number]
+      ): [number, number, number] {
+        const rt = runtimeRef.current;
+        if (!rt) return [0, 0, 0];
+        const rect = rt.renderer.domElement.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return [0, 0, 0];
+        const cam = rt.activeCamera;
+        cam.updateMatrixWorld();
+
+        const origin = new THREE.Vector3(refWorldPoint[0], refWorldPoint[1], refWorldPoint[2]);
+
+        // If a Smart Snap world axis is active, solve the exact world distance along that axis
+        // matching the user's screen-space pixel projection so foreshortened axes stay natural.
+        if (snappedWorldDir) {
+          const dir = new THREE.Vector3(...snappedWorldDir);
+          if (dir.lengthSq() > 1e-6) {
+            dir.normalize();
+            const projectPt = (v: THREE.Vector3) => {
+              const p = v.clone().project(cam);
+              return {
+                x: (p.x * 0.5 + 0.5) * rect.width + rect.left,
+                y: (-p.y * 0.5 + 0.5) * rect.height + rect.top,
+              };
+            };
+            const p0 = projectPt(origin);
+            const p1 = projectPt(origin.clone().add(dir));
+            const sx = p1.x - p0.x;
+            const sy = p1.y - p0.y;
+            const pxPerUnit = Math.hypot(sx, sy);
+            if (pxPerUnit > 4) {
+              const ux = sx / pxPerUnit;
+              const uy = sy / pxPerUnit;
+              const dpx = (endClient.x - startClient.x) * ux + (endClient.y - startClient.y) * uy;
+              const worldLen = Math.max(0.02, Math.min(25, dpx / pxPerUnit));
+              return [dir.x * worldLen, dir.y * worldLen, dir.z * worldLen];
+            }
+          }
+        }
+
+        // General camera-facing plane unprojection for free-angle extrude gestures
+        const camDir = new THREE.Vector3();
+        cam.getWorldDirection(camDir);
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, origin);
+        const toNdc = (pt: { x: number; y: number }) =>
+          new THREE.Vector2(
+            ((pt.x - rect.left) / rect.width) * 2 - 1,
+            -((pt.y - rect.top) / rect.height) * 2 + 1
+          );
+        const rc = new THREE.Raycaster();
+        rc.setFromCamera(toNdc(startClient), cam);
+        const w0 = new THREE.Vector3();
+        const ok0 = rc.ray.intersectPlane(plane, w0);
+        rc.setFromCamera(toNdc(endClient), cam);
+        const w1 = new THREE.Vector3();
+        const ok1 = rc.ray.intersectPlane(plane, w1);
+        if (!ok0 || !ok1) return [0, 0, 0];
+        const delta = w1.sub(w0);
+        return [delta.x, delta.y, delta.z];
       },
     }));
 

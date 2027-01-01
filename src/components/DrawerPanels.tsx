@@ -22,6 +22,7 @@ import {
   getGeometryNodesModifierConfig,
   getShrinkwrapConfig,
   getDisplaceConfig,
+  getLaplacianSmoothConfig,
   getSmoothModifierConfig,
   getSubdivideConfig,
 } from '../engine/meshModifiers';
@@ -53,6 +54,7 @@ import {
   SelectionHighlightMode,
   ShrinkwrapModifierConfig,
   DisplaceModifierConfig,
+  LaplacianSmoothModifierConfig,
   SmoothModifierConfig,
   SubdivideModifierConfig,
   CurveData,
@@ -118,6 +120,9 @@ interface DrawerPanelsProps {
   onUpdateSmoothMod: (patch: Partial<SmoothModifierConfig>) => void;
   onUpdateSmoothModLive: (patch: Partial<SmoothModifierConfig>) => void;
   onApplySmoothMod: () => void;
+  onUpdateLaplacianSmooth: (patch: Partial<LaplacianSmoothModifierConfig>) => void;
+  onUpdateLaplacianSmoothLive: (patch: Partial<LaplacianSmoothModifierConfig>) => void;
+  onApplyLaplacianSmooth: () => void;
   onUpdateShrinkwrap: (patch: Partial<ShrinkwrapModifierConfig>) => void;
   onUpdateShrinkwrapLive: (patch: Partial<ShrinkwrapModifierConfig>) => void;
   onApplyShrinkwrap: () => void;
@@ -299,6 +304,9 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onUpdateSmoothMod,
   onUpdateSmoothModLive,
   onApplySmoothMod,
+  onUpdateLaplacianSmooth,
+  onUpdateLaplacianSmoothLive,
+  onApplyLaplacianSmooth,
   onUpdateShrinkwrap,
   onUpdateShrinkwrapLive,
   onApplyShrinkwrap,
@@ -439,6 +447,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     : 0;
   const subCfg = getSubdivideConfig(activeObject);
   const smoothCfg = getSmoothModifierConfig(activeObject);
+  const laplacianCfg = getLaplacianSmoothConfig(activeObject);
   const shrinkCfg = getShrinkwrapConfig(activeObject);
   const displaceCfg = getDisplaceConfig(activeObject);
   const curveModCfg = getCurveModifierConfig(activeObject);
@@ -453,6 +462,7 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
     (geoModCfg.enabled && hasGeoGraph ? 1 : 0) +
     (subCfg.enabled ? 1 : 0) +
     (smoothCfg.enabled ? 1 : 0) +
+    (laplacianCfg.enabled ? 1 : 0) +
     (shrinkCfg.enabled ? 1 : 0) +
     (displaceCfg.enabled ? 1 : 0) +
     (curveModCfg.enabled && curveModCfg.curveObjectId ? 1 : 0) +
@@ -1178,6 +1188,182 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
                         {smoothCfg.preserveVolume ? 'ON' : 'OFF'}
                       </span>
                     </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 4b. Laplacian Smooth Modifier */}
+              <div className="p-3 rounded-xl bg-[#222630] border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">
+                      Laplacian Smooth Modifier
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Menghaluskan permukaan secara halus dengan menjaga bentuk &amp; volume
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateLaplacianSmooth({ enabled: !laplacianCfg.enabled })}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        laplacianCfg.enabled
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-[#181c24] text-slate-300 border border-white/10'
+                      }`}
+                    >
+                      {laplacianCfg.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    {laplacianCfg.enabled && (
+                      <button
+                        type="button"
+                        onClick={onApplyLaplacianSmooth}
+                        className="min-h-[40px] px-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Apply</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {laplacianCfg.enabled && (
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+                      <label className="flex items-center gap-2 text-xs text-slate-200">
+                        <span className="w-24 shrink-0">Lambda Factor</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={5}
+                          step={0.05}
+                          value={laplacianCfg.lambdaFactor}
+                          onChange={(e) =>
+                            onUpdateLaplacianSmoothLive({
+                              lambdaFactor: parseFloat(e.target.value),
+                            })
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateLaplacianSmooth({
+                              lambdaFactor: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          onTouchEnd={(e) =>
+                            onUpdateLaplacianSmooth({
+                              lambdaFactor: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-10 text-right font-mono-num">
+                          {laplacianCfg.lambdaFactor.toFixed(2)}
+                        </span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-200">
+                        <span className="w-24 shrink-0">Lambda Border</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={5}
+                          step={0.05}
+                          value={laplacianCfg.lambdaBorder}
+                          onChange={(e) =>
+                            onUpdateLaplacianSmoothLive({
+                              lambdaBorder: parseFloat(e.target.value),
+                            })
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateLaplacianSmooth({
+                              lambdaBorder: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          onTouchEnd={(e) =>
+                            onUpdateLaplacianSmooth({
+                              lambdaBorder: parseFloat((e.target as HTMLInputElement).value),
+                            })
+                          }
+                          className="touch-slider flex-1"
+                        />
+                        <span className="w-10 text-right font-mono-num">
+                          {laplacianCfg.lambdaBorder.toFixed(2)}
+                        </span>
+                      </label>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-200">
+                      <span className="w-24 shrink-0">Iterasi</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={20}
+                        step={1}
+                        value={laplacianCfg.iterations}
+                        onChange={(e) =>
+                          onUpdateLaplacianSmoothLive({
+                            iterations: Math.round(parseFloat(e.target.value)),
+                          })
+                        }
+                        onPointerUp={(e) =>
+                          onUpdateLaplacianSmooth({
+                            iterations: Math.round(
+                              parseFloat((e.target as HTMLInputElement).value)
+                            ),
+                          })
+                        }
+                        onTouchEnd={(e) =>
+                          onUpdateLaplacianSmooth({
+                            iterations: Math.round(
+                              parseFloat((e.target as HTMLInputElement).value)
+                            ),
+                          })
+                        }
+                        className="touch-slider flex-1"
+                      />
+                      <span className="w-10 text-right font-mono-num">
+                        {Math.round(laplacianCfg.iterations)}x
+                      </span>
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateLaplacianSmooth({
+                            preserveVolume: !laplacianCfg.preserveVolume,
+                          })
+                        }
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+                          laplacianCfg.preserveVolume
+                            ? 'bg-[#252b38] border-amber-400/50 text-slate-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span>Jaga Volume</span>
+                        <span className="font-semibold">
+                          {laplacianCfg.preserveVolume ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateLaplacianSmooth({
+                            normalized: !laplacianCfg.normalized,
+                          })
+                        }
+                        className={`w-full min-h-[40px] px-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+                          laplacianCfg.normalized
+                            ? 'bg-[#252b38] border-amber-400/50 text-slate-100'
+                            : 'bg-[#181c24] border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <span>Normalized (Cotan)</span>
+                        <span className="font-semibold">
+                          {laplacianCfg.normalized ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
