@@ -225,6 +225,7 @@ import {
 } from './engine/gestureEngine';
 import { AnimationPropertyProvider } from './components/AnimatableValue';
 import { EDITOR_SCRIPTS } from './scripts';
+import { createZeliyaModelingApi } from './zeliya';
 import {
   applySlideSession,
   SlideSession,
@@ -4896,7 +4897,7 @@ export default function App() {
     }
 
     try {
-      script.run({
+      const scriptContext = {
         objects,
         pushHistory,
         setActiveObjectId,
@@ -4907,7 +4908,8 @@ export default function App() {
         setSelectedFaces,
         setActiveDrawer,
         showToast,
-      });
+      };
+      script.run({ ...scriptContext, zeliya: createZeliyaModelingApi(scriptContext) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Script "${script.name}" gagal:`, error);
