@@ -107,6 +107,7 @@ import { Tabs } from './Tabs';
 import { RadioGroup } from './RadioGroup';
 import { GestureEditorPanel } from './GestureEditorPanel';
 import { GestureTemplate } from '../engine/gestureEngine';
+import type { EditorScriptDefinition } from '../scripts/types';
 
 export type ToolSettingsTab = 'transform' | 'select' | 'smear' | 'extrude' | 'bridge' | 'loopCut' | 'subdivide' | 'bevel' | 'inset' | 'slide' | 'pie' | 'gesture' | 'vertex' | 'delete' | 'more';
 
@@ -206,7 +207,8 @@ interface BottomDockProps {
   onRemoveSelectedFacesFromGroup?: (groupId: string) => void;
   onSelectFaceGroupFaces?: (groupId: string) => void;
   onRunUvUnwrap?: () => void;
-  onRunCubeExtrudeScript?: () => void;
+  editorScripts: EditorScriptDefinition[];
+  onRunEditorScript: (scriptId: string) => void;
   objects: SceneObject[];
   collections: SceneCollection[];
   objectGroups?: ObjectGroup[];
@@ -429,7 +431,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onRemoveSelectedFacesFromGroup,
   onSelectFaceGroupFaces,
   onRunUvUnwrap,
-  onRunCubeExtrudeScript,
+  editorScripts,
+  onRunEditorScript,
   objects,
   collections,
   objectGroups,
@@ -3406,14 +3409,24 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </div>
               <button type="button" aria-label="Tutup panel script" onClick={() => setScriptPanelOpen(false)} className="min-w-8 min-h-8 rounded-md bg-white/5 text-slate-300">×</button>
             </div>
-            <div className="p-3">
-              <button
-                type="button"
-                onClick={onRunCubeExtrudeScript}
-                className="w-full sm:w-auto min-h-11 px-4 rounded-lg border border-sky-400/30 bg-sky-500/15 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/30"
-              >
-                make extruded cube on top
-              </button>
+            <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {editorScripts.length === 0 ? (
+                <div className="py-5 text-center text-xs text-slate-500">
+                  Belum ada script yang terdaftar.
+                </div>
+              ) : editorScripts.map((script) => (
+                <button
+                  key={script.id}
+                  type="button"
+                  onClick={() => onRunEditorScript(script.id)}
+                  className="w-full min-h-12 px-3 py-2 rounded-lg border border-sky-400/30 bg-sky-500/10 text-left hover:bg-sky-500/20 active:bg-sky-500/30"
+                >
+                  <span className="block text-sm font-semibold text-sky-200">{script.name}</span>
+                  {script.description && (
+                    <span className="block mt-0.5 text-[10px] leading-snug text-slate-400">{script.description}</span>
+                  )}
+                </button>
+              ))}
             </div>
           </section>
         )}
