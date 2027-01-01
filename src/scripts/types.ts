@@ -1,4 +1,5 @@
 import type { SceneObject, SelectionMode } from '../engine/types';
+import type { ZeliyaModelingApi } from '../zeliya';
 
 export interface EditorScriptContext {
   objects: SceneObject[];
@@ -11,6 +12,8 @@ export interface EditorScriptContext {
   setSelectedFaces: (ids: number[]) => void;
   setActiveDrawer: (drawer: null) => void;
   showToast: (message: string) => void;
+  /** High-level TypeScript modeling API. */
+  zeliya: ZeliyaModelingApi;
 }
 
 export interface EditorScriptDefinition {
