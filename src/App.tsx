@@ -224,6 +224,7 @@ import {
   saveGestureTemplates,
 } from './engine/gestureEngine';
 import { AnimationPropertyProvider } from './components/AnimatableValue';
+import { EDITOR_SCRIPTS } from './scripts';
 import {
   applySlideSession,
   SlideSession,
@@ -4885,68 +4886,45 @@ export default function App() {
     [addIntoActiveMesh, activeObject, drawModeType, objects, pushHistory, showToast]
   );
 
-  // Compiled-in example script: this is a normal TypeScript callback bundled by Vite.
-  // No source text is evaluated in the browser and all modeling uses the existing engine.
-  const handleRunCubeExtrudeScript = useCallback(() => {
-    const cubeMesh = createPrimitiveMesh('cube');
-    const extrude = startExtrudeSession(
-      'script-cube',
-      cubeMesh,
-      'face',
-      [],
-      [],
-      [3], // createCubeMesh face 3 is the top (+Y) face
-      0.9
-    );
-    if (!extrude) {
-      showToast('Script gagal: sisi atas kubus tidak dapat di-extrude.');
+  // Scripts are statically discovered from src/scripts/*.script.ts at build time.
+  // Each script is compiled into the app and receives only this explicit editor context.
+  const handleRunEditorScript = useCallback((scriptId: string) => {
+    const script = EDITOR_SCRIPTS.find((item) => item.id === scriptId);
+    if (!script) {
+      showToast(`Script tidak ditemukan: ${scriptId}`);
       return;
     }
-    const id = createUniqueId('script-cube');
-    const mesh = extrude.mesh;
-    const nextMesh = {
-      ...mesh,
-      vertices: mesh.vertices.map((vertex) => {
-        const init = extrude.session.initialPositions[vertex.id];
-        const normal = extrude.session.vertNormals[vertex.id];
-        if (!init || !normal) return vertex;
-        return {
-          ...vertex,
-          pos: [
-            init[0] + normal[0] * 0.9,
-            init[1] + normal[1] * 0.9,
-            init[2] + normal[2] * 0.9,
-          ] as Vec3,
-        };
-      }),
-    };
-    const newObject: SceneObject = {
-      id,
-      name: `Script Cube ${objects.length + 1}`,
-      mesh: nextMesh,
-      origin: computeMeshOrigin(nextMesh),
-      color: '#8badd8',
-      roughness: 0.45,
-      metalness: 0.1,
-      ...createDefaultMaterialGraph('#8badd8'),
-      mirror: createDefaultMirrorConfig(),
-      subdivide: createDefaultSubdivide(),
-      smoothMod: createDefaultSmoothModifier(),
-      shrinkwrap: createDefaultShrinkwrap(),
-      displace: createDefaultDisplace(),
-      smoothShading: false,
-      visible: true,
-    };
-    pushHistory([...objects, newObject]);
-    setActiveObjectId(id);
-    setSelectedObjectIds([id]);
-    setSelectionMode('face');
-    setSelectedVerts([]);
-    setSelectedEdges([]);
-    setSelectedFaces(extrude.nextSelectedFaces);
-    setActiveDrawer(null);
-    showToast('Script selesai: kubus dibuat dan sisi atas berhasil di-extrude.');
-  }, [objects, pushHistory, showToast]);
+
+    try {
+      script.run({
+        objects,
+        pushHistory,
+        setActiveObjectId,
+        setSelectedObjectIds,
+        setSelectionMode,
+        setSelectedVerts,
+        setSelectedEdges,
+        setSelectedFaces,
+        setActiveDrawer,
+        showToast,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Script "${script.name}" gagal:`, error);
+      showToast(`Script gagal: ${message}`);
+    }
+  }, [
+    objects,
+    pushHistory,
+    setActiveObjectId,
+    setSelectedObjectIds,
+    setSelectionMode,
+    setSelectedVerts,
+    setSelectedEdges,
+    setSelectedFaces,
+    setActiveDrawer,
+    showToast,
+  ]);
 
   const handleDrawObject = useCallback(
     (
@@ -10434,7 +10412,8 @@ export default function App() {
           showToast(`${target.faceIds.length} face dipilih dari "${target.name}"`);
         }}
         onRunUvUnwrap={handleAutoUnwrap}
-        onRunCubeExtrudeScript={handleRunCubeExtrudeScript}
+        editorScripts={EDITOR_SCRIPTS}
+        onRunEditorScript={handleRunEditorScript}
         objects={objects}
         collections={collections}
         objectGroups={objectGroups}
