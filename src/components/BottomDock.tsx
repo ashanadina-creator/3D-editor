@@ -206,6 +206,7 @@ interface BottomDockProps {
   onRemoveSelectedFacesFromGroup?: (groupId: string) => void;
   onSelectFaceGroupFaces?: (groupId: string) => void;
   onRunUvUnwrap?: () => void;
+  onRunCubeExtrudeScript?: () => void;
   objects: SceneObject[];
   collections: SceneCollection[];
   objectGroups?: ObjectGroup[];
@@ -428,6 +429,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onRemoveSelectedFacesFromGroup,
   onSelectFaceGroupFaces,
   onRunUvUnwrap,
+  onRunCubeExtrudeScript,
   objects,
   collections,
   objectGroups,
@@ -3533,6 +3535,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 </React.Fragment>
               );
             })}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={false}
+              onClick={onRunCubeExtrudeScript}
+              title="Jalankan contoh script: buat kubus lalu extrude sisi atas"
+              className="shrink-0 min-h-[40px] px-2.5 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap border rounded-b-lg bg-[#12161e] border-x-white/10 border-b-white/10 border-t-transparent text-sky-300 hover:bg-[#191f2a]"
+            >
+              <Terminal className="w-3.5 h-3.5 shrink-0" />
+              <span>Script</span>
+            </button>
             <button
               type="button"
               role="tab"
