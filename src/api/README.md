@@ -3,6 +3,11 @@
 This folder exposes a transport-neutral API that an MCP server can call to operate
 the **existing editor instance** without rendering or interacting with its UI.
 
+## Documentation
+
+- [API reference](./API.md): bridge contract, tool schemas, behavior, examples, and error handling.
+- [Agent skill](./skill.md): operating procedure and constraints for agents using the modeling API.
+
 ## Architecture
 
 - `createModelingApi(bridge)` creates a small facade over the host application's
