@@ -122,8 +122,7 @@ class ZeliyaObjectHandle implements ZeliyaObject {
         [px, py] = [px * cz - py * sz, px * sz + py * cz];
         return { ...vertex, pos: [px + origin[0], py + origin[1], pz + origin[2]] as Vec3 };
       });
-      const previous = object.rotation ?? [0, 0, 0];
-      return { ...object, mesh: { ...object.mesh, vertices }, rotation: [previous[0] + x, previous[1] + y, previous[2] + z] };
+      return { ...object, mesh: { ...object.mesh, vertices } };
     });
   }
 
@@ -141,8 +140,7 @@ class ZeliyaObjectHandle implements ZeliyaObject {
           origin[2] + (vertex.pos[2] - origin[2]) * factors[2],
         ] as Vec3,
       }));
-      const previous = object.scale ?? [1, 1, 1];
-      return { ...object, mesh: { ...object.mesh, vertices }, scale: [previous[0] * factors[0], previous[1] * factors[1], previous[2] * factors[2]] };
+      return { ...object, mesh: { ...object.mesh, vertices } };
     });
   }
 
@@ -201,7 +199,8 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
   const handles: ZeliyaObjectHandle[] = [];
 
   const api: ZeliyaModelingApi = {
-    model<T>(_name: string, build: (zeliya: ZeliyaModelingApi) => T): T {
+    model<T>(name: string, build: (zeliya: ZeliyaModelingApi) => T): T {
+      if (!name.trim()) throw new Error('A model name is required.');
       if (pending) throw new Error('Nested zeliya.model() transactions are not supported.');
       pending = [];
       handles.length = 0;
