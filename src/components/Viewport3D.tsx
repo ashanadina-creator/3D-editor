@@ -122,7 +122,7 @@ import {
   resolveCustomOrientationQuaternion,
 } from '../engine/transformOrientation';
 import { getDescendantObjectIds, isObjectEffectivelyVisible } from '../engine/sceneTree';
-import { isCurveObject, isEmptyObject } from '../engine/objectCore';
+import { isCurveObject, isCurveSkinObject, isEmptyObject, isInternalObject } from '../engine/objectCore';
 import {
   BezierPenTool,
   cubicBezier,
@@ -132,6 +132,12 @@ import {
   simplifyStrokePoints,
   worldToCurveLocal,
 } from '../engine/curveEngine';
+import {
+  CurveSkinPenTool,
+  getCurveSkinNodeDegree,
+  getCurveSkinNodeMap,
+  sampleCurveSkinSegment,
+} from '../engine/curveSkinEngine';
 import { CurvePoint, CurveProfileType } from '../engine/types';
 import {
   buildThreeClippingPlanes,
@@ -269,6 +275,29 @@ export interface Viewport3DHandle {
     refWorldPoint: [number, number, number],
     snappedWorldDir?: [number, number, number]
   ) => [number, number, number];
+  hitElementAtScreenPoint: (
+    clientX: number,
+    clientY: number,
+    target: 'vertex' | 'edge' | 'face'
+  ) => {
+    objectId: string;
+    target: 'vertex' | 'edge' | 'face';
+    vertIds?: number[];
+    edgeKeys?: string[];
+    faceIds?: number[];
+    worldPoint?: [number, number, number];
+    worldNormal?: [number, number, number];
+  } | null;
+  hitElementsAlongScreenLine: (
+    points: Array<{ x: number; y: number }>,
+    target: 'vertex' | 'edge' | 'face'
+  ) => {
+    objectId: string;
+    target: 'vertex' | 'edge' | 'face';
+    vertIds?: number[];
+    edgeKeys?: string[];
+    faceIds?: number[];
+  } | null;
 }
 
 interface Viewport3DProps {
@@ -400,6 +429,22 @@ interface Viewport3DProps {
   onAddCurvePoint?: (objectId: string, segmentIndex: number, t: number) => void;
   onDeleteCurvePoint?: (objectId: string, pointId: string) => void;
   onCommitCurvePointMove?: () => void;
+  curveSkinEditMode?: boolean;
+  curveSkinPenTool?: CurveSkinPenTool;
+  selectedCurveSkinNodeId?: string | null;
+  selectedCurveSkinSegmentId?: string | null;
+  curveSkinSurfaceSnap?: boolean;
+  curveSkinSurfaceOffset?: number;
+  onSelectCurveSkinNode?: (objectId: string, nodeId: string | null) => void;
+  onSelectCurveSkinSegment?: (objectId: string, segmentId: string | null) => void;
+  onCommitCurveSkinStroke?: (objectId: string, worldPoints: Array<{ pos: Vec3; normal?: Vec3 }>) => void;
+  onLiveMoveCurveSkinNode?: (objectId: string, nodeId: string, localPos: Vec3) => void;
+  onLiveMoveCurveSkinHandle?: (objectId: string, segId: string, which: 'outA' | 'inB', localPos: Vec3, breakTangent?: boolean) => void;
+  onCommitCurveSkinMove?: () => void;
+  onAddCurveSkinNode?: (objectId: string, segId: string, t: number) => void;
+  onDeleteCurveSkinNode?: (objectId: string, nodeId: string) => void;
+  onDeleteCurveSkinSegment?: (objectId: string, segId: string) => void;
+  onConvertCurveSkinNode?: (objectId: string, nodeId: string) => void;
   hideVolume?: HideVolumeConfig;
   extrudeCurveBounds?: CurveBoundsConfig;
   curveBoundPickActive?: boolean;
@@ -788,6 +833,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
       curveGroupsByObjId: Map<string, THREE.Group>;
       curvePointHits: { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[];
       curveHandleHits: { mesh: THREE.Mesh; objectId: string; pointId: string; which: 'in' | 'out' }[];
+      curveSkinNodeHits: { mesh: THREE.Mesh; objectId: string; nodeId: string }[];
+      curveSkinHandleHits: { mesh: THREE.Mesh; objectId: string; segId: string; which: 'outA' | 'inB' }[];
       curveScaledMarkers: { mesh: THREE.Mesh; parentGroup: THREE.Group; invScale: Vec3 }[];
       lastCurveMarkerKey: string;
       updateCurveMarkerSizes: (
@@ -1064,7 +1111,7 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           map.forEach((entry, objId) => {
             if (seenObj.has(objId)) return;
             const obj = objById.get(objId);
-            if (!obj || obj.visible === false || isCurveObject(obj) || isEmptyObject(obj)) return;
+            if (!obj || obj.visible === false || isCurveObject(obj) || isCurveSkinObject(obj) || isEmptyObject(obj)) return;
             candidates.push({ objectId: objId, entry });
             seenObj.add(objId);
           });
@@ -1244,6 +1291,343 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (!ok0 || !ok1) return [0, 0, 0];
         const delta = w1.sub(w0);
         return [delta.x, delta.y, delta.z];
+      },
+      hitElementAtScreenPoint(
+        clientX: number,
+        clientY: number,
+        target: 'vertex' | 'edge' | 'face'
+      ) {
+        const rt = runtimeRef.current;
+        if (!rt) return null;
+        const rect = rt.renderer.domElement.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return null;
+
+        if (target === 'face') {
+          const ndc = new THREE.Vector2(
+            ((clientX - rect.left) / rect.width) * 2 - 1,
+            -((clientY - rect.top) / rect.height) * 2 + 1
+          );
+          const rc = new THREE.Raycaster();
+          rc.setFromCamera(ndc, rt.activeCamera);
+          const p = propsRef.current;
+          const objById = new Map(p.objects.map((o) => [o.id, o]));
+          const candidates: Array<{ objectId: string; entry: { mesh: THREE.Mesh; triToFaceId: number[] } }> = [];
+          const seen = new Set<string>();
+          for (const map of [rt.baseHitMeshes, rt.activeHitMeshes]) {
+            const activeEntry = map.get(p.activeObjectId);
+            if (activeEntry && !seen.has(p.activeObjectId)) {
+              candidates.push({ objectId: p.activeObjectId, entry: activeEntry });
+              seen.add(p.activeObjectId);
+            }
+            map.forEach((entry, objId) => {
+              if (seen.has(objId)) return;
+              const obj = objById.get(objId);
+              if (!obj || obj.visible === false || isCurveObject(obj) || isCurveSkinObject(obj) || isEmptyObject(obj)) return;
+              candidates.push({ objectId: objId, entry });
+              seen.add(objId);
+            });
+          }
+          if (candidates.length === 0) return null;
+          const hits = rc.intersectObjects(candidates.map((c) => c.entry.mesh), false);
+          if (hits.length === 0) return null;
+          const hit = hits[0];
+          const matched = candidates.find((c) => c.entry.mesh === hit.object);
+          if (!matched) return null;
+          const faceId = matched.entry.triToFaceId[hit.faceIndex ?? -1];
+          if (faceId === undefined || faceId === null) return null;
+          const worldNormal = new THREE.Vector3(0, 1, 0);
+          if (hit.face) {
+            worldNormal.copy(hit.face.normal);
+            const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+            worldNormal.applyMatrix3(normalMat).normalize();
+            if (worldNormal.dot(rc.ray.direction) > 0) worldNormal.negate();
+          }
+          return {
+            objectId: matched.objectId,
+            target: 'face' as const,
+            faceIds: [faceId],
+            worldPoint: [hit.point.x, hit.point.y, hit.point.z] as [number, number, number],
+            worldNormal: [worldNormal.x, worldNormal.y, worldNormal.z] as [number, number, number],
+          };
+        }
+
+        const cam = rt.activeCamera;
+        cam.updateMatrixWorld();
+        const p = propsRef.current;
+        const proj = new THREE.Vector3();
+        const projectWorld = (pos: [number, number, number]) => {
+          proj.set(pos[0], pos[1], pos[2]).project(cam);
+          if (proj.z < -1 || proj.z > 1) return null;
+          return {
+            x: (proj.x * 0.5 + 0.5) * rect.width + rect.left,
+            y: (-proj.y * 0.5 + 0.5) * rect.height + rect.top,
+            z: proj.z,
+          };
+        };
+
+        const meshObjs = p.objects.filter(
+          (o) => o.visible !== false && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o) && o.mesh.vertices.length > 0
+        );
+        // Prioritize active object first
+        meshObjs.sort((a, b) => (a.id === p.activeObjectId ? -1 : b.id === p.activeObjectId ? 1 : 0));
+
+        if (target === 'vertex') {
+          let bestDist = 26;
+          let best: { objectId: string; vertId: number; z: number } | null = null;
+          for (const obj of meshObjs) {
+            for (const v of obj.mesh.vertices) {
+              const sp = projectWorld(v.pos);
+              if (!sp) continue;
+              const d = Math.hypot(sp.x - clientX, sp.y - clientY);
+              if (d < bestDist || (Math.abs(d - bestDist) < 2 && best && sp.z < best.z)) {
+                bestDist = d;
+                best = { objectId: obj.id, vertId: v.id, z: sp.z };
+              }
+            }
+            if (best && obj.id === p.activeObjectId && bestDist < 22) break;
+          }
+          if (!best) return null;
+          return {
+            objectId: best.objectId,
+            target: 'vertex' as const,
+            vertIds: [best.vertId],
+          };
+        }
+
+        // target === 'edge'
+        const pointToSegDist = (
+          px: number, py: number,
+          ax: number, ay: number,
+          bx: number, by: number
+        ) => {
+          const abx = bx - ax;
+          const aby = by - ay;
+          const lenSq = abx * abx + aby * aby;
+          if (lenSq < 1e-4) return Math.hypot(px - ax, py - ay);
+          const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+          return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+        };
+
+        let bestDist = 26;
+        let bestEdge: { objectId: string; edgeKey: string; z: number } | null = null;
+        for (const obj of meshObjs) {
+          const vMap = getVertMap(obj.mesh);
+          const edgeMap = getEdgeMap(obj.mesh);
+          edgeMap.forEach((info, ek) => {
+            const va = vMap.get(info.a);
+            const vb = vMap.get(info.b);
+            if (!va || !vb) return;
+            const sa = projectWorld(va.pos);
+            const sb = projectWorld(vb.pos);
+            if (!sa || !sb) return;
+            const d = pointToSegDist(clientX, clientY, sa.x, sa.y, sb.x, sb.y);
+            const mz = (sa.z + sb.z) * 0.5;
+            if (d < bestDist || (Math.abs(d - bestDist) < 2 && bestEdge && mz < bestEdge.z)) {
+              bestDist = d;
+              bestEdge = { objectId: obj.id, edgeKey: ek, z: mz };
+            }
+          });
+          if (bestEdge && obj.id === p.activeObjectId && bestDist < 22) break;
+        }
+        const pickedEdge = bestEdge as { objectId: string; edgeKey: string; z: number } | null;
+        if (!pickedEdge) return null;
+        return {
+          objectId: pickedEdge.objectId,
+          target: 'edge' as const,
+          edgeKeys: [pickedEdge.edgeKey],
+        };
+      },
+      hitElementsAlongScreenLine(
+        points: Array<{ x: number; y: number }>,
+        target: 'vertex' | 'edge' | 'face'
+      ) {
+        const rt = runtimeRef.current;
+        if (!rt || points.length < 2) return null;
+        const rect = rt.renderer.domElement.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return null;
+        const p = propsRef.current;
+
+        if (target === 'face') {
+          const rc = new THREE.Raycaster();
+          const objById = new Map(p.objects.map((o) => [o.id, o]));
+          const candidates: Array<{ objectId: string; entry: { mesh: THREE.Mesh; triToFaceId: number[] } }> = [];
+          const seen = new Set<string>();
+          for (const map of [rt.baseHitMeshes, rt.activeHitMeshes]) {
+            map.forEach((entry, objId) => {
+              if (seen.has(objId)) return;
+              const obj = objById.get(objId);
+              if (!obj || obj.visible === false || isCurveObject(obj) || isCurveSkinObject(obj) || isEmptyObject(obj)) return;
+              candidates.push({ objectId: objId, entry });
+              seen.add(objId);
+            });
+          }
+          if (candidates.length === 0) return null;
+          const meshes = candidates.map((c) => c.entry.mesh);
+          const hitFaces = new Set<number>();
+          let targetObjId: string | null = null;
+          const samples = 10;
+          for (let s = 0; s <= samples; s++) {
+            const idx = Math.min(points.length - 1, Math.round((s / samples) * (points.length - 1)));
+            const pt = points[idx];
+            const ndc = new THREE.Vector2(
+              ((pt.x - rect.left) / rect.width) * 2 - 1,
+              -((pt.y - rect.top) / rect.height) * 2 + 1
+            );
+            rc.setFromCamera(ndc, rt.activeCamera);
+            const hits = rc.intersectObjects(meshes, false);
+            if (hits.length === 0) continue;
+            const matched = candidates.find((c) => c.entry.mesh === hits[0].object);
+            if (!matched) continue;
+            if (!targetObjId) targetObjId = matched.objectId;
+            if (matched.objectId !== targetObjId) continue;
+            const fid = matched.entry.triToFaceId[hits[0].faceIndex ?? -1];
+            if (fid !== undefined && fid !== null) hitFaces.add(fid);
+          }
+          if (!targetObjId || hitFaces.size === 0) return null;
+          return {
+            objectId: targetObjId,
+            target: 'face' as const,
+            faceIds: Array.from(hitFaces),
+          };
+        }
+
+        const cam = rt.activeCamera;
+        cam.updateMatrixWorld();
+        const proj = new THREE.Vector3();
+        const projectWorld = (pos: [number, number, number]) => {
+          proj.set(pos[0], pos[1], pos[2]).project(cam);
+          if (proj.z < -1 || proj.z > 1) return null;
+          return {
+            x: (proj.x * 0.5 + 0.5) * rect.width + rect.left,
+            y: (-proj.y * 0.5 + 0.5) * rect.height + rect.top,
+            z: proj.z,
+          };
+        };
+
+        const meshObjs = p.objects.filter(
+          (o) => o.visible !== false && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o) && o.mesh.vertices.length > 0
+        );
+        meshObjs.sort((a, b) => (a.id === p.activeObjectId ? -1 : b.id === p.activeObjectId ? 1 : 0));
+
+        const segsIntersect = (
+          ax: number, ay: number, bx: number, by: number,
+          cx: number, cy: number, dx: number, dy: number
+        ) => {
+          const rx = bx - ax, ry = by - ay;
+          const sx = dx - cx, sy = dy - cy;
+          const denom = rx * sy - ry * sx;
+          if (Math.abs(denom) < 1e-6) return null;
+          const qpx = cx - ax, qpy = cy - ay;
+          const t = (qpx * sy - qpy * sx) / denom;
+          const u = (qpx * ry - qpy * rx) / denom;
+          if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+            return { x: ax + t * rx, y: ay + t * ry };
+          }
+          return null;
+        };
+
+        const pointToSegDist = (
+          px: number, py: number,
+          ax: number, ay: number,
+          bx: number, by: number
+        ) => {
+          const abx = bx - ax, aby = by - ay;
+          const lenSq = abx * abx + aby * aby;
+          if (lenSq < 1e-4) return Math.hypot(px - ax, py - ay);
+          const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+          return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+        };
+
+        if (target === 'vertex') {
+          for (const obj of meshObjs) {
+            const verts: number[] = [];
+            for (const v of obj.mesh.vertices) {
+              const sp = projectWorld(v.pos);
+              if (!sp) continue;
+              let minD = Infinity;
+              for (let i = 1; i < points.length; i++) {
+                minD = Math.min(
+                  minD,
+                  pointToSegDist(sp.x, sp.y, points[i - 1].x, points[i - 1].y, points[i].x, points[i].y)
+                );
+              }
+              if (minD <= 18) verts.push(v.id);
+            }
+            if (verts.length > 0) {
+              return { objectId: obj.id, target: 'vertex' as const, vertIds: verts };
+            }
+          }
+          return null;
+        }
+
+        // target === 'edge' (e.g. Loop Cut slicing cleanly across an edge!)
+        const midPt = points[Math.floor(points.length * 0.5)];
+        const crossed: Array<{ objectId: string; edgeKey: string; distToMid: number; z: number }> = [];
+        for (const obj of meshObjs) {
+          const vMap = getVertMap(obj.mesh);
+          const edgeMap = getEdgeMap(obj.mesh);
+          edgeMap.forEach((info, ek) => {
+            const va = vMap.get(info.a);
+            const vb = vMap.get(info.b);
+            if (!va || !vb) return;
+            const sa = projectWorld(va.pos);
+            const sb = projectWorld(vb.pos);
+            if (!sa || !sb) return;
+            for (let i = 1; i < points.length; i++) {
+              const ix = segsIntersect(
+                points[i - 1].x, points[i - 1].y, points[i].x, points[i].y,
+                sa.x, sa.y, sb.x, sb.y
+              );
+              if (ix) {
+                crossed.push({
+                  objectId: obj.id,
+                  edgeKey: ek,
+                  distToMid: Math.hypot(ix.x - midPt.x, ix.y - midPt.y),
+                  z: (sa.z + sb.z) * 0.5,
+                });
+                break;
+              }
+            }
+          });
+          if (crossed.length > 0) break;
+        }
+
+        if (crossed.length > 0) {
+          // Pick closest edge to camera / stroke midpoint
+          crossed.sort((a, b) => (Math.abs(a.z - b.z) > 0.025 ? a.z - b.z : a.distToMid - b.distToMid));
+          return {
+            objectId: crossed[0].objectId,
+            target: 'edge' as const,
+            edgeKeys: Array.from(new Set(crossed.map((c) => c.edgeKey))),
+          };
+        }
+
+        // Small tolerance fallback if user drew right next to an edge
+        let bestFallback: { objectId: string; edgeKey: string; d: number } | null = null;
+        for (const obj of meshObjs) {
+          const vMap = getVertMap(obj.mesh);
+          const edgeMap = getEdgeMap(obj.mesh);
+          edgeMap.forEach((info, ek) => {
+            const va = vMap.get(info.a);
+            const vb = vMap.get(info.b);
+            if (!va || !vb) return;
+            const sa = projectWorld(va.pos);
+            const sb = projectWorld(vb.pos);
+            if (!sa || !sb) return;
+            const d = pointToSegDist(midPt.x, midPt.y, sa.x, sa.y, sb.x, sb.y);
+            if (d < 16 && (!bestFallback || d < bestFallback.d)) {
+              bestFallback = { objectId: obj.id, edgeKey: ek, d };
+            }
+          });
+          if (bestFallback) break;
+        }
+        const pickedFallback = bestFallback as { objectId: string; edgeKey: string; d: number } | null;
+        if (!pickedFallback) return null;
+        return {
+          objectId: pickedFallback.objectId,
+          target: 'edge' as const,
+          edgeKeys: [pickedFallback.edgeKey],
+        };
       },
     }));
 
@@ -2909,7 +3293,11 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
           const isMagnetMulti = Boolean(p.cursorSelectionSettings?.magnetMultiSelect);
           const magnetHits = findMagnetTargets(vcPos.x, vcPos.y, radius, isMagnetMulti);
           if (p.selectionMode === 'object' || p.selectionMode === 'group') {
-            const primary = magnetHits[0];
+            if (p.curveSkinEditMode) return;
+            const primary = magnetHits.find((h) => {
+              const o = p.objects.find((cand) => cand.id === h.objectId);
+              return o && !isInternalObject(o);
+            });
             if (primary) {
               if (p.multiSelect || primary.objectId !== p.activeObjectId) {
                 p.onSelectObject(primary.objectId, p.multiSelect ? { multi: true } : undefined);
@@ -2940,7 +3328,13 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         const result = collectSelectionArea(vcPos.x, vcPos.y, radius);
 
         if (p.selectionMode === 'object' || p.selectionMode === 'group') {
-          const hitId = Array.from(result.objectIds).at(-1);
+          if (p.curveSkinEditMode) return;
+          const hitId = Array.from(result.objectIds)
+            .filter((oid) => {
+              const o = p.objects.find((cand) => cand.id === oid);
+              return o && !isInternalObject(o);
+            })
+            .at(-1);
           if (hitId) {
             if (p.multiSelect || hitId !== p.activeObjectId) {
               p.onSelectObject(hitId, p.multiSelect ? { multi: true } : undefined);
@@ -4971,6 +5365,8 @@ export const Viewport3D = React.forwardRef<Viewport3DHandle, Viewport3DProps>(
         curveGroupsByObjId: new Map<string, THREE.Group>(),
         curvePointHits: [] as { mesh: THREE.Mesh; objectId: string; pointId: string; pointIndex: number }[],
         curveHandleHits: [] as { mesh: THREE.Mesh; objectId: string; pointId: string; which: 'in' | 'out' }[],
+        curveSkinNodeHits: [] as { mesh: THREE.Mesh; objectId: string; nodeId: string }[],
+        curveSkinHandleHits: [] as { mesh: THREE.Mesh; objectId: string; segId: string; which: 'outA' | 'inB' }[],
         curveScaledMarkers: [] as { mesh: THREE.Mesh; parentGroup: THREE.Group; invScale: Vec3 }[],
         lastCurveMarkerKey: '',
         lockedMirrorOutlineMesh: null as THREE.Mesh | null,
@@ -7099,6 +7495,19 @@ latestObjScale: undefined,
         startY: number;
         didMove: boolean;
       } | null = null;
+      let curveSkinDrawPointerId: number | null = null;
+      let curveSkinDrawObjId: string | null = null;
+      let curveSkinDrag: {
+        pointerId: number;
+        objectId: string;
+        kind: 'node' | 'handle-outA' | 'handle-inB';
+        nodeId?: string;
+        segId?: string;
+        dragPlane: THREE.Plane;
+        startX: number;
+        startY: number;
+        didMove: boolean;
+      } | null = null;
       const clearCurveDrawPreview = () => {
         if (curveDrawPreviewLine) {
           scene.remove(curveDrawPreviewLine);
@@ -7145,7 +7554,7 @@ latestObjScale: undefined,
           const nonCurveMeshes: THREE.Object3D[] = [];
           for (const [objId, entry] of runtime.activeHitMeshes.entries()) {
             const obj = propsRef.current.objects.find((o) => o.id === objId);
-            if (!obj || isEmptyObject(obj) || isCurveObject(obj)) continue;
+            if (!obj || isEmptyObject(obj) || isCurveObject(obj) || isCurveSkinObject(obj)) continue;
             nonCurveMeshes.push(entry.mesh);
           }
           if (nonCurveMeshes.length > 0) {
@@ -7573,7 +7982,13 @@ latestObjScale: undefined,
         const p = propsRef.current;
         const result = collectSelectionArea(px, py, radius, bounds);
         if (p.selectionMode === 'object' || p.selectionMode === 'group') {
-          const objectId = Array.from(result.objectIds).at(-1);
+          if (p.curveSkinEditMode) return;
+          const objectId = Array.from(result.objectIds)
+            .filter((oid) => {
+              const o = p.objects.find((cand) => cand.id === oid);
+              return o && !isInternalObject(o);
+            })
+            .at(-1);
           if (objectId) p.onSelectObject(objectId, p.multiSelect ? { multi: true } : undefined);
           return;
         }
@@ -7632,6 +8047,190 @@ latestObjScale: undefined,
           multiTouchOccurred = activePointers > 1;
 
           const p = propsRef.current;
+          if (p.curveSkinEditMode && e.button === 0) {
+            const activeSkinObj = p.objects.find(
+              (o) => o.id === p.activeObjectId && isCurveSkinObject(o) && o.curveSkinData
+            );
+            if (activeSkinObj && activeSkinObj.curveSkinData) {
+              const skinTool: CurveSkinPenTool = p.curveSkinPenTool ?? 'select';
+              const snapSurface = p.curveSkinSurfaceSnap ?? false;
+              const snapOffset = p.curveSkinSurfaceOffset ?? 0.015;
+
+              if (skinTool === 'draw') {
+                const hit = raycastCurveSurface(e.clientX, e.clientY, snapSurface, snapOffset);
+                if (hit) {
+                  curveSkinDrawPointerId = e.pointerId;
+                  curveSkinDrawObjId = activeSkinObj.id;
+                  curveDrawRawPts = [hit];
+                  orbit.enabled = false;
+                  renderer.domElement.setPointerCapture(e.pointerId);
+                  updateCurveDrawPreview();
+                  requestRender();
+                  e.preventDefault();
+                  return;
+                }
+              }
+
+              const rect = renderer.domElement.getBoundingClientRect();
+              const px = e.clientX - rect.left;
+              const py = e.clientY - rect.top;
+              pointerNdc.x = (px / rect.width) * 2 - 1;
+              pointerNdc.y = -(py / rect.height) * 2 + 1;
+              raycaster.setFromCamera(pointerNdc, runtime.activeCamera);
+
+              const pickSkinSegment2D = (maxPx = 24): { segId: string; t: number } | null => {
+                const sd = activeSkinObj.curveSkinData!;
+                const projA = new THREE.Vector3();
+                const projB = new THREE.Vector3();
+                let bestDist = maxPx;
+                let bestSegId: string | null = null;
+                let bestT = 0.5;
+                for (const seg of sd.segments) {
+                  const samples = sampleCurveSkinSegment(sd, seg, 16);
+                  for (let i = 0; i < samples.length - 1; i++) {
+                    const wa = curveLocalToWorld(samples[i].pos, activeSkinObj);
+                    const wb = curveLocalToWorld(samples[i + 1].pos, activeSkinObj);
+                    projA.set(wa[0], wa[1], wa[2]).project(runtime.activeCamera);
+                    projB.set(wb[0], wb[1], wb[2]).project(runtime.activeCamera);
+                    if (projA.z < -1 || projA.z > 1 || projB.z < -1 || projB.z > 1) continue;
+                    const ax = (projA.x * 0.5 + 0.5) * rect.width;
+                    const ay = (-projA.y * 0.5 + 0.5) * rect.height;
+                    const bx = (projB.x * 0.5 + 0.5) * rect.width;
+                    const by = (-projB.y * 0.5 + 0.5) * rect.height;
+                    const dx = bx - ax;
+                    const dy = by - ay;
+                    const lenSq = dx * dx + dy * dy;
+                    const u = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+                    const d = Math.hypot(px - (ax + u * dx), py - (ay + u * dy));
+                    if (d < bestDist) {
+                      bestDist = d;
+                      bestSegId = seg.id;
+                      bestT = samples[i].t + (samples[i + 1].t - samples[i].t) * u;
+                    }
+                  }
+                }
+                return bestSegId ? { segId: bestSegId, t: bestT } : null;
+              };
+
+              if (skinTool === 'delete') {
+                if (runtime.curveSkinNodeHits.length > 0) {
+                  const nHit = raycaster.intersectObjects(
+                    runtime.curveSkinNodeHits.map((h) => h.mesh),
+                    false
+                  )[0];
+                  if (nHit) {
+                    const info = runtime.curveSkinNodeHits.find((h) => h.mesh === nHit.object);
+                    if (info) {
+                      p.onDeleteCurveSkinNode?.(info.objectId, info.nodeId);
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                }
+                const segHit = pickSkinSegment2D(24);
+                if (segHit) {
+                  p.onDeleteCurveSkinSegment?.(activeSkinObj.id, segHit.segId);
+                  e.preventDefault();
+                  return;
+                }
+              }
+
+              if (skinTool === 'add') {
+                const segHit = pickSkinSegment2D(28);
+                if (segHit) {
+                  p.onAddCurveSkinNode?.(activeSkinObj.id, segHit.segId, segHit.t);
+                  e.preventDefault();
+                  return;
+                }
+              }
+
+              if (skinTool === 'convert') {
+                if (runtime.curveSkinNodeHits.length > 0) {
+                  const nHit = raycaster.intersectObjects(
+                    runtime.curveSkinNodeHits.map((h) => h.mesh),
+                    false
+                  )[0];
+                  if (nHit) {
+                    const info = runtime.curveSkinNodeHits.find((h) => h.mesh === nHit.object);
+                    if (info) {
+                      p.onConvertCurveSkinNode?.(info.objectId, info.nodeId);
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                }
+              }
+
+              if (skinTool === 'select') {
+                // 1. Handles first
+                if (runtime.curveSkinHandleHits.length > 0) {
+                  const hHit = raycaster.intersectObjects(
+                    runtime.curveSkinHandleHits.map((h) => h.mesh),
+                    false
+                  )[0];
+                  if (hHit) {
+                    const info = runtime.curveSkinHandleHits.find((h) => h.mesh === hHit.object);
+                    if (info) {
+                      const worldPt = hHit.object.getWorldPosition(new THREE.Vector3());
+                      const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+                      curveSkinDrag = {
+                        pointerId: e.pointerId,
+                        objectId: info.objectId,
+                        kind: info.which === 'outA' ? 'handle-outA' : 'handle-inB',
+                        segId: info.segId,
+                        dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        didMove: false,
+                      };
+                      orbit.enabled = false;
+                      renderer.domElement.setPointerCapture(e.pointerId);
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                }
+
+                // 2. Nodes second
+                if (runtime.curveSkinNodeHits.length > 0) {
+                  const nHit = raycaster.intersectObjects(
+                    runtime.curveSkinNodeHits.map((h) => h.mesh),
+                    false
+                  )[0];
+                  if (nHit) {
+                    const info = runtime.curveSkinNodeHits.find((h) => h.mesh === nHit.object);
+                    if (info) {
+                      p.onSelectCurveSkinNode?.(info.objectId, info.nodeId);
+                      const worldPt = nHit.object.getWorldPosition(new THREE.Vector3());
+                      const camDir = runtime.activeCamera.getWorldDirection(new THREE.Vector3()).negate();
+                      curveSkinDrag = {
+                        pointerId: e.pointerId,
+                        objectId: info.objectId,
+                        kind: 'node',
+                        nodeId: info.nodeId,
+                        dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, worldPt),
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        didMove: false,
+                      };
+                      orbit.enabled = false;
+                      renderer.domElement.setPointerCapture(e.pointerId);
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                }
+
+                // 3. Segments (lines) third! Generous 24px touch target
+                const segHit = pickSkinSegment2D(24);
+                if (segHit) {
+                  p.onSelectCurveSkinSegment?.(activeSkinObj.id, segHit.segId);
+                  e.preventDefault();
+                  return;
+                }
+              }
+            }
+          }
           if (p.curveDrawMode && e.button === 0) {
             const settings = p.curveToolSettings ?? {
               surfaceSnap: true,
@@ -8138,6 +8737,55 @@ latestObjScale: undefined,
           brushSelectRingRef.current.style.opacity = '0';
         }
 
+        if (curveSkinDrawPointerId === e.pointerId) {
+          const snapSurface = p.curveSkinSurfaceSnap ?? false;
+          const snapOffset = p.curveSkinSurfaceOffset ?? 0.015;
+          const hit = raycastCurveSurface(e.clientX, e.clientY, snapSurface, snapOffset);
+          if (hit) {
+            const prev = curveDrawRawPts[curveDrawRawPts.length - 1];
+            const dist = prev
+              ? Math.hypot(hit.pos[0] - prev.pos[0], hit.pos[1] - prev.pos[1], hit.pos[2] - prev.pos[2])
+              : 1;
+            if (dist >= 0.025) {
+              curveDrawRawPts.push(hit);
+              updateCurveDrawPreview();
+              requestRender();
+            }
+          }
+          e.preventDefault();
+          return;
+        }
+        if (curveSkinDrag && curveSkinDrag.pointerId === e.pointerId) {
+          const movedDist = Math.hypot(
+            e.clientX - curveSkinDrag.startX,
+            e.clientY - curveSkinDrag.startY
+          );
+          if (movedDist > 3) curveSkinDrag.didMove = true;
+          const useSurfaceSnap = curveSkinDrag.kind === 'node' ? Boolean(p.curveSkinSurfaceSnap) : false;
+          const hit = raycastCurveSurface(
+            e.clientX,
+            e.clientY,
+            useSurfaceSnap,
+            p.curveSkinSurfaceOffset ?? 0.015,
+            curveSkinDrag.dragPlane
+          );
+          const skinObj = p.objects.find((o) => o.id === curveSkinDrag!.objectId);
+          if (hit && skinObj) {
+            const localPos = worldToCurveLocal(hit.pos, skinObj);
+            if (curveSkinDrag.kind === 'node' && curveSkinDrag.nodeId) {
+              p.onLiveMoveCurveSkinNode?.(curveSkinDrag.objectId, curveSkinDrag.nodeId, localPos);
+            } else if (curveSkinDrag.segId) {
+              p.onLiveMoveCurveSkinHandle?.(
+                curveSkinDrag.objectId,
+                curveSkinDrag.segId,
+                curveSkinDrag.kind === 'handle-outA' ? 'outA' : 'inB',
+                localPos
+              );
+            }
+          }
+          e.preventDefault();
+          return;
+        }
         if (curveDrawPointerId === e.pointerId) {
           const settings = p.curveToolSettings ?? {
             surfaceSnap: true,
@@ -8471,6 +9119,36 @@ latestObjScale: undefined,
           if (brushSelectRingRef.current) brushSelectRingRef.current.style.opacity = '0';
           return;
         }
+        if (curveSkinDrawPointerId === e.pointerId) {
+          const raw = curveDrawRawPts;
+          const targetObjId = curveSkinDrawObjId;
+          curveSkinDrawPointerId = null;
+          curveSkinDrawObjId = null;
+          curveDrawRawPts = [];
+          clearCurveDrawPreview();
+          orbit.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          if (targetObjId && raw.length >= 2) {
+            propsRef.current.onCommitCurveSkinStroke?.(targetObjId, raw);
+          }
+          requestRender();
+          return;
+        }
+        if (curveSkinDrag && curveSkinDrag.pointerId === e.pointerId) {
+          const finished = curveSkinDrag;
+          curveSkinDrag = null;
+          orbit.enabled = true;
+          if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+          if (finished.didMove) {
+            propsRef.current.onCommitCurveSkinMove?.();
+          }
+          requestRender();
+          return;
+        }
         if (curveDrawPointerId === e.pointerId) {
           const raw = curveDrawRawPts;
           curveDrawPointerId = null;
@@ -8748,10 +9426,16 @@ latestObjScale: undefined,
         }
 
         if (p.selectionMode === 'object' || p.selectionMode === 'group') {
+          // Never exit or switch out of curveSkin edit mode by clicking in the viewport.
+          if (p.curveSkinEditMode) {
+            return;
+          }
           raycaster.setFromCamera(pointerNdc, curCam);
           const targets: THREE.Object3D[] = [];
           const meshToId = new Map<THREE.Object3D, string>();
           for (const [id, entry] of runtime.activeHitMeshes.entries()) {
+            const obj = p.objects.find((o) => o.id === id);
+            if (!obj || isInternalObject(obj)) continue;
             targets.push(entry.mesh);
             meshToId.set(entry.mesh, id);
           }
@@ -9177,6 +9861,8 @@ latestObjScale: undefined,
       rt.curveGroupsByObjId.clear();
       rt.curvePointHits = [];
       rt.curveHandleHits = [];
+      rt.curveSkinNodeHits = [];
+      rt.curveSkinHandleHits = [];
       rt.curveScaledMarkers = [];
       rt.lastCurveMarkerKey = '';
       if (rt.lockedMirrorOutlineMesh) {
@@ -9404,6 +10090,183 @@ latestObjScale: undefined,
             baseScale: [...sc] as Vec3,
           });
           rt.activeHitMeshes.set(obj.id, { mesh: hitProxy, triToFaceId: [] });
+          continue;
+        }
+
+        if (isCurveSkinObject(obj) && obj.curveSkinData) {
+          const sd = obj.curveSkinData;
+          const cOrigin = getObjectOrigin(obj);
+          const cRot = getObjectRotation(obj);
+          const cScale = getObjectScale(obj);
+          const skinGroup = new THREE.Group();
+          skinGroup.position.set(cOrigin[0], cOrigin[1], cOrigin[2]);
+          skinGroup.rotation.set(cRot[0], cRot[1], cRot[2]);
+          skinGroup.scale.set(cScale[0], cScale[1], cScale[2]);
+
+          const nodeMap = getCurveSkinNodeMap(sd);
+          const showControls = Boolean(isActive && props.curveSkinEditMode);
+          const selNodeId = isActive ? props.selectedCurveSkinNodeId : null;
+          const selSegId = isActive ? props.selectedCurveSkinSegmentId : null;
+
+          // Render every Bezier branch segment
+          for (const seg of sd.segments) {
+            const samples = sampleCurveSkinSegment(sd, seg, sd.resolution);
+            if (samples.length < 2) continue;
+            const isSelSeg = seg.id === selSegId;
+            const pts3 = samples.map((s) => new THREE.Vector3(s.pos[0], s.pos[1], s.pos[2]));
+
+            const lineGeo = new THREE.BufferGeometry().setFromPoints(pts3);
+            const lineMat = new THREE.LineBasicMaterial({
+              color: isSelSeg ? 0xffffff : isActive ? 0xfbbf24 : 0x94a3b8,
+              transparent: true,
+              opacity: isSelSeg ? 1 : isActive ? 0.92 : 0.65,
+              depthTest: !isSelSeg && !showControls,
+            });
+            const segLine = new THREE.Line(lineGeo, lineMat);
+            segLine.renderOrder = isSelSeg ? 28 : 22;
+            skinGroup.add(segLine);
+
+            // Bold orange tubular highlight around selected stick line (unmistakable on mobile)
+            if (isSelSeg) {
+              const curve3 = new THREE.CatmullRomCurve3(pts3);
+              const hlGeo = new THREE.TubeGeometry(curve3, Math.max(8, Math.min(36, samples.length)), 0.02, 6, false);
+              const hlMat = new THREE.MeshBasicMaterial({
+                color: 0xf97316,
+                transparent: true,
+                opacity: 0.9,
+                depthTest: false,
+              });
+              const hlMesh = new THREE.Mesh(hlGeo, hlMat);
+              hlMesh.renderOrder = 26;
+              skinGroup.add(hlMesh);
+            }
+
+            // Small midpoint emerald dot when segment already has a skin mesh attached
+            if (seg.attachedObjectId) {
+              const mid = samples[Math.floor(samples.length / 2)].pos;
+              const badge = new THREE.Mesh(
+                new THREE.SphereGeometry(0.018, 8, 6),
+                new THREE.MeshBasicMaterial({ color: 0x34d399, depthTest: false })
+              );
+              badge.position.set(mid[0], mid[1], mid[2]);
+              badge.renderOrder = 27;
+              skinGroup.add(badge);
+            }
+          }
+
+          if (showControls) {
+            const ptGeo = new THREE.SphereGeometry(0.032, 10, 8);
+            const junctionGeo = new THREE.SphereGeometry(0.042, 12, 8);
+            const cornerGeo = new THREE.BoxGeometry(0.056, 0.056, 0.056);
+            const hitGeo = new THREE.SphereGeometry(0.095, 8, 6);
+            const handleKnobGeo = new THREE.SphereGeometry(0.023, 10, 8);
+            const handleHitGeo = new THREE.SphereGeometry(0.08, 8, 6);
+
+            const invScale: Vec3 = [
+              1 / Math.max(1e-4, Math.abs(cScale[0])),
+              1 / Math.max(1e-4, Math.abs(cScale[1])),
+              1 / Math.max(1e-4, Math.abs(cScale[2])),
+            ];
+            const registerMarker = (mesh: THREE.Mesh) => {
+              rt.curveScaledMarkers.push({
+                mesh,
+                parentGroup: skinGroup,
+                invScale,
+              });
+            };
+
+            // Render Bezier handles for selected node's incident segments or selected segment
+            for (const seg of sd.segments) {
+              const na = nodeMap.get(seg.a);
+              const nb = nodeMap.get(seg.b);
+              if (!na || !nb) continue;
+              const showOutA = seg.id === selSegId || seg.a === selNodeId;
+              const showInB = seg.id === selSegId || seg.b === selNodeId;
+
+              const drawHandle = (anchor: Vec3, handle: Vec3, which: 'outA' | 'inB', broken?: boolean) => {
+                const stemColor = broken ? 0xfb7185 : 0x38bdf8;
+                const knobColor = broken ? 0xfda4af : 0x7dd3fc;
+                const stemGeo = new THREE.BufferGeometry().setFromPoints([
+                  new THREE.Vector3(anchor[0], anchor[1], anchor[2]),
+                  new THREE.Vector3(handle[0], handle[1], handle[2]),
+                ]);
+                const stem = new THREE.Line(
+                  stemGeo,
+                  new THREE.LineBasicMaterial({ color: stemColor, transparent: true, opacity: 0.9, depthTest: false })
+                );
+                stem.renderOrder = 27;
+                skinGroup.add(stem);
+
+                const knob = new THREE.Mesh(
+                  handleKnobGeo,
+                  new THREE.MeshBasicMaterial({ color: knobColor, depthTest: false })
+                );
+                knob.position.set(handle[0], handle[1], handle[2]);
+                knob.renderOrder = 30;
+                skinGroup.add(knob);
+                registerMarker(knob);
+
+                const hHit = new THREE.Mesh(handleHitGeo, new THREE.MeshBasicMaterial({ visible: false }));
+                hHit.position.set(handle[0], handle[1], handle[2]);
+                skinGroup.add(hHit);
+                registerMarker(hHit);
+                rt.curveSkinHandleHits.push({ mesh: hHit, objectId: obj.id, segId: seg.id, which });
+              };
+
+              if (showOutA) drawHandle(na.pos, seg.handleOutA, 'outA', seg.brokenA);
+              if (showInB) drawHandle(nb.pos, seg.handleInB, 'inB', seg.brokenB);
+            }
+
+            // Render anchor & junction nodes
+            for (const node of sd.nodes) {
+              const deg = getCurveSkinNodeDegree(sd, node.id);
+              const isJunction = deg >= 3;
+              const isSel = node.id === selNodeId;
+              const color = isSel ? 0x38bdf8 : isJunction ? 0x10b981 : 0xfbbf24;
+              const geo = node.corner ? cornerGeo : isJunction ? junctionGeo : ptGeo;
+              const marker = new THREE.Mesh(
+                geo,
+                new THREE.MeshBasicMaterial({ color, depthTest: false })
+              );
+              marker.position.set(node.pos[0], node.pos[1], node.pos[2]);
+              marker.renderOrder = isSel ? 31 : 29;
+              skinGroup.add(marker);
+              registerMarker(marker);
+
+              const hitMesh = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));
+              hitMesh.position.set(node.pos[0], node.pos[1], node.pos[2]);
+              skinGroup.add(hitMesh);
+              registerMarker(hitMesh);
+              rt.curveSkinNodeHits.push({ mesh: hitMesh, objectId: obj.id, nodeId: node.id });
+            }
+          }
+
+          rt.objectsGroup.add(skinGroup);
+          rt.curveGroupsByObjId.set(obj.id, skinGroup);
+          if (rt.curveScaledMarkers.length > 0) {
+            rt.lastCurveMarkerKey = '';
+            rt.updateCurveMarkerSizes(rt.activeCamera);
+          }
+
+          // Invisible proxy hit meshes for object-mode selection
+          if (sd.segments.length > 0) {
+            const proxyGroup = new THREE.Group();
+            for (const seg of sd.segments) {
+              const samples = sampleCurveSkinSegment(sd, seg, 8);
+              if (samples.length < 2) continue;
+              const c3 = new THREE.CatmullRomCurve3(
+                samples.map((s) => new THREE.Vector3(s.pos[0], s.pos[1], s.pos[2]))
+              );
+              const proxyGeo = new THREE.TubeGeometry(c3, Math.min(20, Math.max(6, samples.length)), 0.08, 5, false);
+              const proxyMesh = new THREE.Mesh(proxyGeo, new THREE.MeshBasicMaterial({ visible: false }));
+              proxyGroup.add(proxyMesh);
+            }
+            skinGroup.add(proxyGroup);
+            const firstMesh = proxyGroup.children[0] as THREE.Mesh | undefined;
+            if (firstMesh) {
+              rt.activeHitMeshes.set(obj.id, { mesh: firstMesh, triToFaceId: [] });
+            }
+          }
           continue;
         }
 
@@ -10790,6 +11653,7 @@ latestObjScale: undefined,
         props.editTransformPoint &&
         activeObj &&
         activeObj.visible &&
+        !isInternalObject(activeObj) &&
         !props.paintSettings.enabled &&
         !props.navigationOnly
       ) {
@@ -10845,6 +11709,7 @@ latestObjScale: undefined,
         props.editMirrorPlane &&
         activeObj &&
         activeObj.visible &&
+        !isInternalObject(activeObj) &&
         activeObj.mirror.enabled &&
         !props.paintSettings.enabled &&
         !rt.dragState.dragging
@@ -10878,6 +11743,9 @@ latestObjScale: undefined,
           ((props.selectionMode === 'face' && props.selectedFaces.length > 0) ||
             (props.selectionMode === 'edge' && props.selectedEdges.length > 0));
 
+        const isActiveInternal = Boolean(activeObj && isInternalObject(activeObj));
+        const isGenericObjectTransform =
+          props.selectionMode === 'object' || props.selectionMode === 'group';
         const shouldAttachGizmo =
           props.selectionMode !== 'bone' &&
           !props.editMirrorPlane &&
@@ -10887,8 +11755,9 @@ latestObjScale: undefined,
           !rt.dragState.dragging &&
           activeObj &&
           activeObj.visible &&
+          !(isActiveInternal && isGenericObjectTransform) &&
           (isActiveEmpty
-            ? props.selectionMode === 'object' || props.selectionMode === 'group'
+            ? isGenericObjectTransform
             : affected.length > 0) &&
           (props.transformMode === 'extrude'
             ? canAttachExtrude
@@ -11235,6 +12104,10 @@ latestObjScale: undefined,
       props.rigSelection,
       props.curveEditMode,
       props.curveDrawMode,
+      props.curveSkinEditMode,
+      props.curveSkinPenTool,
+      props.selectedCurveSkinNodeId,
+      props.selectedCurveSkinSegmentId,
       props.hideVolume,
       props.pieSession,
     ]);

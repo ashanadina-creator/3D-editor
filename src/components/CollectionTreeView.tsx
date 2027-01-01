@@ -13,6 +13,7 @@ import {
   FolderPlus,
   GitBranch,
   Link2,
+  Lock,
   Puzzle,
   Trash2,
 } from 'lucide-react';
@@ -28,7 +29,7 @@ import {
   isObjectInCollection,
   wouldCreateCollectionCycle,
 } from '../engine/sceneTree';
-import { isCurveObject, isEmptyObject } from '../engine/objectCore';
+import { isCurveObject, isCurveSkinObject, isEmptyObject, isInternalObject } from '../engine/objectCore';
 import { getAddonLabel, isAddonEnabled } from '../addons/registry';
 import { EditorAddonsState } from '../addons/types';
 import { resolveObjectAddonId } from '../engine/geometryNodes';
@@ -45,7 +46,7 @@ interface CollectionTreeViewProps {
   rigSelection?: RigSelection;
   addonsState: EditorAddonsState;
   compact?: boolean;
-  onSelectObject: (id: string, options?: { multi?: boolean }) => void;
+  onSelectObject: (id: string, options?: { multi?: boolean; fromOutliner?: boolean }) => void;
   onSelectGroup?: (groupId: string) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
@@ -116,6 +117,7 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
   const [expandedObjControlsId, setExpandedObjControlsId] = useState<string | null>(null);
   const [expandedArmControlsId, setExpandedArmControlsId] = useState<string | null>(null);
   const [collapsedArmIds, setCollapsedArmIds] = useState<Set<string>>(() => new Set());
+  const [collapsedParentIds, setCollapsedParentIds] = useState<Set<string>>(() => new Set());
 
   const toggleArmCollapsed = (armId: string) => {
     setCollapsedArmIds((prev) => {
@@ -124,6 +126,26 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
       else next.add(armId);
       return next;
     });
+  };
+
+  const toggleParentCollapsed = (parentId: string) => {
+    setCollapsedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  };
+
+  const hasCollapsedAncestor = (obj: SceneObject): boolean => {
+    let cur = obj.parentId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      if (collapsedParentIds.has(cur)) return true;
+      seen.add(cur);
+      cur = objects.find((o) => o.id === cur)?.parentId;
+    }
+    return false;
   };
 
   const collectionById = useMemo(
@@ -168,6 +190,10 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
     hasChildren: boolean,
     isChildOfHidden = false
   ) => {
+    if (hasCollapsedAncestor(obj)) return null;
+    const isInternal = isInternalObject(obj);
+    const isCurveSkin = isCurveSkinObject(obj);
+    const isParentCollapsed = hasChildren && collapsedParentIds.has(obj.id);
     const selList = selectedObjectIds && selectedObjectIds.length > 0
       ? selectedObjectIds
       : activeObjectId
@@ -215,9 +241,27 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
           } ${rowSurfaceClass} ${isChildOfHidden ? 'opacity-60' : ''}`}
           style={{ marginLeft: indentPx }}
         >
+          {hasChildren && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleParentCollapsed(obj.id);
+              }}
+              aria-label={isParentCollapsed ? `Expand ${obj.name}` : `Collapse ${obj.name}`}
+              title={isParentCollapsed ? 'Tampilkan child' : 'Sembunyikan child'}
+              className="min-w-[22px] min-h-[26px] rounded flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-white/10 shrink-0"
+            >
+              {isParentCollapsed ? (
+                <ChevronRight className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
           <button
             type="button"
-            onClick={(e) => onSelectObject(obj.id, e.shiftKey ? { multi: true } : undefined)}
+            onClick={(e) => onSelectObject(obj.id, { multi: e.shiftKey, fromOutliner: true })}
             className="flex-1 text-left min-h-[30px] flex items-center gap-1.5 min-w-0"
           >
             {depth > 0 && (
@@ -235,6 +279,8 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                     : 'text-amber-300'
                 }`}
               />
+            ) : isCurveSkin ? (
+              <Spline className="w-3.5 h-3.5 shrink-0 text-amber-300" />
             ) : isCurveObject(obj) ? (
               <Spline className="w-3.5 h-3.5 shrink-0 text-sky-300" />
             ) : (
@@ -259,9 +305,23 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 {obj.ikLink ? 'IK Empty' : 'Empty'}
               </span>
             )}
+            {isCurveSkin && (
+              <span className="inline-flex items-center rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-amber-400/40 bg-amber-500/15 text-amber-200">
+                curveSkin
+              </span>
+            )}
             {isCurveObject(obj) && (
               <span className="inline-flex items-center rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-sky-400/35 bg-sky-500/15 text-sky-200">
                 Curve
+              </span>
+            )}
+            {isInternal && (
+              <span
+                title="Objek internal — dikelola oleh induknya (tidak bisa diedit/transform generik)"
+                className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 border border-slate-400/35 bg-slate-500/20 text-slate-200"
+              >
+                <Lock className="w-2.5 h-2.5" />
+                <span>Internal</span>
               </span>
             )}
             {isMultiActive && isSel && (
@@ -327,44 +387,48 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                setExpandedObjControlsId((prev) => (prev === obj.id ? null : obj.id))
-              }
-              title="Atur Parent & Collection"
-              aria-label={`Atur hierarki ${obj.name}`}
-              aria-expanded={showControls}
-              className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
-                showControls
-                  ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
-                  : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <GitBranch className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onToggleObjectMultiCollection(obj.id)}
-              aria-label={
-                isMarkedMulti
-                  ? `Matikan multi-collection untuk ${obj.name}`
-                  : `Mark ${obj.name} agar bisa dikoleksi ke banyak folder`
-              }
-              aria-pressed={isMarkedMulti}
-              title={
-                isMarkedMulti
-                  ? 'Opt-In aktif: objek bisa ditautkan ke banyak folder (checkbox)'
-                  : 'Mark Opt-In: izinkan objek ditautkan ke banyak folder (bukan duplikasi)'
-              }
-              className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
-                isMarkedMulti
-                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
-                  : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" />
-            </button>
+            {!isInternal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedObjControlsId((prev) => (prev === obj.id ? null : obj.id))
+                  }
+                  title="Atur Parent & Collection"
+                  aria-label={`Atur hierarki ${obj.name}`}
+                  aria-expanded={showControls}
+                  className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
+                    showControls
+                      ? 'bg-sky-500/20 border-sky-400/45 text-sky-200'
+                      : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleObjectMultiCollection(obj.id)}
+                  aria-label={
+                    isMarkedMulti
+                      ? `Matikan multi-collection untuk ${obj.name}`
+                      : `Mark ${obj.name} agar bisa dikoleksi ke banyak folder`
+                  }
+                  aria-pressed={isMarkedMulti}
+                  title={
+                    isMarkedMulti
+                      ? 'Opt-In aktif: objek bisa ditautkan ke banyak folder (checkbox)'
+                      : 'Mark Opt-In: izinkan objek ditautkan ke banyak folder (bukan duplikasi)'
+                  }
+                  className={`min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center border transition-colors ${
+                    isMarkedMulti
+                      ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                      : 'bg-[#181c24] border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => onUpdateObject(obj.id, { visible: !obj.visible })}
@@ -377,15 +441,17 @@ export const CollectionTreeView: React.FC<CollectionTreeViewProps> = ({
                 <EyeOff className="w-3.5 h-3.5 text-slate-500" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => onDeleteObject(obj.id)}
-              aria-label={`Hapus ${obj.name}`}
-              title={`Hapus ${obj.name}`}
-              className="min-w-[28px] min-h-[28px] rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 flex items-center justify-center"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            {!isInternal && (
+              <button
+                type="button"
+                onClick={() => onDeleteObject(obj.id)}
+                aria-label={`Hapus ${obj.name}`}
+                title={`Hapus ${obj.name}`}
+                className="min-w-[28px] min-h-[28px] rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 flex items-center justify-center"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 

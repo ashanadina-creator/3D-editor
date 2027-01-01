@@ -87,6 +87,7 @@ import {
 } from '../engine/loopTools';
 import { SmoothToolOptions } from '../engine/meshModifiers';
 import { BezierPenTool, CurveLoftOptions } from '../engine/curveEngine';
+import { CurveSkinPenTool } from '../engine/curveSkinEngine';
 import { HideVolumeMode } from '../engine/hideVolume';
 import {
   CurveBoundsConfig,
@@ -218,7 +219,7 @@ interface BottomDockProps {
   activeArmatureId?: string | null;
   rigSelection?: RigSelection;
   addonsState: EditorAddonsState;
-  onSelectObject: (id: string, options?: { multi?: boolean }) => void;
+  onSelectObject: (id: string, options?: { multi?: boolean; fromOutliner?: boolean }) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObjectById: (id: string) => void;
   onSelectArmature?: (id: string) => void;
@@ -314,6 +315,10 @@ interface BottomDockProps {
   onChangeBezierPenTool?: (tool: BezierPenTool) => void;
   onConvertActiveCurveToBezier?: () => void;
   onExitCurveEdit?: () => void;
+  onAddCurveSkin?: () => void;
+  curveSkinEditActive?: boolean;
+  curveSkinPenTool?: CurveSkinPenTool;
+  onChangeCurveSkinPenTool?: (tool: CurveSkinPenTool) => void;
   gestureModeActive?: boolean;
   onToggleGestureMode?: () => void;
   gestureTemplates?: GestureTemplate[];
@@ -521,6 +526,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onChangeBezierPenTool,
   onConvertActiveCurveToBezier,
   onExitCurveEdit,
+  onAddCurveSkin,
+  curveSkinEditActive = false,
+  curveSkinPenTool = 'select',
+  onChangeCurveSkinPenTool,
   gestureModeActive = false,
   onToggleGestureMode,
   gestureTemplates = [],
@@ -847,8 +856,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   };
 
   return (
-    <div className="relative w-full z-30 shrink-0 flex flex-col">
-      <div className="dock-panel-overlay absolute bottom-full left-0 right-0 z-30 min-h-0 max-h-[calc(100dvh-168px)] overflow-y-auto overscroll-y-contain touch-pan-y">
+    <div className="relative w-full shrink-0 flex flex-col">
+      <div
+        className={`dock-panel-overlay absolute bottom-full left-0 right-0 ${
+          activeDrawer ? 'z-[99996]' : 'z-[99980]'
+        } min-h-0 max-h-[calc(100dvh-168px)] overflow-y-auto overscroll-y-contain touch-pan-y`}
+      >
       {openToolSettings === 'select' && !activeDrawer && !paintEnabled && (
         <div className="w-full px-3 py-2.5 bg-[#1c212b] border-t border-sky-500/40">
           <div className="max-w-3xl mx-auto space-y-2">
@@ -2838,9 +2851,72 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       </div>
 
       {/* Primary Thumb-Friendly Tool Bar */}
-      <div className="w-full bg-[#161920] px-2 pb-0.5 pt-0.5 border-t border-white/10">
+      <div className="relative z-[99975] w-full bg-[#161920] px-2 pb-0.5 pt-0.5 border-t border-white/10">
         <div className="flex items-center gap-1.5 w-full min-w-0 py-2 px-1.5 overflow-x-auto overscroll-x-contain touch-pan-x no-scrollbar max-w-5xl mx-auto">
-          {curveEditActive ? (
+          {curveSkinEditActive ? (
+            <>
+              {(
+                [
+                  {
+                    id: 'select' as CurveSkinPenTool,
+                    label: 'Select',
+                    hint: 'Pilih titik, garis stick, atau geser handle Bezier',
+                    icon: <MousePointer className="w-4 h-4" />,
+                    activeCls: 'bg-sky-400 text-slate-950 font-semibold',
+                  },
+                  {
+                    id: 'draw' as CurveSkinPenTool,
+                    label: 'Draw',
+                    hint: 'Gambar cabang Bezier baru (auto-join di titik silang)',
+                    icon: <PenTool className="w-4 h-4" />,
+                    activeCls: 'bg-amber-400 text-slate-950 font-semibold',
+                  },
+                  {
+                    id: 'add' as CurveSkinPenTool,
+                    label: 'Add Point',
+                    hint: 'Ketuk garis stick untuk tambah titik kontrol',
+                    icon: <PlusCircle className="w-4 h-4" />,
+                    activeCls: 'bg-emerald-400 text-slate-950 font-semibold',
+                  },
+                  {
+                    id: 'delete' as CurveSkinPenTool,
+                    label: 'Delete',
+                    hint: 'Ketuk titik atau garis stick untuk hapus',
+                    icon: <MinusCircle className="w-4 h-4" />,
+                    activeCls: 'bg-rose-400 text-slate-950 font-semibold',
+                  },
+                  {
+                    id: 'convert' as CurveSkinPenTool,
+                    label: 'Convert',
+                    hint: 'Ketuk titik: sudut ↔ halus',
+                    icon: <Spline className="w-4 h-4" />,
+                    activeCls: 'bg-violet-400 text-slate-950 font-semibold',
+                  },
+                ]
+              ).map((tool) => {
+                const isActive = curveSkinPenTool === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    title={tool.hint}
+                    aria-pressed={isActive}
+                    onClick={() => onChangeCurveSkinPenTool?.(tool.id)}
+                    className={`select-none min-w-[58px] min-h-[48px] px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+                      isActive
+                        ? tool.activeCls
+                        : 'bg-[#222630] text-slate-200 hover:bg-[#2a2f3b]'
+                    }`}
+                  >
+                    {tool.icon}
+                    <span className="text-[10px] leading-tight whitespace-nowrap">
+                      {tool.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          ) : curveEditActive ? (
             <>
               {activeCurveType === 'bezier' ? (
                 (

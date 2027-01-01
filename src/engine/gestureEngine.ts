@@ -41,6 +41,8 @@ export interface GestureStrokeRule {
   timeMatters: boolean;
   /** Recorded reference draw duration in ms (used when timeMatters is true) */
   targetDurationMs?: number;
+  /** If true, this stroke's orientation is locked (0° deviation from reference line) */
+  orientationMatters: boolean;
   /** Explicit auto-selection mark for the line itself (e.g. Loop Cut = 'edge') */
   selectTarget: GestureSelectTarget;
   /** If true, matching is rejected/heavily penalized when line hits no valid target */
@@ -280,6 +282,30 @@ export function formatDurationBadge(ms?: number): string {
   return `${safe}ms`;
 }
 
+/** Signed angle in degrees (-180..180) from stroke start to end (0=right, 90=down, -90=up) */
+export function strokeAngleDeg(stroke: GestureStroke): number {
+  if (stroke.length < 2) return 0;
+  const first = stroke[0];
+  const last = stroke[stroke.length - 1];
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  if (Math.hypot(dx, dy) < 1e-4) return 0;
+  return Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
+}
+
+/** Shortest circular angle difference in degrees (0..180) */
+export function angleDiffDeg(aDeg: number, bDeg: number): number {
+  let diff = Math.abs(aDeg - bDeg) % 360;
+  if (diff > 180) diff = 360 - diff;
+  return diff;
+}
+
+export function formatAngleBadge(deg?: number): string {
+  const rounded = Math.round(deg ?? 0);
+  const norm = ((rounded + 180) % 360 + 360) % 360 - 180;
+  return `${norm}°`;
+}
+
 export function defaultStrokeRule(): GestureStrokeRule {
   return {
     shapeMatters: true,
@@ -287,6 +313,7 @@ export function defaultStrokeRule(): GestureStrokeRule {
     targetLengthPx: 110,
     timeMatters: false,
     targetDurationMs: 400,
+    orientationMatters: false,
     selectTarget: 'none',
     required: false,
   };
@@ -845,7 +872,9 @@ function matchGenericMultiStrokePreResampled(
     return 0.78;
   }
 
-  const rotInv = !template.orientationMatters;
+  const anyStrokeOrient =
+    template.orientationMatters || template.strokeRules.some((r) => r.orientationMatters);
+  const rotInv = !anyStrokeOrient;
   const normTpl = normalizeMultiStrokes(template.strokes, {
     rotationInvariant: rotInv,
   });
@@ -1118,6 +1147,22 @@ export function rankGestures(
     }
     score *= timeFactor;
 
+    // 3b. Per-Stroke Orientation Locked scoring (0° tilt deviation allowed from reference stroke!)
+    let orientationFactor = 1;
+    for (let i = 0; i < Math.min(strokes.length, tpl.strokeRules.length); i++) {
+      const rule = tpl.strokeRules[i];
+      if (!rule || !rule.orientationMatters) continue;
+      const refStroke = tpl.strokes[i];
+      if (!refStroke || refStroke.length < 2) continue;
+      const refDeg = strokeAngleDeg(refStroke);
+      const userDeg = strokeAngleDeg(strokes[i]);
+      const diff = angleDiffDeg(userDeg, refDeg);
+      // Zero target deviation: even moderate tilt from reference line is penalized sharply
+      const s = Math.max(0.15, 1 - diff / 45);
+      orientationFactor *= s;
+    }
+    score *= orientationFactor;
+
     // 4. Explicit Point Marks hit validation (auto-selection & precision filtering!)
     const pointHits: Array<{ mark: GesturePointMark; hit: GestureElementHit }> = [];
     let requiredMissed = false;
@@ -1280,6 +1325,7 @@ function makeTemplate(
       targetLengthPx: ov?.targetLengthPx ?? 110,
       timeMatters: ov?.timeMatters ?? timeMatters,
       targetDurationMs: ov?.targetDurationMs ?? 400,
+      orientationMatters: ov?.orientationMatters ?? orientationMatters,
       selectTarget: ov?.selectTarget ?? 'none',
       required: ov?.required ?? false,
     };
@@ -1542,6 +1588,8 @@ export function normalizeLoadedTemplate(raw: Partial<GestureTemplate>): GestureT
       targetLengthPx: existing?.targetLengthPx ?? fb?.targetLengthPx ?? 110,
       timeMatters: existing?.timeMatters ?? fb?.timeMatters ?? timeMatters,
       targetDurationMs: existing?.targetDurationMs ?? fb?.targetDurationMs ?? 400,
+      orientationMatters:
+        existing?.orientationMatters ?? fb?.orientationMatters ?? orientationMatters,
       selectTarget: existing?.selectTarget ?? fb?.selectTarget ?? 'none',
       required: existing?.required ?? fb?.required ?? false,
     };
@@ -1554,17 +1602,19 @@ export function normalizeLoadedTemplate(raw: Partial<GestureTemplate>): GestureT
       : builtInFallback?.pointMarks ?? []
   );
 
+  const anyOrientationMatters = strokeRules.some((r) => r.orientationMatters);
+
   return {
     id: raw.id ?? `custom-${Date.now()}`,
     name: raw.name ?? 'Gesture',
     action: raw.action ?? 'extrude',
     enabled: raw.enabled ?? true,
     builtIn: raw.builtIn ?? false,
-    rotationInvariant: !orientationMatters,
+    rotationInvariant: !anyOrientationMatters,
     shapeMatters,
     lengthMatters,
     timeMatters,
-    orientationMatters,
+    orientationMatters: anyOrientationMatters,
     description: raw.description ?? builtInFallback?.description ?? '',
     kind: raw.kind ?? builtInFallback?.kind,
     strokes,

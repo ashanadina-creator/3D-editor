@@ -60,6 +60,7 @@ import {
   CurveData,
   CurveDeformAxis,
   CurveModifierConfig,
+  CurveSkinLineMode,
   VertexDisplaySettings,
 } from '../engine/types';
 import { AnimationPanel } from './AnimationPanel';
@@ -95,6 +96,15 @@ interface DrawerPanelsProps {
   onAddBone?: () => void;
   onAddCurvePreset?: (preset: CurvePresetKind) => void;
   onStartDrawCurve?: () => void;
+  onAddCurveSkin?: () => void;
+  selectedCurveSkinSegmentId?: string | null;
+  onSelectCurveSkinSegment?: (objectId: string, segId: string | null) => void;
+  onUpdateCurveSkinNodeRadius?: (objectId: string, nodeId: string, radius: number) => void;
+  onChangeCurveSkinLineMode?: (objectId: string, segId: string, mode: CurveSkinLineMode) => void;
+  onChangeCurveSkinBridgeLoopCuts?: (objectId: string, segId: string, loopCuts: number) => void;
+  onToggleCurveSkinBendToCurve?: (childObjId: string, bendToCurve: boolean) => void;
+  onEditCurveSkinBoundMesh?: (childObjId: string) => void;
+  onFocusCurveSkinSegment?: (curveSkinId: string, segId: string) => void;
   curveEditMode?: boolean;
   onToggleCurveEditMode?: (enabled: boolean) => void;
   onUpdateCurveData?: (next: CurveData) => void;
@@ -147,7 +157,7 @@ interface DrawerPanelsProps {
   onResetTexture: (objectId: string) => void;
   onDownloadTexture: () => void;
   selectedObjectIds?: string[];
-  onSelectObject: (id: string, options?: { multi?: boolean }) => void;
+  onSelectObject: (id: string, options?: { multi?: boolean; fromOutliner?: boolean }) => void;
   onUpdateObject: (id: string, patch: Partial<SceneObject>) => void;
   onDeleteObject: (id: string) => void;
   onResetScene: () => void;
@@ -279,6 +289,15 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
   onAddBone,
   onAddCurvePreset,
   onStartDrawCurve,
+  onAddCurveSkin,
+  selectedCurveSkinSegmentId,
+  onSelectCurveSkinSegment,
+  onUpdateCurveSkinNodeRadius,
+  onChangeCurveSkinLineMode,
+  onChangeCurveSkinBridgeLoopCuts,
+  onToggleCurveSkinBendToCurve,
+  onEditCurveSkinBoundMesh,
+  onFocusCurveSkinSegment,
   curveEditMode,
   onToggleCurveEditMode,
   onUpdateCurveData,
@@ -484,6 +503,14 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
           onUpdateCurveData={onUpdateCurveData}
           onUpdateCurveDataLive={onUpdateCurveDataLive}
           onConvertCurveToMesh={onConvertCurveToMesh}
+          selectedCurveSkinSegmentId={selectedCurveSkinSegmentId}
+          onSelectCurveSkinSegment={onSelectCurveSkinSegment}
+          onUpdateCurveSkinNodeRadius={onUpdateCurveSkinNodeRadius}
+          onChangeCurveSkinLineMode={onChangeCurveSkinLineMode}
+          onChangeCurveSkinBridgeLoopCuts={onChangeCurveSkinBridgeLoopCuts}
+          onToggleCurveSkinBendToCurve={onToggleCurveSkinBendToCurve}
+          onEditCurveSkinBoundMesh={onEditCurveSkinBoundMesh}
+          onFocusCurveSkinSegment={onFocusCurveSkinSegment}
         />
       )}
       {activeTab === 'shapeKeys' && <ShapeKeysPanel object={activeObject} onUpdateObject={onUpdateObject} sceneAnimTime={sceneAnimTime} onKeyframeShapeKey={onKeyframeShapeKey} />}
@@ -613,10 +640,26 @@ export const DrawerPanels: React.FC<DrawerPanelsProps> = ({
               </div>
             </div>
           )}
-          {(onStartDrawCurve || onAddCurvePreset) && (
+          {(onStartDrawCurve || onAddCurvePreset || onAddCurveSkin) && (
             <div className="space-y-1.5 pt-1">
               <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Curve &amp; Spline</div>
               <div className="space-y-2">
+                {onAddCurveSkin && (
+                  <button
+                    type="button"
+                    onClick={onAddCurveSkin}
+                    className="w-full min-h-[48px] px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 flex items-center justify-between text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Spline className="w-4 h-4 text-amber-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-amber-100 truncate">curveSkin (Stick Draft)</div>
+                        <div className="text-[10px] text-amber-200/75 truncate">Jaringan curve bercabang + shelf primitif skin</div>
+                      </div>
+                    </div>
+                    <Plus className="w-4 h-4 text-amber-300 shrink-0" />
+                  </button>
+                )}
                 {onStartDrawCurve && (
                   <button
                     type="button"

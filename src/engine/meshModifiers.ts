@@ -5,6 +5,7 @@ import { cloneMeshData, makeEdgeKey } from './primitives';
 import { getCreaseEdgeWeights } from './edgeGroups';
 import { applyArmatureModifier, getArmatureModifierConfig } from './rigging';
 import { applyCurveModifier, getCurveModifierConfig } from './curveEngine';
+import { applyCurveSkinBendModifier } from './curveSkinEngine';
 import {
   ArmatureData,
   EdgeKey,
@@ -2034,6 +2035,14 @@ export function evaluateObjectModifiers(
     const curveObj = allObjects.find((o) => o.id === curveCfg.curveObjectId);
     if (curveObj && curveObj.objectType === 'curve' && curveObj.curveData && curveObj.curveData.points.length >= 2) {
       currentMesh = applyCurveModifier(currentMesh, curveObj, curveCfg, objOrigin);
+      hasCurve = true;
+    }
+  }
+
+  if (obj.curveSkinBinding?.bendToCurve && allObjects) {
+    const skinParent = allObjects.find((o) => o.id === obj.curveSkinBinding!.curveSkinId);
+    if (skinParent && skinParent.objectType === 'curveSkin' && skinParent.curveSkinData) {
+      currentMesh = applyCurveSkinBendModifier(currentMesh, skinParent, obj.curveSkinBinding);
       hasCurve = true;
     }
   }

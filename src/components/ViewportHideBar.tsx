@@ -51,7 +51,7 @@ export const ViewportHideBar: React.FC<ViewportHideBarProps> = ({
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute top-[46px] sm:top-3 left-1/2 -translate-x-1/2 z-[64] w-[calc(100%-16px)] max-w-[420px] rounded-xl border border-cyan-400/40 bg-[#0f141d]/[0.96] shadow-[0_12px_30px_rgba(0,0,0,0.62)] overflow-hidden"
+      className="pointer-events-auto absolute top-[46px] sm:top-3 left-1/2 -translate-x-1/2 z-[99980] w-[calc(100%-16px)] max-w-[420px] rounded-xl border border-cyan-400/40 bg-[#0f141d]/[0.96] shadow-[0_12px_30px_rgba(0,0,0,0.62)] overflow-hidden"
     >
       {/* Compact Header Row */}
       <div className="flex items-center gap-1 px-2 py-1.5 overflow-x-auto no-scrollbar">

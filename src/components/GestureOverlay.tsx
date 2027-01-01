@@ -3,14 +3,19 @@ import { Check, Compass, RotateCcw, X } from 'lucide-react';
 import {
   GESTURE_ACTION_META,
   GestureAxisCandidate,
+  GestureElementHit,
   GestureMatch,
   GesturePoint,
+  GestureSelectTarget,
   GestureStroke,
   GestureTemplate,
   SmartSnapResult,
+  computeStrokeCrossings,
   detectSmartSnapAxis,
+  formatDurationBadge,
   getGestureStrokeColor,
   rankGestures,
+  strokeDurationMs,
   strokeLength,
 } from '../engine/gestureEngine';
 
@@ -23,11 +28,22 @@ export interface GestureFaceHit {
 
 interface GestureOverlayProps {
   active: boolean;
+  /** When true (e.g. Navigation Only mode), touch passes straight through to viewport without clearing strokes */
+  suspended?: boolean;
   templates: GestureTemplate[];
   smartSnapAxis: boolean;
   onToggleSmartSnapAxis: () => void;
   onExit: () => void;
   onHitFaceAtPoint: (clientX: number, clientY: number) => GestureFaceHit | null;
+  onHitElementAtPoint: (
+    clientX: number,
+    clientY: number,
+    target: Exclude<GestureSelectTarget, 'none'>
+  ) => GestureElementHit | null;
+  onHitElementsAlongLine: (
+    clientPoints: GesturePoint[],
+    target: Exclude<GestureSelectTarget, 'none'>
+  ) => GestureElementHit | null;
   onProjectAxisCandidates: (
     worldPoint: [number, number, number],
     worldNormal?: [number, number, number]
@@ -44,11 +60,14 @@ const STROKE_WIDTH = 3.5;
 
 export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   active,
+  suspended = false,
   templates,
   smartSnapAxis,
   onToggleSmartSnapAxis,
   onExit,
   onHitFaceAtPoint,
+  onHitElementAtPoint,
+  onHitElementsAlongLine,
   onProjectAxisCandidates,
   onConfirm,
 }) => {
@@ -56,6 +75,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
+  const strokeStartTimeRef = useRef<number>(0);
   const currentStrokeRef = useRef<GestureStroke>([]);
   const strokesRef = useRef<GestureStroke[]>([]);
 
@@ -70,6 +90,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   const hitFaceRef = useRef<GestureFaceHit | null>(null);
   const axisCandidatesRef = useRef<GestureAxisCandidate[]>([]);
   const liveSnapRef = useRef<SmartSnapResult | null>(null);
+  const activeMatchRef = useRef<GestureMatch | null>(null);
 
   const resetStrokes = useCallback(() => {
     drawingRef.current = false;
@@ -79,6 +100,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     hitFaceRef.current = null;
     axisCandidatesRef.current = [];
     liveSnapRef.current = null;
+    activeMatchRef.current = null;
     setStrokes([]);
     setIsDrawing(false);
     setLastTouchUp(null);
@@ -89,15 +111,37 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!active) {
-      resetStrokes();
-    }
+    if (!active) resetStrokes();
   }, [active, resetStrokes]);
 
+  const toLocalPoint = (clientX: number, clientY: number): GesturePoint => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: clientX, y: clientY };
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  };
+
+  const toClientPoint = useCallback((local: GesturePoint): GesturePoint => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return local;
+    return { x: local.x + rect.left, y: local.y + rect.top };
+  }, []);
+
+  // Precision ranking with Shape/Length/Time/Orientation + explicit Point & Line hit checks!
   const rankedMatches = useMemo(() => {
     if (strokes.length === 0) return [];
-    return rankGestures(strokes, templates, 0.3, 5);
-  }, [strokes, templates]);
+    const durations = strokes.map((s) => strokeDurationMs(s));
+    return rankGestures(strokes, templates, 0.3, 5, {
+      strokeDurationsMs: durations,
+      hitPoint: (pt, target) => {
+        const cp = toClientPoint(pt);
+        return onHitElementAtPoint(cp.x, cp.y, target);
+      },
+      hitLine: (stroke, target) => {
+        const clientPts = stroke.map((p) => toClientPoint(p));
+        return onHitElementsAlongLine(clientPts, target);
+      },
+    });
+  }, [strokes, templates, toClientPoint, onHitElementAtPoint, onHitElementsAlongLine]);
 
   const activeMatch = useMemo(() => {
     if (rankedMatches.length === 0) return null;
@@ -109,12 +153,11 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   }, [rankedMatches, selectedTemplateId]);
 
   useEffect(() => {
-    if (strokes.length === 0) {
-      liveSnapRef.current = null;
-      setLiveSnap(null);
-      return;
-    }
-    if (!smartSnapAxis || axisCandidates.length === 0) {
+    activeMatchRef.current = activeMatch;
+  }, [activeMatch]);
+
+  useEffect(() => {
+    if (strokes.length === 0 || !smartSnapAxis || axisCandidates.length === 0) {
       liveSnapRef.current = null;
       setLiveSnap(null);
       return;
@@ -155,39 +198,22 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     const allStrokes = current.length > 0 ? [...committed, current] : committed;
     const snap = liveSnapRef.current;
     const face = hitFaceRef.current;
+    const m = activeMatchRef.current;
 
-    const renderPolyline = (pts: GestureStroke, color: string) => {
-      if (pts.length < 2) return;
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-
-      const trace = () => {
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x, pts[0].y);
-        if (pts.length === 2) {
-          ctx.lineTo(pts[1].x, pts[1].y);
-        } else {
-          for (let i = 1; i < pts.length - 1; i++) {
-            const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-            const my = (pts[i].y + pts[i + 1].y) * 0.5;
-            ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
-          }
-          const last = pts[pts.length - 1];
-          ctx.lineTo(last.x, last.y);
+    const tracePolyline = (pts: GestureStroke) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+          const my = (pts[i].y + pts[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
         }
-      };
-
-      trace();
-      ctx.strokeStyle = 'rgba(10, 12, 18, 0.72)';
-      ctx.lineWidth = STROKE_WIDTH + 3.5;
-      ctx.stroke();
-
-      trace();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = STROKE_WIDTH;
-      ctx.stroke();
-      ctx.restore();
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
     };
 
     // Smart Snap Axis dashed guide
@@ -202,7 +228,6 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
           x: origin.x - snap.screenDir[0] * 16,
           y: origin.y - snap.screenDir[1] * 16,
         };
-
         ctx.save();
         ctx.strokeStyle = snap.color;
         ctx.globalAlpha = 0.85;
@@ -241,39 +266,161 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
       }
     }
 
-    // Strokes with distinct per-stroke colors
+    // Render strokes with distinct per-stroke color & active match constraint cues
     allStrokes.forEach((stroke, idx) => {
+      if (stroke.length < 2) return;
       const color = getGestureStrokeColor(idx);
-      renderPolyline(stroke, color);
+      const rule = m?.template.strokeRules?.[idx];
+      const shapeNotMatter = m ? !m.template.shapeMatters || (rule && !rule.shapeMatters) : false;
+      const lengthMatters = Boolean(rule?.lengthMatters);
+      const timeMatters = Boolean(rule?.timeMatters);
+      const orientMatters = Boolean(rule?.orientationMatters);
 
-      if (stroke.length > 0) {
-        const start = stroke[0];
-        ctx.save();
-        if (idx === 0) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Dark halo
+      tracePolyline(stroke);
+      ctx.strokeStyle = 'rgba(10, 12, 18, 0.72)';
+      ctx.lineWidth = (lengthMatters ? 8 : STROKE_WIDTH) + 3.5;
+      ctx.stroke();
+
+      // Main stroke (dashed if shape does NOT matter)
+      tracePolyline(stroke);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lengthMatters ? 8 : STROKE_WIDTH;
+      if (shapeNotMatter) ctx.setLineDash([8, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Length Matters: dashed center indicator line inside wide stroke
+      if (lengthMatters) {
+        tracePolyline(stroke);
+        ctx.strokeStyle = '#0f131b';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Time Matters: duration note badge + connector line to marked stroke
+      if (timeMatters && stroke.length >= 2) {
+        const midIdx = Math.floor(stroke.length * 0.5);
+        const mid = stroke[midIdx];
+        const prev = stroke[Math.max(0, midIdx - 1)];
+        const dx = mid.x - prev.x;
+        const dy = mid.y - prev.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const bx = Math.max(36, Math.min(rect.width - 36, mid.x + nx * 36));
+        const by = Math.max(48, Math.min(rect.height - 20, mid.y + ny * 36));
+        const durText = formatDurationBadge(strokeDurationMs(stroke));
+
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(mid.x, mid.y);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
+        const bw = ctx.measureText(durText).width + 12;
+        const bh = 18;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx - bw * 0.5, by - bh * 0.5, bw, bh, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde68a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(durText, bx, by + 0.5);
+      }
+
+      // Orientation Locked (0° deviation from reference line): dotted violet axis line + end lock ticks
+      if (orientMatters && stroke.length >= 2) {
+        const a = stroke[0];
+        const b = stroke[stroke.length - 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len >= 6) {
+          const ux = dx / len;
+          const uy = dy / len;
+          const nx = -uy;
+          const ny = ux;
+          const x1 = a.x - ux * 14;
+          const y1 = a.y - uy * 14;
+          const x2 = b.x + ux * 14;
+          const y2 = b.y + uy * 14;
+          const tick = 6;
+
+          ctx.strokeStyle = '#c4b5fd';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([2, 5]);
           ctx.beginPath();
-          ctx.arc(start.x, start.y, face ? 8 : 6.5, 0, Math.PI * 2);
-          ctx.fillStyle = face ? 'rgba(52, 211, 153, 0.24)' : 'rgba(250, 204, 21, 0.2)';
-          ctx.fill();
-          ctx.lineWidth = 1.75;
-          ctx.strokeStyle = face ? '#34d399' : color;
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.strokeStyle = '#a78bfa';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x1 - nx * tick, y1 - ny * tick);
+          ctx.lineTo(x1 + nx * tick, y1 + ny * tick);
+          ctx.moveTo(x2 - nx * tick, y2 - ny * tick);
+          ctx.lineTo(x2 + nx * tick, y2 + ny * tick);
           ctx.stroke();
         }
-        ctx.beginPath();
-        ctx.arc(start.x, start.y, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.lineWidth = 1.2;
-        ctx.strokeStyle = '#0a0c12';
-        ctx.stroke();
-        ctx.restore();
       }
+
+      // Start dot
+      const start = stroke[0];
+      if (idx === 0) {
+        ctx.beginPath();
+        ctx.arc(start.x, start.y, face ? 8 : 6.5, 0, Math.PI * 2);
+        ctx.fillStyle = face ? 'rgba(52, 211, 153, 0.24)' : 'rgba(250, 204, 21, 0.2)';
+        ctx.fill();
+        ctx.lineWidth = 1.75;
+        ctx.strokeStyle = face ? '#34d399' : color;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(start.x, start.y, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#0a0c12';
+      ctx.stroke();
+      ctx.restore();
     });
+
+    // Auto-highlight crossing points between strokes!
+    const crossings = computeStrokeCrossings(allStrokes);
+    for (const c of crossings) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.rotate(Math.PI * 0.25);
+      ctx.fillStyle = 'rgba(251, 113, 133, 0.28)';
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 1.8;
+      ctx.fillRect(-6, -6, 12, 12);
+      ctx.strokeRect(-6, -6, 12, 12);
+      ctx.restore();
+    }
   }, []);
 
   useEffect(() => {
     if (!active) return;
     drawCanvas();
-  }, [active, strokes, liveSnap, hitFace, drawCanvas]);
+  }, [active, strokes, liveSnap, hitFace, activeMatch, drawCanvas]);
 
   useEffect(() => {
     if (!active) return;
@@ -282,25 +429,15 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, [active, drawCanvas]);
 
-  const toLocalPoint = (clientX: number, clientY: number): GesturePoint => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return { x: clientX, y: clientY };
-    return { x: clientX - rect.left, y: clientY - rect.top };
-  };
-
-  const toClientPoint = (local: GesturePoint): GesturePoint => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return local;
-    return { x: local.x + rect.left, y: local.y + rect.top };
-  };
-
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!active) return;
+    if (!active || suspended) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     e.stopPropagation();
 
+    strokeStartTimeRef.current = performance.now();
     const pt = toLocalPoint(e.clientX, e.clientY);
+    pt.t = 0;
     drawingRef.current = true;
     pointerIdRef.current = e.pointerId;
     currentStrokeRef.current = [pt];
@@ -309,7 +446,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // Ignore synthetic capture failures
+      // Ignore
     }
 
     if (strokesRef.current.length === 0) {
@@ -333,6 +470,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     e.stopPropagation();
 
     const pt = toLocalPoint(e.clientX, e.clientY);
+    pt.t = Math.max(0, Math.round(performance.now() - strokeStartTimeRef.current));
     const cur = currentStrokeRef.current;
     const prev = cur[cur.length - 1];
     if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 2.2) return;
@@ -365,6 +503,12 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
     }
 
     const finished = currentStrokeRef.current;
+    if (finished.length > 0) {
+      finished[finished.length - 1] = {
+        ...finished[finished.length - 1],
+        t: Math.max(0, Math.round(performance.now() - strokeStartTimeRef.current)),
+      };
+    }
     currentStrokeRef.current = [];
     drawingRef.current = false;
     pointerIdRef.current = null;
@@ -427,9 +571,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
         : null,
     };
 
-    // Clear strokes immediately so the canvas paints cleanly right away
     resetStrokes();
-    // Execute gesture operation smoothly on next frame while keeping Gesture Mode active
     window.requestAnimationFrame(() => {
       onConfirm(payload);
     });
@@ -437,7 +579,6 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
 
   if (!active) return null;
 
-  // Compact flush [Undo][✓] anchor right near touch-up point (zero margin, zero text)
   const rect = containerRef.current?.getBoundingClientRect();
   const cw = rect?.width ?? window.innerWidth;
   const ch = rect?.height ?? window.innerHeight;
@@ -460,10 +601,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
       desiredTop = lastTouchUp.y + 10;
     }
     const clampedTop = Math.max(48, Math.min(ch - pairH - 10, desiredTop));
-    return {
-      left: `${clampedLeft}px`,
-      top: `${clampedTop}px`,
-    };
+    return { left: `${clampedLeft}px`, top: `${clampedTop}px` };
   })();
 
   const nextColor = getGestureStrokeColor(strokes.length);
@@ -471,31 +609,35 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
   return (
     <div
       ref={containerRef}
-      className="absolute inset-0 z-30 select-none overflow-hidden"
-      style={{ touchAction: 'none' }}
+      className={`absolute inset-0 z-30 select-none overflow-hidden ${
+        suspended ? 'pointer-events-none opacity-65' : ''
+      }`}
+      style={{ touchAction: suspended ? 'auto' : 'none' }}
     >
-      {/* Subtle active rim */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 ring-2 ring-inset ring-amber-400/30"
-      />
+      {!suspended && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 ring-2 ring-inset ring-amber-400/30"
+        />
+      )}
 
-      {/* Drawing canvas */}
       <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
-      {/* Drawing surface */}
-      <div
-        role="application"
-        aria-label="Area gambar gesture tool"
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishStroke}
-        onPointerCancel={finishStroke}
-        className="absolute inset-0 cursor-crosshair"
-        style={{ touchAction: 'none' }}
-      />
+      {!suspended && (
+        <div
+          role="application"
+          aria-label="Area gambar gesture tool"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishStroke}
+          onPointerCancel={finishStroke}
+          className="absolute inset-0 cursor-crosshair"
+          style={{ touchAction: 'none' }}
+        />
+      )}
 
       {/* Minimal top controls */}
+      {!suspended && (
       <div className="pointer-events-none absolute top-2 left-2 right-2 z-40 flex items-center justify-between gap-1.5">
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#11151e]/85 px-2 py-1 backdrop-blur-sm">
           <span
@@ -540,10 +682,11 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
           </button>
         </div>
       </div>
+      )}
 
-      {/* Match list docked cleanly on the middle-left edge */}
-      {strokes.length > 0 && !isDrawing && (
-        <div className="pointer-events-auto absolute left-2 top-1/2 z-40 flex max-w-[132px] -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-white/15 bg-[#11151e]/88 shadow-lg backdrop-blur-sm">
+      {/* Middle-left compact match list */}
+      {!suspended && strokes.length > 0 && !isDrawing && (
+        <div className="pointer-events-auto absolute left-2 top-1/2 z-40 flex max-w-[140px] -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-white/15 bg-[#11151e]/88 shadow-lg backdrop-blur-sm">
           {rankedMatches.length > 0 ? (
             rankedMatches.map((m, idx) => {
               const meta = GESTURE_ACTION_META[m.template.action];
@@ -586,7 +729,7 @@ export const GestureOverlay: React.FC<GestureOverlayProps> = ({
       )}
 
       {/* Ultra-compact flush [Undo][✓] button pair near touch-up (zero margin, no text) */}
-      {strokes.length > 0 && !isDrawing && (
+      {!suspended && strokes.length > 0 && !isDrawing && (
         <div
           style={pairStyle}
           className="absolute z-40 inline-flex items-center gap-0 p-0 m-0 overflow-hidden rounded-md border border-white/25 bg-[#151923]/95 shadow-lg"

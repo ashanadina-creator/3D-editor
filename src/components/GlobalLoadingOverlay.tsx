@@ -91,7 +91,7 @@ export const GlobalLoadingOverlay: React.FC<GlobalLoadingOverlayProps> = ({ stat
 
   return (
     <div
-      className="fixed inset-0 z-[9999] bg-black/55 touch-none select-none cursor-wait pointer-events-auto flex flex-col items-center justify-center"
+      className="fixed inset-0 z-[99999] bg-black/55 touch-none select-none cursor-wait pointer-events-auto flex flex-col items-center justify-center"
       role="status"
       aria-live="polite"
       aria-busy="true"

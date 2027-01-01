@@ -264,10 +264,15 @@ import {
   createDefaultMirrorConfig,
   createEmptyObject,
   createCurveObject,
+  createCurveSkinObject,
+  createSceneObject,
   createUniqueId,
   ensureIKControllerEmpties,
   isEmptyObject,
   isCurveObject,
+  isCurveSkinObject,
+  isInternalCurveSkinChild,
+  isInternalObject,
   translateMesh,
 } from './engine/objectCore';
 import {
@@ -290,7 +295,28 @@ import {
   moveBezierHandle,
   worldToCurveLocal,
 } from './engine/curveEngine';
+import {
+  appendStrokeToCurveSkin,
+  applyCurveSkinRigidFollow,
+  buildNormalizedSkinPrimitiveMesh,
+  convertCurveSkinNode,
+  CURVE_SKIN_PRIMITIVE_LABELS,
+  CurveSkinPenTool,
+  deleteCurveSkinNode,
+  deleteCurveSkinSegment,
+  getCurveSkinNodeDegree,
+  getCurveSkinSegmentWorldData,
+  moveCurveSkinHandle,
+  moveCurveSkinNode,
+  setCurveSkinBridgeLoopCuts,
+  setCurveSkinNodeRadius,
+  setCurveSkinSegmentMode,
+  splitCurveSkinSegment,
+  syncCurveSkinBoundMeshes,
+} from './engine/curveSkinEngine';
 import { CurveToolSettings, ViewportCurveBar } from './components/ViewportCurveBar';
+import { CurveSkinEditBar, CurveSkinToolSettings } from './components/CurveSkinEditBar';
+import { CurveSkinMeshShelf } from './components/CurveSkinMeshShelf';
 import {
   DEFAULT_HIDE_VOLUME_CONFIG,
   HideVolumeConfig,
@@ -942,6 +968,16 @@ export default function App() {
   });
   const [hideVolume, setHideVolume] = useState<HideVolumeConfig>(DEFAULT_HIDE_VOLUME_CONFIG);
   const curveDragBeforeRef = useRef<SceneObject[] | null>(null);
+  const [curveSkinEditMode, setCurveSkinEditMode] = useState(false);
+  const [curveSkinPenTool, setCurveSkinPenTool] = useState<CurveSkinPenTool>('select');
+  const [selectedCurveSkinNodeId, setSelectedCurveSkinNodeId] = useState<string | null>(null);
+  const [selectedCurveSkinSegmentId, setSelectedCurveSkinSegmentId] = useState<string | null>(null);
+  const [curveSkinSettings, setCurveSkinSettings] = useState<CurveSkinToolSettings>({
+    surfaceSnap: false,
+    surfaceOffset: 0.015,
+    resolution: 14,
+  });
+  const curveSkinDragBeforeRef = useRef<SceneObject[] | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(null);
   const [fpsVisible, setFpsVisible] = useState<boolean>(() => {
     try { return localStorage.getItem('zeliya_show_fps') === 'true'; } catch { return false; }
@@ -1642,6 +1678,17 @@ export default function App() {
     [objects, activeObjectId]
   );
   const activeObject = selectedObject ?? objects[0];
+  const activeCurveSkinChildParent = useMemo(
+    () => isInternalCurveSkinChild(selectedObject, objects),
+    [selectedObject, objects]
+  );
+  const activeCurveSkinParent = useMemo(
+    () =>
+      selectedObject && isCurveSkinObject(selectedObject)
+        ? selectedObject
+        : activeCurveSkinChildParent,
+    [selectedObject, activeCurveSkinChildParent]
+  );
 
   // The viewport receives evaluated geometry, while the saved mesh always keeps
   // its Basis and relative Shape Key offsets as the editable source of truth.
@@ -2145,6 +2192,14 @@ export default function App() {
       ) {
         return;
       }
+      if (
+        selectedObject &&
+        isInternalObject(selectedObject) &&
+        !isInternalCurveSkinChild(selectedObject, objects) &&
+        (mode === 'vertex' || mode === 'edge' || mode === 'face')
+      ) {
+        return;
+      }
       if (mode === 'bone') {
         const currentArm =
           (rigSelection?.armatureId
@@ -2311,6 +2366,7 @@ export default function App() {
       deleteBrushMode,
       restoreSelectionToolModeAfterDeleteBrush,
       activeObject,
+      selectedObject,
       activeObjectId,
       activeArmatureId,
       armatures,
@@ -3953,7 +4009,7 @@ export default function App() {
 
   const handleApplySmoothTool = useCallback(
     (options: SmoothToolOptions) => {
-      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject)) {
+      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject) || isCurveSkinObject(activeObject)) {
         showToast('Pilih objek mesh terlebih dahulu untuk Smooth');
         return;
       }
@@ -4165,46 +4221,54 @@ export default function App() {
       const vp = viewportRef.current;
       const allObjs = objectsRef.current;
 
+      // Resolve explicit auto-selection hit from pointHits or lineHits
+      const primaryHit =
+        match.pointHits?.[0]?.hit ?? match.lineHits?.[0]?.hit ?? null;
+      const hitObj = primaryHit
+        ? allObjs.find(
+            (o) => o.id === primaryHit.objectId && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o)
+          )
+        : undefined;
+
       if (action === 'extrude') {
-        let targetObj = hitFace
-          ? allObjs.find((o) => o.id === hitFace.objectId && !isCurveObject(o) && !isEmptyObject(o))
+        const facePointHit = match.pointHits?.find((p) => p.hit.target === 'face')?.hit;
+        const resolvedObjectId = facePointHit?.objectId ?? hitFace?.objectId;
+        const resolvedFaceId = facePointHit?.faceIds?.[0] ?? hitFace?.faceId;
+        const resolvedWorldPoint = facePointHit?.worldPoint ?? hitFace?.worldPoint;
+        const resolvedWorldNormal = facePointHit?.worldNormal ?? hitFace?.worldNormal;
+
+        let targetObj = resolvedObjectId
+          ? allObjs.find((o) => o.id === resolvedObjectId && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o))
           : undefined;
         let faceIds: number[] = [];
         let refPoint: [number, number, number] = [0, 0, 0];
 
-        if (targetObj && hitFace) {
-          const exists = targetObj.mesh.faces.some((f) => f.id === hitFace.faceId);
+        if (targetObj && resolvedFaceId !== undefined) {
+          const exists = targetObj.mesh.faces.some((f) => f.id === resolvedFaceId);
           if (exists) {
-            faceIds = [hitFace.faceId];
-            refPoint = hitFace.worldPoint;
+            faceIds = [resolvedFaceId];
+            refPoint = resolvedWorldPoint ?? [0, 0, 0];
           }
         }
 
-        // Fallback to currently selected face(s) if Stroke 1 started slightly outside the mesh
+        // Fallback to currently selected face(s) if no explicit hit occurred
         if (faceIds.length === 0 && activeObject && !isEmptyObject(activeObject) && !isCurveObject(activeObject) && selectedFaces.length > 0) {
           targetObj = activeObject;
           faceIds = [...selectedFaces];
           const f = targetObj.mesh.faces.find((face) => face.id === faceIds[0]);
           if (f) {
-            let sx = 0;
-            let sy = 0;
-            let sz = 0;
-            let cnt = 0;
+            const vMap = new Map(targetObj.mesh.vertices.map((vert) => [vert.id, vert]));
+            let sx = 0, sy = 0, sz = 0, cnt = 0;
             for (const vid of f.vertIds) {
-              const v = targetObj.mesh.vertices.find((vert) => vert.id === vid);
-              if (v) {
-                sx += v.pos[0];
-                sy += v.pos[1];
-                sz += v.pos[2];
-                cnt++;
-              }
+              const v = vMap.get(vid);
+              if (v) { sx += v.pos[0]; sy += v.pos[1]; sz += v.pos[2]; cnt++; }
             }
             if (cnt > 0) refPoint = [sx / cnt, sy / cnt, sz / cnt];
           }
         }
 
         if (!targetObj || faceIds.length === 0) {
-          showToast('Mulai garis pertama di atas face yang valid untuk Extrude');
+          showToast('Titik awal garis 1 harus mengenai face yang valid untuk Extrude');
           return;
         }
 
@@ -4234,8 +4298,8 @@ export default function App() {
         const dLen = Math.hypot(deltaVec[0], deltaVec[1], deltaVec[2]);
         const finalDelta: [number, number, number] =
           dLen < 0.02
-            ? hitFace
-              ? [hitFace.worldNormal[0] * 0.35, hitFace.worldNormal[1] * 0.35, hitFace.worldNormal[2] * 0.35]
+            ? resolvedWorldNormal
+              ? [resolvedWorldNormal[0] * 0.35, resolvedWorldNormal[1] * 0.35, resolvedWorldNormal[2] * 0.35]
               : [0, 0.35, 0]
             : deltaVec;
 
@@ -4268,16 +4332,109 @@ export default function App() {
         return;
       }
 
+      // Loop Cut: execute directly on the edge intersected by the marked line!
+      if (action === 'loopCut') {
+        const edgeHit =
+          match.lineHits?.find((l) => l.hit.target === 'edge' && l.hit.edgeKeys?.length)?.hit ??
+          match.pointHits?.find((p) => p.hit.target === 'edge' && p.hit.edgeKeys?.length)?.hit;
+        if (edgeHit && edgeHit.edgeKeys?.length) {
+          const targetObj = allObjs.find(
+            (o) => o.id === edgeHit.objectId && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o)
+          );
+          if (targetObj) {
+            const ok = commitLoopCutOnEdge(targetObj.id, targetObj.mesh, edgeHit.edgeKeys[0]);
+            if (ok) return;
+          }
+        }
+        handleStartLoopCut();
+        return;
+      }
+
+      // Delete: use explicit crossing / point / line mark (e.g. "×" crossing selects exact face!)
+      if (action === 'delete') {
+        if (primaryHit && hitObj) {
+          const delVerts = primaryHit.target === 'vertex' ? primaryHit.vertIds ?? [] : [];
+          const delEdges = primaryHit.target === 'edge' ? primaryHit.edgeKeys ?? [] : [];
+          const delFaces = primaryHit.target === 'face' ? primaryHit.faceIds ?? [] : [];
+          if (delVerts.length || delEdges.length || delFaces.length) {
+            const nextMesh = deleteSelectionFromMesh(
+              hitObj.mesh,
+              primaryHit.target,
+              delVerts,
+              delEdges,
+              delFaces
+            );
+            const next = allObjs.map((o) =>
+              o.id === hitObj.id
+                ? {
+                    ...o,
+                    mesh: nextMesh,
+                    vertexGroups: pruneDeletedVertexIdsFromGroups(nextMesh, o.vertexGroups),
+                  }
+                : o
+            );
+            setActiveObjectId(hitObj.id);
+            setSelectionMode(primaryHit.target);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+            pushHistory(next);
+            showToast(`Elemen (${primaryHit.target}) dihapus via gesture`);
+            return;
+          }
+        }
+        handleDeleteSelectedRef.current();
+        return;
+      }
+
+      // Inset: apply directly to explicitly hit face if present
+      if (action === 'inset') {
+        const faceHit =
+          match.pointHits?.find((p) => p.hit.target === 'face' && p.hit.faceIds?.length)?.hit ??
+          match.lineHits?.find((l) => l.hit.target === 'face' && l.hit.faceIds?.length)?.hit;
+        if (faceHit && faceHit.faceIds?.length) {
+          const targetObj = allObjs.find(
+            (o) => o.id === faceHit.objectId && !isCurveObject(o) && !isCurveSkinObject(o) && !isEmptyObject(o)
+          );
+          if (targetObj) {
+            const mesh = insetFacesFromMesh(targetObj.mesh, faceHit.faceIds, insetAmount);
+            pushHistory(allObjs.map((o) => (o.id === targetObj.id ? { ...o, mesh } : o)));
+            setActiveObjectId(targetObj.id);
+            setSelectionMode('face');
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+            showToast('Inset diterapkan via gesture');
+            return;
+          }
+        }
+        handleInset();
+        return;
+      }
+
+      // Apply explicit selection before invoking remaining tools (if a mark hit)
+      if (primaryHit && hitObj) {
+        setActiveObjectId(hitObj.id);
+        setSelectionMode(primaryHit.target);
+        if (primaryHit.target === 'vertex' && primaryHit.vertIds?.length) {
+          setSelectedVerts(primaryHit.vertIds);
+          setSelectedEdges([]);
+          setSelectedFaces([]);
+        } else if (primaryHit.target === 'edge' && primaryHit.edgeKeys?.length) {
+          setSelectedVerts([]);
+          setSelectedEdges(primaryHit.edgeKeys);
+          setSelectedFaces([]);
+        } else if (primaryHit.target === 'face' && primaryHit.faceIds?.length) {
+          setSelectedVerts([]);
+          setSelectedEdges([]);
+          setSelectedFaces(primaryHit.faceIds);
+        }
+      }
+
       // Keep Gesture Mode active so user can chain multiple operations seamlessly
       switch (action) {
-        case 'loopCut':
-          handleStartLoopCut();
-          break;
         case 'bevel':
           handleOpenToolSettings('bevel');
-          break;
-        case 'inset':
-          handleInset();
           break;
         case 'subdivide':
           handleSubdivide();
@@ -4289,9 +4446,6 @@ export default function App() {
             iterations: 3,
             preserveVolume: true,
           });
-          break;
-        case 'delete':
-          handleDeleteSelectedRef.current();
           break;
         case 'bridge':
           handleStartBridge();
@@ -4310,8 +4464,10 @@ export default function App() {
     [
       activeObject,
       selectedFaces,
+      insetAmount,
       pushHistory,
       showToast,
+      commitLoopCutOnEdge,
       handleStartLoopCut,
       handleInset,
       handleSubdivide,
@@ -4611,7 +4767,7 @@ export default function App() {
       delimitSeam: boolean;
       delimitCrease: boolean;
     }) => {
-      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject)) {
+      if (!activeObject || isEmptyObject(activeObject) || isCurveObject(activeObject) || isCurveSkinObject(activeObject)) {
         showToast('Pilih objek mesh terlebih dahulu');
         return;
       }
@@ -5086,16 +5242,26 @@ export default function App() {
   }, [activeObject, handleCancelSlide, handleCancelPie, showToast]);
 
   const handleLiveObjectOrigin = useCallback((objectId: string, origin: Vec3) => {
-    setObjects((prev) =>
-      prev.map((o) => (o.id === objectId ? { ...o, origin: [...origin] as Vec3 } : o))
-    );
+    setObjects((prev) => {
+      const updated = prev.map((o) =>
+        o.id === objectId ? { ...o, origin: [...origin] as Vec3 } : o
+      );
+      const target = updated.find((o) => o.id === objectId);
+      return target && isCurveSkinObject(target)
+        ? syncCurveSkinBoundMeshes(updated, objectId)
+        : updated;
+    });
   }, []);
 
   const handleCommitObjectOrigin = useCallback(
     (objectId: string, origin: Vec3) => {
-      const next = objects.map((o) =>
+      const target = objects.find((o) => o.id === objectId);
+      let next = objects.map((o) =>
         o.id === objectId ? { ...o, origin: [...origin] as Vec3 } : o
       );
+      if (target && isCurveSkinObject(target)) {
+        next = syncCurveSkinBoundMeshes(next, objectId);
+      }
       pushHistory(next);
     },
     [objects, pushHistory]
@@ -5567,7 +5733,14 @@ export default function App() {
   const handleUpdateObject = useCallback(
     (id: string, patch: Partial<SceneObject>) => {
       const target = objects.find((o) => o.id === id);
-      const next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
+      let next = objects.map((o) => (o.id === id ? { ...o, ...patch } : o));
+      if (
+        target &&
+        isCurveSkinObject(target) &&
+        (patch.origin !== undefined || patch.rotation !== undefined || patch.scale !== undefined)
+      ) {
+        next = syncCurveSkinBoundMeshes(next, id);
+      }
       pushHistory(next);
       if (target && isEmptyObject(target) && target.ikLink && patch.origin) {
         const { armatureId, ikId, role } = target.ikLink;
@@ -5597,6 +5770,10 @@ export default function App() {
   const handleDeleteObject = useCallback(
     (id: string) => {
       const target = objects.find((o) => o.id === id);
+      if (target && isInternalObject(target)) {
+        showToast(`"${target.name}" adalah objek internal (dikelola oleh induknya)`);
+        return;
+      }
       const fallbackParentId = target?.parentId;
       const next = objects
         .filter((o) => o.id !== id)
@@ -5813,9 +5990,38 @@ export default function App() {
   );
 
   const handleSelectObject = useCallback(
-    (id: string, options?: { multi?: boolean }) => {
+    (id: string, options?: { multi?: boolean; fromOutliner?: boolean }) => {
       const targetObj = objects.find((o) => o.id === id);
       if (!targetObj) return;
+
+      // Internal objects (Godot-style children) are never selectable via generic viewport picking.
+      // Only explicit Scene-tree selection allows their owning system to handle them.
+      if (isInternalObject(targetObj)) {
+        if (!options?.fromOutliner) return;
+        const ownerCurveSkin = isInternalCurveSkinChild(targetObj, objects);
+        if (!ownerCurveSkin) {
+          showToast(`"${targetObj.name}" adalah objek internal`);
+          return;
+        }
+        setSelectedGroupId(null);
+        setSelectedObjectIds([id]);
+        setActiveObjectId(id);
+        setRigSelection(null);
+        setCurveSkinEditMode(false);
+        setCurveDrawMode(false);
+        setCurveEditMode(false);
+        setSelectionMode('object');
+        setSelectedVerts([]);
+        setSelectedEdges([]);
+        setSelectedFaces([]);
+        setTransformMode('select');
+        return;
+      }
+
+      // While actively editing a curveSkin, do not exit edit mode from generic viewport selection.
+      if (curveSkinEditMode && !options?.fromOutliner) {
+        return;
+      }
 
       // In Object Mode, selecting any member of a group MUST select the whole group.
       if (selectionMode === 'object' && targetObj.groupId && objectGroups.some((g) => g.id === targetObj.groupId)) {
@@ -5878,11 +6084,14 @@ export default function App() {
       selectionMode,
       pendingTransformMode,
       selectionToolMode,
+      curveSkinEditMode,
       handleSelectGroup,
+      showToast,
     ]
   );
 
   const handleDeselectObject = useCallback(() => {
+    if (curveSkinEditMode) return;
     setActiveObjectId('');
     setSelectedObjectIds([]);
     if (selectionMode === 'object') {
@@ -5901,7 +6110,7 @@ export default function App() {
       setPendingTransformMode(transformMode);
       setTransformMode('select');
     }
-  }, [selectionMode, selectionToolMode, transformMode]);
+  }, [curveSkinEditMode, selectionMode, selectionToolMode, transformMode]);
 
   const handleSetObjectParent = useCallback(
     (childId: string, parentId: string | undefined) => {
@@ -6515,6 +6724,398 @@ export default function App() {
     setCurveDrawMode(false);
     showToast(`"${activeObject.name}" dikonversi ke Mesh`);
   }, [activeObject, objects, pushHistory, showToast]);
+
+  const handleAddCurveSkin = useCallback(() => {
+    const count = objects.filter((o) => isCurveSkinObject(o)).length;
+    const obj = createCurveSkinObject({
+      name: `curveSkin ${count + 1}`,
+      origin: [0, 0.2, 0],
+    });
+    const firstSegId = obj.curveSkinData?.segments[0]?.id ?? null;
+    pushHistory([...objects, obj]);
+    setActiveObjectId(obj.id);
+    setSelectedObjectIds([obj.id]);
+    setSelectionMode('object');
+    setCurveDrawMode(false);
+    setCurveEditMode(false);
+    setCurveSkinEditMode(true);
+    setCurveSkinPenTool('select');
+    setSelectedCurveSkinNodeId(null);
+    setSelectedCurveSkinSegmentId(firstSegId);
+    setActiveDrawer(null);
+    showToast(`"${obj.name}" siap · pilih garis lalu ketuk Shelf Skin atau Draw cabang baru`);
+  }, [objects, pushHistory, showToast]);
+
+  const handleSelectCurveSkinNode = useCallback((objectId: string, nodeId: string | null) => {
+    setActiveObjectId(objectId);
+    setSelectedCurveSkinNodeId(nodeId);
+    setSelectedCurveSkinSegmentId(null);
+  }, []);
+
+  const handleSelectCurveSkinSegment = useCallback((objectId: string, segId: string | null) => {
+    setActiveObjectId(objectId);
+    setSelectedCurveSkinSegmentId(segId);
+    setSelectedCurveSkinNodeId(null);
+  }, []);
+
+  const handleCommitCurveSkinStroke = useCallback(
+    (objectId: string, worldPoints: Array<{ pos: Vec3; normal?: Vec3 }>) => {
+      if (worldPoints.length < 2) return;
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const localPoints = worldPoints.map((pt) => ({
+        pos: worldToCurveLocal(pt.pos, target),
+        normal: pt.normal,
+      }));
+      const res = appendStrokeToCurveSkin(target.curveSkinData, localPoints);
+      if (res.addedSegmentIds.length === 0) return;
+      pushHistory(
+        objects.map((o) => (o.id === objectId ? { ...o, curveSkinData: res.data } : o))
+      );
+      setSelectedCurveSkinSegmentId(res.addedSegmentIds[res.addedSegmentIds.length - 1] ?? null);
+      setSelectedCurveSkinNodeId(null);
+      if (res.joinCount > 0) {
+        showToast(`Cabang ditambahkan · terhubung di ${res.joinCount} titik silang`);
+      } else {
+        showToast('Garis Bezier ditambahkan ke curveSkin yang sama');
+      }
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleLiveMoveCurveSkinNode = useCallback(
+    (objectId: string, nodeId: string, localPos: Vec3) => {
+      if (!curveSkinDragBeforeRef.current) {
+        curveSkinDragBeforeRef.current = objects;
+      }
+      setObjects((prev) => {
+        const updated = prev.map((o) => {
+          if (o.id !== objectId || !isCurveSkinObject(o) || !o.curveSkinData) return o;
+          return { ...o, curveSkinData: moveCurveSkinNode(o.curveSkinData, nodeId, localPos) };
+        });
+        return syncCurveSkinBoundMeshes(updated, objectId);
+      });
+    },
+    [objects]
+  );
+
+  const handleLiveMoveCurveSkinHandle = useCallback(
+    (objectId: string, segId: string, which: 'outA' | 'inB', localPos: Vec3, breakTangent?: boolean) => {
+      if (!curveSkinDragBeforeRef.current) {
+        curveSkinDragBeforeRef.current = objects;
+      }
+      setObjects((prev) => {
+        const updated = prev.map((o) => {
+          if (o.id !== objectId || !isCurveSkinObject(o) || !o.curveSkinData) return o;
+          return {
+            ...o,
+            curveSkinData: moveCurveSkinHandle(o.curveSkinData, segId, which, localPos, breakTangent),
+          };
+        });
+        return syncCurveSkinBoundMeshes(updated, objectId);
+      });
+    },
+    [objects]
+  );
+
+  const handleCommitCurveSkinMove = useCallback(() => {
+    if (curveSkinDragBeforeRef.current) {
+      curveSkinDragBeforeRef.current = null;
+      pushHistory(objectsRef.current);
+    }
+  }, [pushHistory]);
+
+  const handleAddCurveSkinNode = useCallback(
+    (objectId: string, segId: string, t: number) => {
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const splitRes = splitCurveSkinSegment(target.curveSkinData, segId, t);
+      if (!splitRes) return;
+      const updated = objects.map((o) =>
+        o.id === objectId ? { ...o, curveSkinData: splitRes.data } : o
+      );
+      pushHistory(syncCurveSkinBoundMeshes(updated, objectId));
+      setSelectedCurveSkinNodeId(splitRes.newNodeId);
+      setSelectedCurveSkinSegmentId(null);
+      showToast('Titik ditambahkan di garis stick');
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleDeleteCurveSkinNode = useCallback(
+    (objectId: string, nodeId: string) => {
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const nextData = deleteCurveSkinNode(target.curveSkinData, nodeId);
+      const validSegIds = new Set(nextData.segments.map((s) => s.id));
+      const updated = objects
+        .filter((o) => {
+          const b = o.curveSkinBinding;
+          return !(b && b.curveSkinId === objectId && !validSegIds.has(b.segmentId));
+        })
+        .map((o) => (o.id === objectId ? { ...o, curveSkinData: nextData } : o));
+      pushHistory(syncCurveSkinBoundMeshes(updated, objectId));
+      if (selectedCurveSkinNodeId === nodeId) setSelectedCurveSkinNodeId(null);
+      if (selectedCurveSkinSegmentId && !validSegIds.has(selectedCurveSkinSegmentId)) {
+        setSelectedCurveSkinSegmentId(null);
+      }
+      showToast('Titik curveSkin dihapus');
+    },
+    [objects, pushHistory, selectedCurveSkinNodeId, selectedCurveSkinSegmentId, showToast]
+  );
+
+  const handleDeleteCurveSkinSegment = useCallback(
+    (objectId: string, segId: string) => {
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const nextData = deleteCurveSkinSegment(target.curveSkinData, segId);
+      const updated = objects
+        .filter((o) => {
+          const b = o.curveSkinBinding;
+          return !(b && b.curveSkinId === objectId && b.segmentId === segId);
+        })
+        .map((o) => (o.id === objectId ? { ...o, curveSkinData: nextData } : o));
+      pushHistory(syncCurveSkinBoundMeshes(updated, objectId));
+      if (selectedCurveSkinSegmentId === segId) setSelectedCurveSkinSegmentId(null);
+      showToast('Garis stick dihapus');
+    },
+    [objects, pushHistory, selectedCurveSkinSegmentId, showToast]
+  );
+
+  const handleConvertCurveSkinNode = useCallback(
+    (objectId: string, nodeId: string) => {
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const nextData = convertCurveSkinNode(target.curveSkinData, nodeId);
+      const updatedNode = nextData.nodes.find((n) => n.id === nodeId);
+      const updated = objects.map((o) =>
+        o.id === objectId ? { ...o, curveSkinData: nextData } : o
+      );
+      pushHistory(syncCurveSkinBoundMeshes(updated, objectId));
+      showToast(updatedNode?.corner ? 'Titik menjadi sudut' : 'Titik menjadi halus');
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleUpdateCurveSkinSettings = useCallback(
+    (patch: Partial<CurveSkinToolSettings>) => {
+      setCurveSkinSettings((prev) => ({ ...prev, ...patch }));
+      if (patch.resolution !== undefined && selectedObject && isCurveSkinObject(selectedObject) && selectedObject.curveSkinData) {
+        const res = patch.resolution;
+        setObjects((prev) => {
+          const updated = prev.map((o) =>
+            o.id === selectedObject.id && o.curveSkinData
+              ? { ...o, curveSkinData: { ...o.curveSkinData, resolution: res } }
+              : o
+          );
+          return syncCurveSkinBoundMeshes(updated, selectedObject.id);
+        });
+      }
+    },
+    [selectedObject]
+  );
+
+  const curveSkinSyncOptions = useMemo(
+    () => ({
+      createBridgeObject: (input: {
+        name: string;
+        mesh: MeshData;
+        origin: Vec3;
+        parentId: string;
+        curveSkinBinding: NonNullable<SceneObject['curveSkinBinding']>;
+      }) =>
+        createSceneObject({
+          name: input.name,
+          mesh: input.mesh,
+          origin: input.origin,
+          color: '#7dd3fc',
+          parentId: input.parentId,
+          internal: true,
+          smoothShading: false,
+          curveSkinBinding: input.curveSkinBinding,
+        }),
+    }),
+    []
+  );
+
+  const handleUpdateCurveSkinNodeRadius = useCallback(
+    (objectId: string, nodeId: string, radius: number) => {
+      setObjects((prev) => {
+        const updated = prev.map((o) => {
+          if (o.id !== objectId || !isCurveSkinObject(o) || !o.curveSkinData) return o;
+          return {
+            ...o,
+            curveSkinData: setCurveSkinNodeRadius(o.curveSkinData, nodeId, radius),
+          };
+        });
+        return syncCurveSkinBoundMeshes(updated, objectId, curveSkinSyncOptions);
+      });
+    },
+    [curveSkinSyncOptions]
+  );
+
+  const handleChangeCurveSkinLineMode = useCallback(
+    (objectId: string, segId: string, mode: import('./engine/types').CurveSkinLineMode) => {
+      const target = objects.find((o) => o.id === objectId && isCurveSkinObject(o) && o.curveSkinData);
+      if (!target || !target.curveSkinData) return;
+      const nextData = setCurveSkinSegmentMode(target.curveSkinData, segId, mode);
+      const clearedSegData = {
+        ...nextData,
+        segments: nextData.segments.map((s) =>
+          s.id === segId ? { ...s, attachedObjectId: undefined } : s
+        ),
+      };
+      // Remove previous bound object on this segment (regular mesh when switching to bridge, or bridge when switching to mesh)
+      const withoutOldChild = objects.filter((o) => {
+        const b = o.curveSkinBinding;
+        return !(b && b.curveSkinId === objectId && b.segmentId === segId);
+      });
+      const updated = withoutOldChild.map((o) =>
+        o.id === objectId ? { ...o, curveSkinData: clearedSegData } : o
+      );
+      const synced = syncCurveSkinBoundMeshes(updated, objectId, curveSkinSyncOptions);
+      pushHistory(synced);
+      const hasBridgeObj = synced.some(
+        (o) =>
+          o.curveSkinBinding?.curveSkinId === objectId &&
+          o.curveSkinBinding.segmentId === segId &&
+          o.curveSkinBinding.isBridge
+      );
+      if (mode === 'bridge') {
+        showToast(
+          hasBridgeObj
+            ? 'Mode Bridge aktif · face ujung kedua mesh dibuka & dihubungkan'
+            : 'Mode Bridge aktif · pasang mesh di kedua titik ujung (A & B)'
+        );
+      } else {
+        showToast('Mode Mesh aktif · face ujung mesh tetangga dikembalikan utuh');
+      }
+    },
+    [curveSkinSyncOptions, objects, pushHistory, showToast]
+  );
+
+  const handleChangeCurveSkinBridgeLoopCuts = useCallback(
+    (objectId: string, segId: string, loopCuts: number) => {
+      setObjects((prev) => {
+        const updated = prev.map((o) => {
+          if (o.id !== objectId || !isCurveSkinObject(o) || !o.curveSkinData) return o;
+          return {
+            ...o,
+            curveSkinData: setCurveSkinBridgeLoopCuts(o.curveSkinData, segId, loopCuts),
+          };
+        });
+        return syncCurveSkinBoundMeshes(updated, objectId, curveSkinSyncOptions);
+      });
+    },
+    [curveSkinSyncOptions]
+  );
+
+  const handleToggleCurveSkinBendToCurve = useCallback(
+    (childObjId: string, bendToCurve: boolean) => {
+      const next = objects.map((o) =>
+        o.id === childObjId && o.curveSkinBinding
+          ? { ...o, curveSkinBinding: { ...o.curveSkinBinding, bendToCurve } }
+          : o
+      );
+      pushHistory(next);
+      showToast(
+        bendToCurve
+          ? 'Bend to Curve aktif — cocok dipadukan dengan Subdivide'
+          : 'Bend to Curve nonaktif (rigid bone follow)'
+      );
+    },
+    [objects, pushHistory, showToast]
+  );
+
+  const handleFocusCurveSkinSegment = useCallback((curveSkinId: string, segId: string) => {
+    setSelectedGroupId(null);
+    setActiveObjectId(curveSkinId);
+    setSelectedObjectIds([curveSkinId]);
+    setSelectionMode('object');
+    setCurveDrawMode(false);
+    setCurveEditMode(false);
+    setCurveSkinEditMode(true);
+    setCurveSkinPenTool('select');
+    setSelectedCurveSkinSegmentId(segId);
+    setSelectedCurveSkinNodeId(null);
+  }, []);
+
+  const handleEditCurveSkinBoundMesh = useCallback(
+    (childObjId: string) => {
+      handleSelectObject(childObjId, { fromOutliner: true });
+    },
+    [handleSelectObject]
+  );
+
+  const handlePlaceCurveSkinPrimitive = useCallback(
+    (primitive: import('./engine/types').CurveSkinPrimitiveType) => {
+      if (!selectedObject || !isCurveSkinObject(selectedObject) || !selectedObject.curveSkinData) {
+        showToast('Pilih objek curveSkin terlebih dahulu');
+        return;
+      }
+      const sd = selectedObject.curveSkinData;
+      const seg =
+        (selectedCurveSkinSegmentId
+          ? sd.segments.find((s) => s.id === selectedCurveSkinSegmentId)
+          : undefined) ?? sd.segments[sd.segments.length - 1];
+      if (!seg) {
+        showToast('Gambar garis stick terlebih dahulu');
+        return;
+      }
+      const segData = getCurveSkinSegmentWorldData(selectedObject, seg.id, 28);
+      if (!segData) return;
+
+      const baseMesh = buildNormalizedSkinPrimitiveMesh(primitive);
+      const { mesh, origin } = applyCurveSkinRigidFollow(baseMesh, segData);
+      const prevAttachedObj = seg.attachedObjectId
+        ? objects.find((o) => o.id === seg.attachedObjectId)
+        : undefined;
+      const prevBend = prevAttachedObj?.curveSkinBinding?.bendToCurve ?? false;
+      const prevAttachedId = seg.attachedObjectId;
+      const label = CURVE_SKIN_PRIMITIVE_LABELS[primitive];
+      const skinMeshObj = createSceneObject({
+        name: `${label} Skin`,
+        mesh,
+        origin,
+        color: prevAttachedObj?.color ?? '#cbd5e1',
+        parentId: selectedObject.id,
+        internal: true,
+        smoothShading: primitive === 'sphere' || primitive === 'cylinder' || primitive === 'capsule',
+        curveSkinBinding: {
+          curveSkinId: selectedObject.id,
+          segmentId: seg.id,
+          baseMesh,
+          restLength: segData.length,
+          restRadius: segData.avgRadius,
+          bendToCurve: prevBend,
+          primitive,
+        },
+      });
+
+      const nextSkinData = {
+        ...sd,
+        segments: sd.segments.map((s) =>
+          s.id === seg.id
+            ? { ...s, lineMode: 'mesh' as const, attachedObjectId: skinMeshObj.id, skinPrimitive: primitive }
+            : s
+        ),
+      };
+
+      const filtered = prevAttachedId
+        ? objects.filter((o) => o.id !== prevAttachedId)
+        : objects;
+      const nextObjects = [
+        ...filtered.map((o) =>
+          o.id === selectedObject.id ? { ...o, curveSkinData: nextSkinData } : o
+        ),
+        skinMeshObj,
+      ];
+      pushHistory(syncCurveSkinBoundMeshes(nextObjects, selectedObject.id, curveSkinSyncOptions));
+      setSelectedCurveSkinSegmentId(seg.id);
+      showToast(`${label} dipasang & ter-bind ke garis stick`);
+    },
+    [curveSkinSyncOptions, objects, pushHistory, selectedCurveSkinSegmentId, selectedObject, showToast]
+  );
 
   const handleLoftCurves = useCallback((curveIds: string[], options: CurveLoftOptions) => {
     const selectedCurves = curveIds
@@ -9406,6 +10007,31 @@ export default function App() {
             handleStartDrawCurve();
           }
         }}
+        curveSkinModeActive={Boolean(activeCurveSkinParent)}
+        curveSkinEditActive={Boolean(curveSkinEditMode && selectedObject && isCurveSkinObject(selectedObject))}
+        curveSkinDrawActive={Boolean(curveSkinEditMode && curveSkinPenTool === 'draw' && selectedObject && isCurveSkinObject(selectedObject))}
+        curveSkinChildMeshEditActive={Boolean(activeCurveSkinChildParent)}
+        onCurveSkinModeAction={(mode) => {
+          if (activeCurveSkinChildParent) {
+            setActiveObjectId(activeCurveSkinChildParent.id);
+            setSelectedObjectIds([activeCurveSkinChildParent.id]);
+            setSelectedVerts([]);
+            setSelectedEdges([]);
+            setSelectedFaces([]);
+          }
+          if (mode === 'object') {
+            setCurveSkinEditMode(false);
+            setSelectionMode('object');
+          } else if (mode === 'edit') {
+            setSelectionMode('object');
+            setCurveSkinEditMode(true);
+            setCurveSkinPenTool('select');
+          } else if (mode === 'draw') {
+            setSelectionMode('object');
+            setCurveSkinEditMode(true);
+            setCurveSkinPenTool('draw');
+          }
+        }}
         shadingMode={shadingMode}
         gizmoOrientation={gizmoOrientation}
         customOrientations={customOrientations}
@@ -9558,6 +10184,22 @@ export default function App() {
           onAddCurvePoint={handleAddCurvePoint}
           onDeleteCurvePoint={handleDeleteCurvePoint}
           onCommitCurvePointMove={handleCommitCurvePointMove}
+          curveSkinEditMode={Boolean(curveSkinEditMode && selectedObject && isCurveSkinObject(selectedObject))}
+          curveSkinPenTool={curveSkinPenTool}
+          selectedCurveSkinNodeId={selectedCurveSkinNodeId}
+          selectedCurveSkinSegmentId={selectedCurveSkinSegmentId}
+          curveSkinSurfaceSnap={curveSkinSettings.surfaceSnap}
+          curveSkinSurfaceOffset={curveSkinSettings.surfaceOffset}
+          onSelectCurveSkinNode={handleSelectCurveSkinNode}
+          onSelectCurveSkinSegment={handleSelectCurveSkinSegment}
+          onCommitCurveSkinStroke={handleCommitCurveSkinStroke}
+          onLiveMoveCurveSkinNode={handleLiveMoveCurveSkinNode}
+          onLiveMoveCurveSkinHandle={handleLiveMoveCurveSkinHandle}
+          onCommitCurveSkinMove={handleCommitCurveSkinMove}
+          onAddCurveSkinNode={handleAddCurveSkinNode}
+          onDeleteCurveSkinNode={handleDeleteCurveSkinNode}
+          onDeleteCurveSkinSegment={handleDeleteCurveSkinSegment}
+          onConvertCurveSkinNode={handleConvertCurveSkinNode}
           hideVolume={hideVolume}
           extrudeCurveBounds={extrudeCurveBounds}
           curveBoundPickActive={Boolean(curveBoundPickTarget)}
@@ -9566,7 +10208,7 @@ export default function App() {
         />
 
         {curveBoundPickTarget && (
-          <div className="pointer-events-auto absolute top-14 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]">
+          <div className="pointer-events-auto absolute top-14 left-1/2 -translate-x-1/2 z-[99980] max-w-[calc(100vw-24px)]">
             <div
               className={`flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full bg-[#181c24]/95 border shadow-xl backdrop-blur-md ${
                 curveBoundPickTarget.owner === 'pie'
@@ -9610,6 +10252,37 @@ export default function App() {
           />
         )}
 
+        {(curveSkinEditMode && selectedObject && isCurveSkinObject(selectedObject) && selectedObject.curveSkinData) && (
+          <>
+            <CurveSkinEditBar
+              mode={curveSkinPenTool === 'draw' ? 'draw' : 'edit'}
+              settings={{
+                ...curveSkinSettings,
+                resolution: selectedObject.curveSkinData.resolution ?? curveSkinSettings.resolution,
+              }}
+              nodeCount={selectedObject.curveSkinData.nodes.length}
+              segmentCount={selectedObject.curveSkinData.segments.length}
+              junctionCount={
+                selectedObject.curveSkinData.nodes.filter(
+                  (n) => getCurveSkinNodeDegree(selectedObject.curveSkinData!, n.id) >= 3
+                ).length
+              }
+              selectedSegmentActive={Boolean(selectedCurveSkinSegmentId)}
+              onUpdateSettings={handleUpdateCurveSkinSettings}
+              onToggleMode={(m) => setCurveSkinPenTool(m === 'draw' ? 'draw' : 'select')}
+            />
+            <CurveSkinMeshShelf
+              hasSelectedSegment={Boolean(selectedCurveSkinSegmentId)}
+              activePrimitive={
+                selectedCurveSkinSegmentId
+                  ? selectedObject.curveSkinData.segments.find((s) => s.id === selectedCurveSkinSegmentId)?.skinPrimitive
+                  : undefined
+              }
+              onSelectPrimitive={handlePlaceCurveSkinPrimitive}
+            />
+          </>
+        )}
+
         {(curveDrawMode || (curveEditMode && isCurveObject(selectedObject))) && (
           <ViewportCurveBar
             mode={curveDrawMode ? 'draw' : 'edit'}
@@ -9644,18 +10317,25 @@ export default function App() {
 
         <GestureOverlay
           active={gestureModeActive && openToolSettings !== 'gesture'}
+          suspended={navigationOnly}
           templates={gestureTemplates}
           smartSnapAxis={gestureSmartSnap}
           onToggleSmartSnapAxis={() => setGestureSmartSnap((v) => !v)}
           onExit={() => setGestureModeActive(false)}
           onHitFaceAtPoint={(x, y) => viewportRef.current?.hitFaceAtScreenPoint(x, y) ?? null}
+          onHitElementAtPoint={(x, y, target) =>
+            viewportRef.current?.hitElementAtScreenPoint(x, y, target) ?? null
+          }
+          onHitElementsAlongLine={(pts, target) =>
+            viewportRef.current?.hitElementsAlongScreenLine(pts, target) ?? null
+          }
           onProjectAxisCandidates={(pt, normal) =>
             viewportRef.current?.projectAxisCandidates(pt, normal) ?? []
           }
           onConfirm={handleConfirmGesture}
         />
 
-        {!drawMode && !paintSettings.enabled && !curveDrawMode && !curveEditMode && !gestureModeActive && (
+        {!drawMode && !paintSettings.enabled && !curveDrawMode && !curveEditMode && !(curveSkinEditMode && isCurveSkinObject(selectedObject)) && !gestureModeActive && (
           <ViewportSnapBar
             snapSettings={snapSettings}
             onChangeSnap={(patch) => setSnapSettings((prev) => ({ ...prev, ...patch }))}
@@ -9806,6 +10486,14 @@ export default function App() {
           </button>
         </div>
 
+        {/* Bright orange edge around the entire screen when Navigation Only mode is active */}
+        {navigationOnly && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-[99985] border-[3px] border-orange-500 shadow-[inset_0_0_26px_rgba(249,115,22,0.6),inset_0_0_6px_rgba(255,159,64,0.85)]"
+          />
+        )}
+
         <button
           type="button"
           onClick={() => {
@@ -9821,14 +10509,13 @@ export default function App() {
           aria-pressed={navigationOnly}
           className={`absolute ${
             showViewportAnimSlider && !drawMode && !paintSettings.enabled ? 'bottom-12' : 'bottom-3'
-          } left-3 z-20 min-h-[40px] px-3 rounded-xl border flex items-center gap-2 text-xs font-semibold shadow-lg transition-colors ${
+          } left-3 z-[99990] h-10 w-10 rounded-xl border flex items-center justify-center shadow-lg transition-colors ${
             navigationOnly
-              ? 'bg-amber-500 text-slate-950 border-amber-300'
+              ? 'bg-orange-500 text-slate-950 border-orange-300 shadow-[0_0_16px_rgba(249,115,22,0.7)]'
               : 'bg-[#161920]/90 text-slate-200 border-white/15 hover:bg-[#222630]'
           }`}
         >
           <MousePointer2 className="w-4 h-4" />
-          {navigationOnly ? 'Navigasi saja: ON' : 'Navigasi saja'}
         </button>
 
         {/* Non-blocking Toast Banner */}
@@ -9939,6 +10626,10 @@ export default function App() {
           setCurveDrawMode(false);
           setBezierPenTool('edit');
         }}
+        onAddCurveSkin={handleAddCurveSkin}
+        curveSkinEditActive={Boolean(curveSkinEditMode && selectedObject && isCurveSkinObject(selectedObject))}
+        curveSkinPenTool={curveSkinPenTool}
+        onChangeCurveSkinPenTool={setCurveSkinPenTool}
         smearSettings={smearSettings}
         proportionalEditing={proportionalEditing}
         onUpdateProportionalEditing={(patch) => setProportionalEditing((prev) => ({ ...prev, ...patch }))}
@@ -10564,6 +11255,15 @@ export default function App() {
             onAddBone={handleAddBone}
             onAddCurvePreset={handleAddCurvePreset}
             onStartDrawCurve={handleStartDrawCurve}
+            onAddCurveSkin={handleAddCurveSkin}
+            selectedCurveSkinSegmentId={selectedCurveSkinSegmentId}
+            onSelectCurveSkinSegment={handleSelectCurveSkinSegment}
+            onUpdateCurveSkinNodeRadius={handleUpdateCurveSkinNodeRadius}
+            onChangeCurveSkinLineMode={handleChangeCurveSkinLineMode}
+            onChangeCurveSkinBridgeLoopCuts={handleChangeCurveSkinBridgeLoopCuts}
+            onToggleCurveSkinBendToCurve={handleToggleCurveSkinBendToCurve}
+            onEditCurveSkinBoundMesh={handleEditCurveSkinBoundMesh}
+            onFocusCurveSkinSegment={handleFocusCurveSkinSegment}
             curveEditMode={curveEditMode}
             onToggleCurveEditMode={(enabled) => {
               setCurveDrawMode(false);

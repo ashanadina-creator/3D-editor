@@ -17,9 +17,11 @@ import {
   generateCurveMesh,
   getCurveModifierConfig,
 } from './curveEngine';
+import { createDefaultCurveSkinData } from './curveSkinEngine';
 import {
   ArmatureData,
   CurveData,
+  CurveSkinData,
   EmptyDisplayType,
   EmptyIKLink,
   MeshData,
@@ -40,6 +42,72 @@ export function isEmptyObject(obj: SceneObject | undefined | null): boolean {
 /** Returns true when a SceneObject is a parametric Curve object. */
 export function isCurveObject(obj: SceneObject | undefined | null): boolean {
   return Boolean(obj && obj.objectType === 'curve' && obj.curveData);
+}
+
+/** Returns true when a SceneObject is a branching curveSkin skeleton draft object. */
+export function isCurveSkinObject(obj: SceneObject | undefined | null): boolean {
+  return Boolean(obj && obj.objectType === 'curveSkin' && obj.curveSkinData);
+}
+
+/** Returns true when a SceneObject is marked internal (Godot-style child managed by its parent system). */
+export function isInternalObject(obj: SceneObject | undefined | null): boolean {
+  return Boolean(obj && obj.internal);
+}
+
+/** Returns the parent curveSkin SceneObject when `obj` is an internal child mesh owned by a curveSkin. */
+export function isInternalCurveSkinChild(
+  obj: SceneObject | undefined | null,
+  objects: SceneObject[]
+): SceneObject | null {
+  if (!obj || !obj.internal || !obj.parentId) return null;
+  const parent = objects.find((o) => o.id === obj.parentId);
+  return parent && isCurveSkinObject(parent) ? parent : null;
+}
+
+/** Creates a branching stick-figure CurveSkin SceneObject (Bezier-only network in one object). */
+export function createCurveSkinObject(input: {
+  id?: string;
+  name: string;
+  origin?: Vec3;
+  curveSkinData?: CurveSkinData;
+  color?: string;
+  visible?: boolean;
+  collectionId?: string;
+  groupId?: string;
+  parentId?: string;
+}): SceneObject {
+  const curveSkinData = input.curveSkinData
+    ? deepCloneJson(input.curveSkinData)!
+    : createDefaultCurveSkinData();
+  const origin: Vec3 = input.origin ? ([...input.origin] as Vec3) : [0, 0.25, 0];
+  const color = input.color ?? '#f59e0b';
+  const defaultMat = createDefaultMaterialGraph(color);
+  return {
+    id: input.id ?? createUniqueId('curveskin'),
+    name: input.name,
+    objectType: 'curveSkin',
+    curveSkinData,
+    mesh: { vertices: [], faces: [], nextVertId: 1, nextFaceId: 1 },
+    origin,
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    color,
+    roughness: 0.4,
+    metalness: 0.05,
+    materialNodes: defaultMat.materialNodes,
+    materialLinks: defaultMat.materialLinks,
+    opacity: 1,
+    mirror: createDefaultMirrorConfig(),
+    subdivide: createDefaultSubdivide(),
+    smoothMod: createDefaultSmoothModifier(),
+    laplacianSmooth: createDefaultLaplacianSmooth(),
+    shrinkwrap: createDefaultShrinkwrap(),
+    smoothShading: false,
+    visible: input.visible ?? true,
+    ...(input.collectionId ? { collectionId: input.collectionId } : {}),
+    ...(input.groupId ? { groupId: input.groupId } : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+  };
 }
 
 /** Creates a parametric Curve SceneObject whose mesh is generated from curveData. */
@@ -448,6 +516,8 @@ export interface CreateSceneObjectInput {
   edgeGroups?: SceneObject['edgeGroups'];
   faceGroups?: SceneObject['faceGroups'];
   parentId?: string;
+  internal?: boolean;
+  curveSkinBinding?: SceneObject['curveSkinBinding'];
   collectionId?: string;
   collectionIds?: string[];
   allowMultiCollection?: boolean;
@@ -492,6 +562,8 @@ export function createSceneObject(input: CreateSceneObjectInput): SceneObject {
     ...(input.edgeGroups ? { edgeGroups: cloneEdgeGroups(input.edgeGroups) } : {}),
     ...(input.faceGroups ? { faceGroups: cloneFaceGroups(input.faceGroups) } : {}),
     ...(input.parentId ? { parentId: input.parentId } : {}),
+    ...(input.internal ? { internal: true } : {}),
+    ...(input.curveSkinBinding ? { curveSkinBinding: deepCloneJson(input.curveSkinBinding) } : {}),
     ...(input.collectionId ? { collectionId: input.collectionId } : {}),
     ...(input.collectionIds?.length ? { collectionIds: [...input.collectionIds] } : {}),
     ...(input.allowMultiCollection !== undefined ? { allowMultiCollection: input.allowMultiCollection } : {}),
@@ -557,6 +629,8 @@ export function cloneSceneObject(
     laplacianSmooth: getLaplacianSmoothConfig(source),
     shrinkwrap: getShrinkwrapConfig(source),
     ...(source.curveData ? { curveData: deepCloneJson(source.curveData) } : {}),
+    ...(source.curveSkinData ? { curveSkinData: deepCloneJson(source.curveSkinData) } : {}),
+    ...(source.curveSkinBinding ? { curveSkinBinding: deepCloneJson(source.curveSkinBinding) } : {}),
     ...(source.curveMod ? { curveMod: getCurveModifierConfig(source) } : {}),
     armature: source.armature
       ? { ...source.armature, weights: { ...source.armature.weights } }

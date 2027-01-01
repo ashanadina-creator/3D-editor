@@ -6,16 +6,19 @@ import {
   Eye,
   EyeOff,
   Link2,
+  Lock,
   Plus,
   RotateCcw,
   Spline,
   Trash2,
   Unlink,
+  Waypoints,
 } from 'lucide-react';
 import type {
   ArmatureData,
   CurveData,
   CurveProfileType,
+  CurveSkinLineMode,
   CurveType,
   CustomPropertyDefinition,
   CustomPropertyWidget,
@@ -23,10 +26,20 @@ import type {
   Vec3,
 } from '../engine/types';
 import { evaluateCustomPropertyDrivers } from '../engine/driverEngine';
-import { computeMeshBounds, isCurveObject, isEmptyObject } from '../engine/objectCore';
+import {
+  computeMeshBounds,
+  isCurveObject,
+  isCurveSkinObject,
+  isEmptyObject,
+} from '../engine/objectCore';
 import { getObjectRotation, getObjectScale } from '../engine/objectTransform';
 import { getCurveTotalLength, makeCurvePointId, sampleCurve } from '../engine/curveEngine';
+import {
+  getCurveSkinNodeDegree,
+  getCurveSkinSegmentWorldData,
+} from '../engine/curveSkinEngine';
 import { AnimatableSlider, useAnimationPropertyContext } from './AnimatableValue';
+import { CurveSkinLinePropertiesPanel } from './CurveSkinLinePropertiesPanel';
 import { Tabs } from './Tabs';
 
 type DriverTargetPath = NonNullable<CustomPropertyDefinition['driver']>['targetPath'];
@@ -64,6 +77,14 @@ interface Props {
   onUpdateCurveData?: (next: CurveData) => void;
   onUpdateCurveDataLive?: (next: CurveData) => void;
   onConvertCurveToMesh?: () => void;
+  selectedCurveSkinSegmentId?: string | null;
+  onSelectCurveSkinSegment?: (objectId: string, segId: string | null) => void;
+  onUpdateCurveSkinNodeRadius?: (objectId: string, nodeId: string, radius: number) => void;
+  onChangeCurveSkinLineMode?: (objectId: string, segId: string, mode: CurveSkinLineMode) => void;
+  onChangeCurveSkinBridgeLoopCuts?: (objectId: string, segId: string, loopCuts: number) => void;
+  onToggleCurveSkinBendToCurve?: (childObjId: string, bendToCurve: boolean) => void;
+  onEditCurveSkinBoundMesh?: (childObjId: string) => void;
+  onFocusCurveSkinSegment?: (curveSkinId: string, segId: string) => void;
 }
 
 const input =
@@ -85,11 +106,26 @@ export const PropertiesPanel: React.FC<Props> = ({
   onUpdateCurveData,
   onUpdateCurveDataLive,
   onConvertCurveToMesh,
+  selectedCurveSkinSegmentId,
+  onSelectCurveSkinSegment,
+  onUpdateCurveSkinNodeRadius,
+  onChangeCurveSkinLineMode,
+  onChangeCurveSkinBridgeLoopCuts,
+  onToggleCurveSkinBendToCurve,
+  onEditCurveSkinBoundMesh,
+  onFocusCurveSkinSegment,
 }) => {
   const [tab, setTab] = useState('General');
   const [name, setName] = useState('');
   const [tabName, setTabName] = useState('General');
   const [section, setSection] = useState('Custom');
+  const [showParentSkinProps, setShowParentSkinProps] = useState(false);
+
+  useEffect(() => {
+    if (selectedCurveSkinSegmentId) {
+      setShowParentSkinProps(false);
+    }
+  }, [selectedCurveSkinSegmentId, object?.id]);
   const [widget, setWidget] = useState<CustomPropertyWidget>('number');
   const [builder, setBuilder] = useState(false);
   const [driverId, setDriverId] = useState<string | null>(null);
@@ -171,6 +207,12 @@ export const PropertiesPanel: React.FC<Props> = ({
 
   const isEmpty = isEmptyObject(object);
   const isCurve = isCurveObject(object);
+  const isCurveSkin = isCurveSkinObject(object);
+  const skinBinding = object?.curveSkinBinding;
+  const skinParentForChild = useMemo(() => {
+    if (!skinBinding) return undefined;
+    return objects.find((o) => o.id === skinBinding.curveSkinId);
+  }, [objects, skinBinding]);
 
   const meshBounds = useMemo(() => {
     if (!object || isEmpty) return null;
@@ -250,15 +292,81 @@ export const PropertiesPanel: React.FC<Props> = ({
     );
   };
 
-  const typeLabel = isEmpty ? 'Empty' : isCurve ? 'Curve' : 'Mesh';
+  const typeLabel = isEmpty
+    ? 'Empty'
+    : isCurveSkin
+      ? 'curveSkin'
+      : isCurve
+        ? 'Curve'
+        : skinBinding
+          ? 'Internal Skin'
+          : 'Mesh';
   const typeBadgeClass = isEmpty
     ? 'border-cyan-400/30 bg-cyan-500/15 text-cyan-200'
-    : isCurve
-      ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
-      : 'border-amber-400/30 bg-amber-500/15 text-amber-200';
-  const TypeIcon = isEmpty ? Crosshair : isCurve ? Spline : Box;
+    : isCurveSkin
+      ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+      : isCurve
+        ? 'border-sky-400/30 bg-sky-500/15 text-sky-200'
+        : skinBinding
+          ? 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+          : 'border-amber-400/30 bg-amber-500/15 text-amber-200';
+  const TypeIcon = isEmpty ? Crosshair : isCurveSkin ? Waypoints : isCurve ? Spline : Box;
 
   const axisColors = ['text-rose-300', 'text-emerald-300', 'text-sky-300'] as const;
+
+  const activeSkinSegIndex = useMemo(() => {
+    if (!isCurveSkin || !object.curveSkinData) return -1;
+    const segs = object.curveSkinData.segments;
+    if (segs.length === 0) return -1;
+    if (selectedCurveSkinSegmentId) {
+      const idx = segs.findIndex((s) => s.id === selectedCurveSkinSegmentId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [isCurveSkin, object.curveSkinData, selectedCurveSkinSegmentId]);
+
+  const activeSkinSeg =
+    isCurveSkin && object.curveSkinData && activeSkinSegIndex >= 0
+      ? object.curveSkinData.segments[activeSkinSegIndex]
+      : undefined;
+
+  const childSegIndex = useMemo(() => {
+    if (!skinBinding || !skinParentForChild?.curveSkinData) return -1;
+    return skinParentForChild.curveSkinData.segments.findIndex(
+      (s) => s.id === skinBinding.segmentId
+    );
+  }, [skinBinding, skinParentForChild]);
+
+  const childSegWorld = useMemo(() => {
+    if (!skinBinding || !skinParentForChild) return null;
+    return getCurveSkinSegmentWorldData(skinParentForChild, skinBinding.segmentId, 24);
+  }, [skinBinding, skinParentForChild]);
+
+  // Separate dedicated Line Properties Panel when a curveSkin line is selected
+  if (
+    isCurveSkin &&
+    object.curveSkinData &&
+    selectedCurveSkinSegmentId &&
+    !showParentSkinProps &&
+    object.curveSkinData.segments.some((s) => s.id === selectedCurveSkinSegmentId)
+  ) {
+    return (
+      <CurveSkinLinePropertiesPanel
+        skinObject={object}
+        objects={objects}
+        segmentId={selectedCurveSkinSegmentId}
+        onSelectSegment={(objId, segId) => {
+          setShowParentSkinProps(false);
+          onSelectCurveSkinSegment?.(objId, segId);
+        }}
+        onBackToCurveSkin={() => setShowParentSkinProps(true)}
+        onUpdateNodeRadius={onUpdateCurveSkinNodeRadius}
+        onChangeLineMode={onChangeCurveSkinLineMode}
+        onChangeBridgeLoopCuts={onChangeCurveSkinBridgeLoopCuts}
+        onEditBoundMesh={onEditCurveSkinBoundMesh}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-2.5 pb-2">
@@ -270,7 +378,9 @@ export const PropertiesPanel: React.FC<Props> = ({
           </div>
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-slate-100">{object.name}</div>
-            <div className="text-[10px] text-slate-400">Object Properties</div>
+            <div className="text-[10px] text-slate-400">
+              {skinBinding ? 'Internal Skin Mesh · Ter-bind ke line' : 'Object Properties'}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -292,7 +402,170 @@ export const PropertiesPanel: React.FC<Props> = ({
         </div>
       </header>
 
-      {/* Transform Section (All Object Types) */}
+      {/* Internal curveSkin Child Properties (Bend to Curve & Bone Binding Info) */}
+      {skinBinding && (
+        <section className="space-y-2.5 rounded-xl border border-amber-400/30 bg-amber-500/[0.06] p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>curveSkin · Internal Skin</span>
+            </div>
+            {skinParentForChild && onFocusCurveSkinSegment && (
+              <button
+                type="button"
+                onClick={() => onFocusCurveSkinSegment(skinParentForChild.id, skinBinding.segmentId)}
+                className="min-h-[30px] rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 text-[11px] font-semibold text-amber-100 active:scale-[0.98]"
+              >
+                Pilih Line Induk
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            <div className="rounded-lg border border-white/5 bg-[#171c25] px-2 py-1.5">
+              <div className="text-[10px] text-slate-400">Induk</div>
+              <div className="truncate text-[11px] font-semibold text-slate-100">
+                {skinParentForChild?.name ?? 'curveSkin'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/5 bg-[#171c25] px-2 py-1.5">
+              <div className="text-[10px] text-slate-400">Line</div>
+              <div className="text-[11px] font-semibold text-amber-200">
+                {childSegIndex >= 0 ? `Line ${childSegIndex + 1}` : '-'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/5 bg-[#171c25] px-2 py-1.5">
+              <div className="text-[10px] text-slate-400">Panjang / R</div>
+              <div className="truncate font-mono text-[10px] font-semibold text-slate-100">
+                {childSegWorld
+                  ? `${childSegWorld.length.toFixed(2)} · ${childSegWorld.radiusA.toFixed(2)}→${childSegWorld.radiusB.toFixed(2)}`
+                  : '-'}
+              </div>
+            </div>
+          </div>
+
+          <label className="flex min-h-[44px] cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-[#171c25] px-3 py-2.5 transition-colors active:bg-[#1e2430]">
+            <input
+              type="checkbox"
+              checked={Boolean(skinBinding.bendToCurve)}
+              onChange={(e) => onToggleCurveSkinBendToCurve?.(object.id, e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-amber-400"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-100">Bend to Curve</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                    skinBinding.bendToCurve
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-white/10 text-slate-400'
+                  }`}
+                >
+                  {skinBinding.bendToCurve ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                Aktifkan bersama modifier Subdivide agar mesh melengkung mulus mengikuti kurva Bezier line induknya.
+              </p>
+            </div>
+          </label>
+
+          <p className="text-[10px] leading-snug text-amber-200/80">
+            Transform dikunci otomatis — posisi, rotasi, dan skala selalu mengikuti line induk seperti tulang.
+          </p>
+        </section>
+      )}
+
+      {/* curveSkin Object Overview & Line Launcher (Line has its own separated Properties Panel) */}
+      {isCurveSkin &&
+        object.curveSkinData &&
+        (() => {
+          const sd = object.curveSkinData!;
+          const junctionCount = sd.nodes.filter(
+            (n) => getCurveSkinNodeDegree(sd, n.id) >= 3
+          ).length;
+          return (
+            <section className="space-y-2.5 rounded-xl border border-amber-400/25 bg-[#202530] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                  <Waypoints className="h-3.5 w-3.5" />
+                  <span>Objek curveSkin</span>
+                </div>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {sd.nodes.length}T · {sd.segments.length}G · {junctionCount}C
+                </span>
+              </div>
+
+              {sd.segments.length === 0 ? (
+                <div className="rounded-lg border border-white/5 bg-[#171c25] px-3 py-2.5 text-[11px] text-slate-400">
+                  Belum ada garis. Gunakan tool Draw untuk menggambar stick curveSkin.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] text-slate-400">
+                    Ketuk line untuk membuka panel properti line (mode Mesh / Bridge &amp; loop cut).
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {sd.segments.map((seg, idx) => {
+                      const isBridge = seg.lineMode === 'bridge';
+                      const boundObj =
+                        objects.find(
+                          (o) =>
+                            o.curveSkinBinding?.curveSkinId === object.id &&
+                            o.curveSkinBinding.segmentId === seg.id
+                        ) ??
+                        (seg.attachedObjectId
+                          ? objects.find((o) => o.id === seg.attachedObjectId)
+                          : undefined);
+                      const statusLabel = isBridge
+                        ? boundObj
+                          ? `Bridge · ${seg.bridgeLoopCuts ?? 2} cut`
+                          : 'Bridge (butuh 2)'
+                        : boundObj
+                          ? boundObj.name
+                          : 'Kosong';
+                      const dotCls = isBridge
+                        ? boundObj
+                          ? 'bg-cyan-400'
+                          : 'bg-cyan-400/40'
+                        : boundObj
+                          ? 'bg-emerald-400'
+                          : 'bg-slate-600';
+                      return (
+                        <button
+                          key={seg.id}
+                          type="button"
+                          onClick={() => {
+                            setShowParentSkinProps(false);
+                            onSelectCurveSkinSegment?.(object.id, seg.id);
+                          }}
+                          className={`min-h-[42px] rounded-lg border px-2.5 py-1.5 text-left transition-colors active:scale-[0.98] ${
+                            activeSkinSeg?.id === seg.id && selectedCurveSkinSegmentId
+                              ? isBridge
+                                ? 'border-cyan-400/50 bg-cyan-500/10'
+                                : 'border-amber-400/50 bg-amber-500/10'
+                              : 'border-white/10 bg-[#171c25]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
+                            <span>Line {idx + 1}</span>
+                          </div>
+                          <div className="truncate pl-3 text-[10px] text-slate-400">
+                            {statusLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
+      {/* Transform Section (hidden/locked for curveSkin internal skin children) */}
+      {!skinBinding && (
       <section className="space-y-2.5 rounded-xl border border-white/10 bg-[#202530] p-3">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-100">Transform</div>
@@ -424,6 +697,7 @@ export const PropertiesPanel: React.FC<Props> = ({
           </div>
         </div>
       </section>
+      )}
 
       {/* Object Identity & Info */}
       <section className="space-y-2.5 rounded-xl border border-white/10 bg-[#202530] p-3">
@@ -437,7 +711,7 @@ export const PropertiesPanel: React.FC<Props> = ({
           />
         </label>
 
-        {!isEmpty && !isCurve && (
+        {!isEmpty && !isCurve && !isCurveSkin && (
           <div className="grid grid-cols-3 gap-1.5">
             <div className="rounded-lg border border-white/5 bg-[#171c25] px-2 py-1.5 text-center">
               <div className="text-[10px] text-slate-400">Vertices</div>
@@ -962,7 +1236,7 @@ export const PropertiesPanel: React.FC<Props> = ({
         })()}
 
       {/* Appearance & Shading (Mesh & Curve) */}
-      {!isEmpty && (
+      {!isEmpty && !isCurveSkin && (
         <section className="space-y-2.5 rounded-xl border border-white/10 bg-[#202530] p-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-semibold text-slate-100">Tampilan &amp; Shading</div>
