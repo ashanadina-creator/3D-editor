@@ -3409,7 +3409,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </div>
               <button type="button" aria-label="Tutup panel script" onClick={() => setScriptPanelOpen(false)} className="min-w-8 min-h-8 rounded-md bg-white/5 text-slate-300">×</button>
             </div>
-            <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="p-3 grid grid-cols-1 gap-2">
               {editorScripts.length === 0 ? (
                 <div className="py-5 text-center text-xs text-slate-500">
                   Belum ada script yang terdaftar.
