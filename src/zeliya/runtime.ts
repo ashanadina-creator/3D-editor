@@ -196,6 +196,7 @@ class ZeliyaObjectHandle implements ZeliyaObject {
 
 export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeliya'>): ZeliyaModelingApi {
   let pending: SceneObject[] | null = null;
+  let committedObjects = [...context.objects];
   const handles: ZeliyaObjectHandle[] = [];
 
   const api: ZeliyaModelingApi = {
@@ -207,7 +208,8 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       try {
         const result = build(api);
         if (pending.length > 0) {
-          context.pushHistory([...context.objects, ...pending]);
+          committedObjects = [...committedObjects, ...pending];
+          context.pushHistory(committedObjects);
           const last = pending[pending.length - 1];
           context.setActiveObjectId(last.id);
           context.setSelectedObjectIds([last.id]);
