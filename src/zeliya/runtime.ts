@@ -197,14 +197,12 @@ class ZeliyaObjectHandle implements ZeliyaObject {
 export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeliya'>): ZeliyaModelingApi {
   let pending: SceneObject[] | null = null;
   let committedObjects = [...context.objects];
-  const handles: ZeliyaObjectHandle[] = [];
 
   const api: ZeliyaModelingApi = {
     model<T>(name: string, build: (zeliya: ZeliyaModelingApi) => T): T {
       if (!name.trim()) throw new Error('A model name is required.');
       if (pending) throw new Error('Nested zeliya.model() transactions are not supported.');
       pending = [];
-      handles.length = 0;
       try {
         const result = build(api);
         if (pending.length > 0) {
@@ -222,7 +220,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
         return result;
       } finally {
         pending = null;
-        handles.length = 0;
       }
     },
     cube(name, size = 1.4) {
@@ -232,7 +229,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       const handle = new ZeliyaObjectHandle(object, target);
       const factors: Vec3 = typeof size === 'number' ? [size / 1.4, size / 1.4, size / 1.4] : [size[0] / 1.4, size[1] / 1.4, size[2] / 1.4];
       handle.scale(factors);
-      handles.push(handle);
       return handle;
     },
     sphere(name, radius = 0.85) {
@@ -272,13 +268,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       handle.scale(size / 2.2);
       handles.push(handle);
       return handle;
-    },
-    add(...objects) {
-      const target = requirePending();
-      for (const handle of objects) {
-        const object = handle.inspect();
-        if (!target.some((item) => item.id === object.id)) target.push(object as SceneObject);
-      }
     },
   };
 
