@@ -237,7 +237,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       target.push(object);
       const handle = new ZeliyaObjectHandle(object, target);
       handle.scale(radius / 0.85);
-      handles.push(handle);
       return handle;
     },
     cylinder(name, radius = 0.7, height = 1.5) {
@@ -246,7 +245,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       target.push(object);
       const handle = new ZeliyaObjectHandle(object, target);
       handle.scale([radius / 0.7, height / 1.5, radius / 0.7]);
-      handles.push(handle);
       return handle;
     },
     torus(name, radius = 0.85, tube = 0.28) {
@@ -257,7 +255,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       handle.scale(radius / 0.85);
       // Tube thickness is controlled independently from the major radius.
       handle.scale([1, tube / 0.28, 1]);
-      handles.push(handle);
       return handle;
     },
     plane(name, size = 2.2) {
@@ -266,7 +263,6 @@ export function createZeliyaModelingApi(context: Omit<EditorScriptContext, 'zeli
       target.push(object);
       const handle = new ZeliyaObjectHandle(object, target);
       handle.scale(size / 2.2);
-      handles.push(handle);
       return handle;
     },
   };
